@@ -341,7 +341,7 @@ class Core(implicit p: HamshotParameter) extends Module {
       rfWriteAddr       := dec.rd
       rfWriteData       := result
       pc                := nextPc
-      csr.io.instRetire := true.B
+      csr.io.instRetire := 1.U
       when(dec.opClass === OpClass.csr && csrDoWrite) {
         csr.io.write.valid     := true.B
         csr.io.write.bits.addr := dec.csrAddr
@@ -407,7 +407,7 @@ class Core(implicit p: HamshotParameter) extends Module {
       rfWriteAddr       := dec.rd
       rfWriteData       := loaded
       pc                := pcNextReg
-      csr.io.instRetire := true.B
+      csr.io.instRetire := 1.U
       state             := fetchReq
     }
   }
@@ -432,7 +432,7 @@ class Core(implicit p: HamshotParameter) extends Module {
       rfWriteAddr       := dec.rd
       rfWriteData       := mdu.io.resp.bits.result
       pc                := pc + instLenReg
-      csr.io.instRetire := true.B
+      csr.io.instRetire := 1.U
       state             := fetchReq
     }
   }

@@ -52,7 +52,7 @@ class CsrFileIO extends Bundle {
   val irqValid = Output(Bool())
   val irqCause = Output(UInt(6.W))
 
-  val instRetire = Input(Bool())
+  val instRetire = Input(UInt(2.W))
 
   val state = Output(new CsrState)
 }
@@ -254,7 +254,7 @@ class CsrFile extends Module {
 
   val nextMcycle   = WireDefault(mcycle + 1.U)
   val nextMinstret = WireDefault(
-    Mux(io.instRetire, minstret + 1.U, minstret),
+    minstret + io.instRetire,
   )
 
   when(io.trap.valid) {
