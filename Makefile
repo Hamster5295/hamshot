@@ -13,7 +13,7 @@ TEST_TARGET_DIR = $(TEST_DIR)/$(TEST_NAME)
 
 APP ?= dummy
 
-.PHONY: verilog sim wave synth image test-all test test-wave format \
+.PHONY: verilog sim wave synth arch-test image test-all test test-wave format \
         lib sonatype clean
 
 # Generate / Tests
@@ -53,6 +53,10 @@ wave: verilog image
 
 synth: verilog
 	@$(MAKE) -C backend synth
+
+arch-test: verilog
+	@$(MAKE) -C sim build
+	@$(MAKE) -C sim/app/arch-test run-all
 
 # Publish
 
