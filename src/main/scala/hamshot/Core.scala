@@ -3,6 +3,7 @@ package hamshot
 import chisel3._
 import chisel3.util._
 import hamshot.core.Alu
+import hamshot.core.CsrFile
 import hamshot.core.Mdu
 import hamshot.core.RegFile
 import hamshot.isa.Decoder
@@ -15,7 +16,7 @@ class Core(implicit p: HamshotParameter) extends Module {
 
   object State extends ChiselEnum {
     val fetchReq, fetchResp, align, fetchReq2, fetchResp2, execute, memReq,
-        memResp, memWb, mduReq, mduWait, trap, halted = Value
+        memResp, memWb, mduReq, mduWait, trap = Value
   }
 
   import State._
@@ -38,11 +39,18 @@ class Core(implicit p: HamshotParameter) extends Module {
   val memFaultReg = RegInit(false.B)
   val pcNextReg   = RegInit(0.U(32.W))
 
+  val trapCauseReg     = RegInit(0.U(6.W))
+  val trapTvalReg      = RegInit(0.U(32.W))
+  val trapEpcReg       = RegInit(0.U(32.W))
+  val trapInstReg      = RegInit(0.U(32.W))
+  val trapInterruptReg = RegInit(false.B)
+
   val regFile = Module(new RegFile)
   val decoder = Module(new Decoder)
   val alu     = Module(new Alu)
   val mdu     = Module(new Mdu)
   val rvc     = Module(new RvcExpander)
+  val csr     = Module(new CsrFile)
 
   decoder.io.inst := instReg
 
@@ -67,6 +75,34 @@ class Core(implicit p: HamshotParameter) extends Module {
   regFile.io.write.valid     := rfWriteValid
   regFile.io.write.bits.addr := rfWriteAddr
   regFile.io.write.bits.data := rfWriteData
+
+  csr.io.readAddr            := dec.csrAddr
+  csr.io.write.valid         := false.B
+  csr.io.write.bits.addr     := dec.csrAddr
+  csr.io.write.bits.data     := 0.U
+  csr.io.trap.valid          := false.B
+  csr.io.trap.bits.interrupt := false.B
+  csr.io.trap.bits.cause     := 0.U
+  csr.io.trap.bits.tval      := 0.U
+  csr.io.trap.bits.pc        := 0.U
+  csr.io.mret                := false.B
+  csr.io.irq.software        := false.B
+  csr.io.irq.timer           := false.B
+  csr.io.irq.external        := false.B
+  csr.io.instRetire          := false.B
+
+  val csrOld     = csr.io.readData
+  val csrSrc     = Mux(dec.funct3(2), Cat(0.U(27.W), dec.rs1), rs1Val)
+  val csrOp      = dec.funct3(1, 0)
+  val csrDoWrite = (csrOp === 1.U) || (dec.rs1 =/= 0.U)
+  val csrNew     = MuxLookup(csrOp, csrOld)(
+    Seq(
+      1.U -> csrSrc,
+      2.U -> (csrOld | csrSrc),
+      3.U -> (csrOld & ~csrSrc),
+    ),
+  )
+  val csrLegal = csr.io.readValid && (!csrDoWrite || csr.io.readWrite)
 
   val branchTarget = pc + dec.imm
   val branchTaken  = WireDefault(false.B)
@@ -102,6 +138,13 @@ class Core(implicit p: HamshotParameter) extends Module {
   val result   = WireDefault(alu.io.result)
   val trapNow  = WireDefault(false.B)
 
+  val takeTrap   = WireDefault(false.B)
+  val trapCause  = WireDefault(2.U(6.W))
+  val trapTval   = WireDefault(rawInstReg)
+  val trapEpc    = WireDefault(pc)
+  val trapInst   = WireDefault(rawInstReg)
+  val trapIsIntr = WireDefault(false.B)
+
   switch(dec.opClass) {
     is(OpClass.lui) {
       rfWrite := true.B
@@ -127,25 +170,46 @@ class Core(implicit p: HamshotParameter) extends Module {
     is(OpClass.load) {
       memRead := true.B
       rfWrite := true.B
-      trapNow := !memAligned
+      when(!memAligned) {
+        trapNow   := true.B
+        trapCause := 4.U
+        trapTval  := memAddr
+      }
     }
     is(OpClass.store) {
       memWrite := true.B
-      trapNow  := !memAligned
+      when(!memAligned) {
+        trapNow   := true.B
+        trapCause := 6.U
+        trapTval  := memAddr
+      }
     }
     is(OpClass.alu) {
       rfWrite := true.B
       result  := alu.io.result
     }
+    is(OpClass.csr) {
+      rfWrite := true.B
+      result  := csrOld
+    }
     is(OpClass.system) {
-      when(dec.systemOp === SystemOp.ecall || dec.systemOp === SystemOp.ebreak) {
-        trapNow := true.B
+      switch(dec.systemOp) {
+        is(SystemOp.ecall) {
+          trapNow   := true.B
+          trapCause := 11.U
+          trapTval  := 0.U
+        }
+        is(SystemOp.ebreak) {
+          trapNow   := true.B
+          trapCause := 3.U
+          trapTval  := pc
+        }
+        is(SystemOp.mret) {
+          nextPc := csr.io.mretPc
+        }
       }
     }
-    is(OpClass.csr) {
-      trapNow := true.B
-    }
-    is(OpClass.mdu) {} // started in the mduReq state
+    is(OpClass.mdu) {}
   }
 
   val wordAddr = Cat(pc(31, 2), 0.U(2.W))
@@ -168,10 +232,17 @@ class Core(implicit p: HamshotParameter) extends Module {
   mdu.io.resp.ready  := false.B
 
   when(state === fetchReq) {
-    io.imem.req.valid     := true.B
-    io.imem.req.bits.addr := wordAddr
-    when(io.imem.req.ready) {
-      state := fetchResp
+    when(pc(0)) {
+      takeTrap  := true.B
+      trapCause := 0.U
+      trapTval  := pc
+      trapInst  := 0.U
+    }.otherwise {
+      io.imem.req.valid     := true.B
+      io.imem.req.bits.addr := wordAddr
+      when(io.imem.req.ready) {
+        state := fetchResp
+      }
     }
   }
   when(state === fetchResp) {
@@ -180,9 +251,10 @@ class Core(implicit p: HamshotParameter) extends Module {
       fetchWordReg := io.imem.resp.bits.inst
       instLegalReg := true.B
       when(io.imem.resp.bits.fault) {
-        instReg    := 0.U
-        rawInstReg := 0.U
-        state      := trap
+        takeTrap  := true.B
+        trapCause := 1.U
+        trapTval  := pc
+        trapInst  := 0.U
       }.otherwise {
         state := align
       }
@@ -218,18 +290,29 @@ class Core(implicit p: HamshotParameter) extends Module {
     io.imem.resp.ready := true.B
     when(io.imem.resp.valid) {
       val raw = Cat(io.imem.resp.bits.inst(15, 0), fetchWordReg(31, 16))
-      instReg      := raw
-      instLegalReg := true.B
-      instLenReg   := 4.U
-      rawInstReg   := raw
-      isCompressed := false.B
-      state        := Mux(io.imem.resp.bits.fault, trap, execute)
+      when(io.imem.resp.bits.fault) {
+        takeTrap  := true.B
+        trapCause := 1.U
+        trapTval  := pc + 2.U
+        trapInst  := 0.U
+      }.otherwise {
+        instReg      := raw
+        instLegalReg := true.B
+        instLenReg   := 4.U
+        rawInstReg   := raw
+        isCompressed := false.B
+        state        := execute
+      }
     }
   }
 
   when(state === execute) {
-    when(!instLegalReg || !dec.legal || trapNow) {
-      state := trap
+    when(!instLegalReg || !dec.legal) {
+      takeTrap := true.B
+    }.elsewhen(trapNow) {
+      takeTrap := true.B
+    }.elsewhen(dec.opClass === OpClass.csr && !csrLegal) {
+      takeTrap := true.B
     }.elsewhen(memRead || memWrite) {
       memWriteReg := memWrite
       memAddrReg  := Cat(memAddr(31, 2), 0.U(2.W))
@@ -241,17 +324,26 @@ class Core(implicit p: HamshotParameter) extends Module {
     }.elsewhen(dec.opClass === OpClass.mdu) {
       state := mduReq
     }.otherwise {
-      io.sim.valid    := true.B
-      io.sim.pc       := pc
-      io.sim.inst     := instReg
-      io.sim.regWrite := rfWrite && (dec.rd =/= 0.U)
-      io.sim.rd       := dec.rd
-      io.sim.wdata    := result
-      rfWriteValid    := rfWrite && (dec.rd =/= 0.U)
-      rfWriteAddr     := dec.rd
-      rfWriteData     := result
-      pc              := nextPc
-      state           := fetchReq
+      io.sim.valid      := true.B
+      io.sim.pc         := pc
+      io.sim.inst       := instReg
+      io.sim.regWrite   := rfWrite && (dec.rd =/= 0.U)
+      io.sim.rd         := dec.rd
+      io.sim.wdata      := result
+      rfWriteValid      := rfWrite && (dec.rd =/= 0.U)
+      rfWriteAddr       := dec.rd
+      rfWriteData       := result
+      pc                := nextPc
+      csr.io.instRetire := true.B
+      when(dec.opClass === OpClass.csr && csrDoWrite) {
+        csr.io.write.valid     := true.B
+        csr.io.write.bits.addr := dec.csrAddr
+        csr.io.write.bits.data := csrNew
+      }
+      when(dec.opClass === OpClass.system && dec.systemOp === SystemOp.mret) {
+        csr.io.mret := true.B
+      }
+      state := fetchReq
     }
   }
 
@@ -277,7 +369,9 @@ class Core(implicit p: HamshotParameter) extends Module {
 
   when(state === memWb) {
     when(memFaultReg) {
-      state := trap
+      takeTrap  := true.B
+      trapCause := Mux(memWriteReg, 7.U, 5.U)
+      trapTval  := Cat(memAddrReg(31, 2), memAddrLow)
     }.otherwise {
       val shifted = memRdataReg >> Cat(memAddrLow, 0.U(3.W))
       val loaded  = WireDefault(shifted)
@@ -292,17 +386,18 @@ class Core(implicit p: HamshotParameter) extends Module {
         is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
         is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
       }
-      io.sim.valid    := true.B
-      io.sim.pc       := pc
-      io.sim.inst     := instReg
-      io.sim.regWrite := !memWriteReg && (dec.rd =/= 0.U)
-      io.sim.rd       := dec.rd
-      io.sim.wdata    := loaded
-      rfWriteValid    := !memWriteReg && (dec.rd =/= 0.U)
-      rfWriteAddr     := dec.rd
-      rfWriteData     := loaded
-      pc              := pcNextReg
-      state           := fetchReq
+      io.sim.valid      := true.B
+      io.sim.pc         := pc
+      io.sim.inst       := instReg
+      io.sim.regWrite   := !memWriteReg && (dec.rd =/= 0.U)
+      io.sim.rd         := dec.rd
+      io.sim.wdata      := loaded
+      rfWriteValid      := !memWriteReg && (dec.rd =/= 0.U)
+      rfWriteAddr       := dec.rd
+      rfWriteData       := loaded
+      pc                := pcNextReg
+      csr.io.instRetire := true.B
+      state             := fetchReq
     }
   }
 
@@ -316,25 +411,41 @@ class Core(implicit p: HamshotParameter) extends Module {
   when(state === mduWait) {
     mdu.io.resp.ready := true.B
     when(mdu.io.resp.valid) {
-      io.sim.valid    := true.B
-      io.sim.pc       := pc
-      io.sim.inst     := instReg
-      io.sim.regWrite := dec.rd =/= 0.U
-      io.sim.rd       := dec.rd
-      io.sim.wdata    := mdu.io.resp.bits.result
-      rfWriteValid    := dec.rd =/= 0.U
-      rfWriteAddr     := dec.rd
-      rfWriteData     := mdu.io.resp.bits.result
-      pc              := pc + instLenReg
-      state           := fetchReq
+      io.sim.valid      := true.B
+      io.sim.pc         := pc
+      io.sim.inst       := instReg
+      io.sim.regWrite   := dec.rd =/= 0.U
+      io.sim.rd         := dec.rd
+      io.sim.wdata      := mdu.io.resp.bits.result
+      rfWriteValid      := dec.rd =/= 0.U
+      rfWriteAddr       := dec.rd
+      rfWriteData       := mdu.io.resp.bits.result
+      pc                := pc + instLenReg
+      csr.io.instRetire := true.B
+      state             := fetchReq
     }
   }
 
+  when(takeTrap) {
+    trapCauseReg     := trapCause
+    trapTvalReg      := trapTval
+    trapEpcReg       := trapEpc
+    trapInstReg      := trapInst
+    trapInterruptReg := trapIsIntr
+    state            := trap
+  }
+
   when(state === trap) {
-    io.sim.valid := true.B
-    io.sim.trap  := true.B
-    io.sim.pc    := pc
-    io.sim.inst  := instReg
-    state        := halted
+    csr.io.trap.valid          := true.B
+    csr.io.trap.bits.interrupt := trapInterruptReg
+    csr.io.trap.bits.cause     := trapCauseReg
+    csr.io.trap.bits.tval      := trapTvalReg
+    csr.io.trap.bits.pc        := trapEpcReg
+    io.sim.valid               := true.B
+    io.sim.trap                := true.B
+    io.sim.pc                  := trapEpcReg
+    io.sim.inst                := trapInstReg
+    pc                         := csr.io.trapPc
+    state                      := fetchReq
   }
 }

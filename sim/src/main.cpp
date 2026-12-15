@@ -20,6 +20,7 @@ struct Options {
   std::string trace;
   uint64_t max_cycles = 1000000;
   bool difftest       = true;
+  bool verbose        = false;
 };
 
 bool parseOptions(int argc, char **argv, Options &options) {
@@ -39,6 +40,8 @@ bool parseOptions(int argc, char **argv, Options &options) {
       options.trace = argv[++i];
     } else if (arg == "--no-diff") {
       options.difftest = false;
+    } else if (arg == "--verbose") {
+      options.verbose = true;
     } else if (arg == "--help") {
       std::printf(
           "Usage: emu -b<image> [-n<cycles>] [-t<wave.fst>] [--no-diff]\n");
@@ -161,12 +164,21 @@ int main(int argc, char **argv) {
         top.io_dmem_resp_valid && top.io_dmem_resp_ready;
 
     if (top.io_sim_valid) {
+      if (options.verbose) {
+        std::fprintf(stdout,
+                     "cyc %llu pc=0x%08x inst=0x%08x trap=%d reg=%d x%u=0x%08x\n",
+                     static_cast<unsigned long long>(cycles), top.io_sim_pc,
+                     top.io_sim_inst, top.io_sim_trap, top.io_sim_regWrite,
+                     top.io_sim_rd, top.io_sim_wdata);
+      }
       if (top.io_sim_trap) {
-        std::fprintf(stderr,
-                     "DUT trapped at pc=0x%08x, inst=0x%08x\n",
-                     top.io_sim_pc, top.io_sim_inst);
-        failed = true;
-        error  = "unexpected trap";
+        if (options.difftest) {
+          std::fprintf(stderr,
+                       "DUT trapped at pc=0x%08x, inst=0x%08x\n",
+                       top.io_sim_pc, top.io_sim_inst);
+          failed = true;
+          error  = "unexpected trap";
+        }
       } else if (options.difftest) {
         CommitRecord record{
             top.io_sim_pc,
