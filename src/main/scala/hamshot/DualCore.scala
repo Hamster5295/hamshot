@@ -36,8 +36,9 @@ class Completion extends Bundle {
 }
 
 class RobEntry extends Bundle {
-  val valid = Bool()
-  val done  = Bool()
+  val valid  = Bool()
+  val done   = Bool()
+  val issued = Bool()
 
   val pc   = UInt(32.W)
   val inst = UInt(32.W)
@@ -88,16 +89,13 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   val rob = RegInit(VecInit(Seq.fill(robDepth)(0.U.asTypeOf(new RobEntry))))
   val rat = RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
 
-  val head    = RegInit(0.U(4.W))
-  val tail    = RegInit(0.U(4.W))
-  val execPtr = RegInit(0.U(4.W))
-  val count   = RegInit(0.U(5.W))
-  val archPc  = RegInit(p.resetVector.U(32.W))
+  val head   = RegInit(0.U(4.W))
+  val tail   = RegInit(0.U(4.W))
+  val count  = RegInit(0.U(5.W))
+  val archPc = RegInit(p.resetVector.U(32.W))
 
   val serializeActive = RegInit(false.B)
   val serializeId     = RegInit(0.U(4.W))
-  val storeBarrier    = RegInit(false.B)
-  val storeBarrierIdx = RegInit(0.U(4.W))
 
   val memIdle    = 0.U(3.W)
   val memLoadReq = 1.U(3.W)
@@ -112,6 +110,7 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   val mduReq   = 1.U(2.W)
   val mduRsp   = 2.U(2.W)
   val mduState = RegInit(mduIdle)
+  val mduIdx   = RegInit(0.U(4.W))
 
   val comp = Wire(Vec(2, new Completion))
   for (k <- 0 until 2) {
@@ -145,18 +144,18 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   val csrReadAddr   = WireDefault(0.U(12.W))
   val mretExec      = WireDefault(false.B)
 
+  val headEntry = rob(head)
   val headNext  = (head + 1.U)(3, 0)
-  val execNext1 = (execPtr + 1.U)(3, 0)
   val tailNext  = (tail + 1.U)(3, 0)
-
-  val e0 = rob(execPtr)
-  val e1 = rob(execNext1)
 
   def addIdx(x: UInt, y: UInt): UInt = (x + y)(3, 0)
 
   def isFast(op: OpClass.Type): Bool =
     op === OpClass.alu || op === OpClass.lui || op === OpClass.auipc ||
       op === OpClass.jal || op === OpClass.jalr || op === OpClass.branch
+
+  def isCtrlClass(op: OpClass.Type): Bool =
+    op === OpClass.branch || op === OpClass.jal || op === OpClass.jalr
 
   def sourcesReady(e: RobEntry): Bool =
     (!e.info.useRs1 || e.src1Ready) && (!e.info.useRs2 || e.src2Ready)
@@ -173,6 +172,113 @@ class DualCore(implicit p: HamshotParameter) extends Module {
     }
     result
   }
+
+  val loadRespTake = memState === memLoadRsp && io.dmem.resp.valid
+  val mduRespTake  = mduState === mduRsp && mdu.io.resp.valid
+  val asyncResp    = loadRespTake || mduRespTake
+
+  val serialAtHead = headEntry.valid && !headEntry.done &&
+    !headEntry.exc && (headEntry.info.opClass === OpClass.csr ||
+      headEntry.info.opClass === OpClass.system)
+
+  csrReadAddr := Mux(
+    serialAtHead && headEntry.info.opClass === OpClass.csr,
+    headEntry.info.csrAddr,
+    0.U,
+  )
+  csr.io.readAddr := csrReadAddr
+
+  val csrOld = csr.io.readData
+  val csrSrc = Mux(
+    headEntry.info.funct3(2),
+    Cat(0.U(27.W), headEntry.info.rs1),
+    headEntry.src1Val,
+  )
+  val csrOp      = headEntry.info.funct3(1, 0)
+  val csrDoWrite = (csrOp === 1.U) || (headEntry.info.rs1 =/= 0.U)
+  val csrNew     = MuxLookup(csrOp, csrOld)(
+    Seq(
+      1.U -> csrSrc,
+      2.U -> (csrOld | csrSrc),
+      3.U -> (csrOld & ~csrSrc),
+    ),
+  )
+  val csrLegal = csr.io.readValid && (!csrDoWrite || csr.io.readWrite)
+
+  val csrExecNow =
+    serialAtHead && headEntry.info.opClass === OpClass.csr && !asyncResp
+  val csrExecOk  = csrExecNow && csrLegal
+  val csrExecBad = csrExecNow && !csrLegal
+  val sysExecNow =
+    serialAtHead && headEntry.info.opClass === OpClass.system && !asyncResp
+  val mretNow   = sysExecNow && headEntry.info.systemOp === SystemOp.mret
+  val sysNopNow = sysExecNow && !mretNow
+
+  val issueEnable = !asyncResp && !serialAtHead
+
+  val ageIdx = Wire(Vec(robDepth, UInt(4.W)))
+  for (i <- 0 until robDepth) {
+    ageIdx(i) := addIdx(head, i.U(4.W))
+  }
+
+  val ctrlPrefix    = Wire(Vec(robDepth + 1, Bool()))
+  val storePrefix   = Wire(Vec(robDepth + 1, Bool()))
+  val serialPrefix  = Wire(Vec(robDepth + 1, Bool()))
+  val pendingPrefix = Wire(Vec(robDepth + 1, Bool()))
+  val loadPrefix    = Wire(Vec(robDepth + 1, Bool()))
+  ctrlPrefix(0)    := false.B
+  storePrefix(0)   := false.B
+  serialPrefix(0)  := false.B
+  pendingPrefix(0) := false.B
+  loadPrefix(0)    := false.B
+
+  val elig = Wire(Vec(robDepth, Bool()))
+  for (i <- 0 until robDepth) {
+    val e       = rob(ageIdx(i))
+    val cls     = e.info.opClass
+    val isLoad  = cls === OpClass.load
+    val isStore = cls === OpClass.store
+    val isMdu   = cls === OpClass.mdu
+    ctrlPrefix(i + 1) := ctrlPrefix(i) ||
+      (e.valid && !e.done && isCtrlClass(cls))
+    storePrefix(i + 1)  := storePrefix(i) || (e.valid && isStore)
+    serialPrefix(i + 1) := serialPrefix(i) ||
+      (e.valid && (e.exc || cls === OpClass.csr || cls === OpClass.system))
+    pendingPrefix(i + 1) := pendingPrefix(i) || (e.valid && !e.done)
+    loadPrefix(i + 1)    := loadPrefix(i) || (e.valid && !e.done && isLoad)
+
+    val base = e.valid && !e.done && !e.issued && !e.exc && sourcesReady(e)
+    val fastAllowed = base && isFast(cls) && !serialPrefix(i)
+    val loadAllowed = base && isLoad && !serialPrefix(i) &&
+      !ctrlPrefix(i) && !storePrefix(i) && memState === memIdle
+    val mduAllowed = base && isMdu && !serialPrefix(i) &&
+      !ctrlPrefix(i) && !storePrefix(i) && !pendingPrefix(i) &&
+      !loadPrefix(i) && mduState === mduIdle
+    val otherAllowed = base && !isFast(cls) && !isLoad && !isMdu &&
+      cls =/= OpClass.csr && cls =/= OpClass.system && !serialPrefix(i)
+    elig(i) := fastAllowed || loadAllowed || mduAllowed || otherAllowed
+  }
+
+  val eligMask  = elig.asUInt
+  val sel0Valid = issueEnable && eligMask.orR
+  val sel0Off   = PriorityEncoder(eligMask)
+  val sel0Idx   = addIdx(head, sel0Off)
+  val e0        = rob(sel0Idx)
+  val sel0Fast  = isFast(e0.info.opClass)
+  val sel0Ctrl  = isCtrlClass(e0.info.opClass)
+
+  val elig2 = Wire(Vec(robDepth, Bool()))
+  for (i <- 0 until robDepth) {
+    val e = rob(ageIdx(i))
+    elig2(i) := elig(i) && sel0Valid && sel0Fast && !sel0Ctrl &&
+      sel0Off =/= i.U(4.W) && isFast(e.info.opClass) &&
+      !(e.valid && (e.exc || e.info.opClass === OpClass.csr ||
+        e.info.opClass === OpClass.system))
+  }
+  val sel1Valid = sel0Valid && sel0Fast && !sel0Ctrl && elig2.asUInt.orR
+  val sel1Off   = PriorityEncoder(elig2.asUInt)
+  val sel1Idx   = addIdx(head, sel1Off)
+  val e1        = rob(sel1Idx)
 
   val branchTaken0 =
     branchTaken(e0.info.funct3, alu0.io.equal, alu0.io.lt, alu0.io.ltu)
@@ -232,53 +338,11 @@ class DualCore(implicit p: HamshotParameter) extends Module {
     is(OpClass.alu)(result1 := alu1.io.result)
   }
 
-  val execBase = memState === memIdle && mduState === mduIdle && !storeBarrier
-  val e0Fast   = e0.valid && !e0.done && !e0.exc && isFast(
-    e0.info.opClass,
-  ) && sourcesReady(e0)
-  val e1Fast = e1.valid && !e1.done && !e1.exc && isFast(
-    e1.info.opClass,
-  ) && sourcesReady(e1)
-
-  val fast0Valid = execBase && e0Fast
-  val fast1Valid = fast0Valid && !ctrl0 && e1Fast
-
-  val e0IsCsr      = e0.info.opClass === OpClass.csr
-  val e0IsSys      = e0.info.opClass === OpClass.system
-  val atHead       = head === execPtr
-  val serialAtHead =
-    atHead && e0.valid && !e0.done && !e0.exc && (e0IsCsr || e0IsSys) &&
-      memState === memIdle && mduState === mduIdle && !storeBarrier
-
-  csrReadAddr     := Mux(serialAtHead && e0IsCsr, e0.info.csrAddr, 0.U)
-  csr.io.readAddr := csrReadAddr
-
-  val csrOld = csr.io.readData
-  val csrSrc = Mux(e0.info.funct3(2), Cat(0.U(27.W), e0.info.rs1), e0.src1Val)
-  val csrOp  = e0.info.funct3(1, 0)
-  val csrDoWrite = (csrOp === 1.U) || (e0.info.rs1 =/= 0.U)
-  val csrNew     = MuxLookup(csrOp, csrOld)(
-    Seq(
-      1.U -> csrSrc,
-      2.U -> (csrOld | csrSrc),
-      3.U -> (csrOld & ~csrSrc),
-    ),
-  )
-  val csrLegal = csr.io.readValid && (!csrDoWrite || csr.io.readWrite)
-
-  val csrExecNow = serialAtHead && e0IsCsr
-  val csrExecOk  = csrExecNow && csrLegal
-  val csrExecBad = csrExecNow && !csrLegal
-  val sysExecNow = serialAtHead && e0IsSys && !e0IsCsr
-  val mretNow    = sysExecNow && e0.info.systemOp === SystemOp.mret
-  val sysNopNow  = sysExecNow && !mretNow
-
-  val loadAtPtr = execBase && e0.valid && !e0.done && !e0.exc &&
-    e0.info.opClass === OpClass.load && sourcesReady(e0)
-  val storeAtPtr = execBase && e0.valid && !e0.done && !e0.exc &&
-    e0.info.opClass === OpClass.store && sourcesReady(e0)
-  val mduAtPtr = execBase && e0.valid && !e0.done && !e0.exc &&
-    e0.info.opClass === OpClass.mdu && sourcesReady(e0)
+  val fast0Valid = sel0Valid && sel0Fast
+  val fast1Valid = sel1Valid
+  val s0Load     = sel0Valid && e0.info.opClass === OpClass.load
+  val s0Store    = sel0Valid && e0.info.opClass === OpClass.store
+  val s0Mdu      = sel0Valid && e0.info.opClass === OpClass.mdu
 
   val loadAddr    = e0.src1Val + e0.info.imm
   val loadAligned = WireDefault(true.B)
@@ -292,9 +356,7 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   val storeAligned = WireDefault(true.B)
   val storeStrb    = WireDefault("b0001".U(4.W))
   switch(e0.info.funct3) {
-    is("b000".U) {
-      storeStrb := ("b0001".U(4.W) << storeAddr(1, 0))
-    }
+    is("b000".U)(storeStrb := ("b0001".U(4.W) << storeAddr(1, 0)))
     is("b001".U) {
       storeAligned := storeAddr(0) === 0.U
       storeStrb    := ("b0011".U(4.W) << storeAddr(1, 0))
@@ -306,157 +368,140 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   }
   val storeData = e0.src2Val << Cat(storeAddr(1, 0), 0.U(3.W))
 
-  val loadStart      = loadAtPtr && loadAligned
-  val loadMisal      = loadAtPtr && !loadAligned
-  val storeExecStart = storeAtPtr && storeAligned
-  val storeMisal     = storeAtPtr && !storeAligned
-  val mduStart       = mduAtPtr
-
-  val fastAdvance = fast0Valid.asUInt + fast1Valid.asUInt
-  val execAdvance = WireDefault(0.U(2.W))
+  val loadStart      = s0Load && loadAligned
+  val loadMisal      = s0Load && !loadAligned
+  val storeExecStart = s0Store && storeAligned
+  val storeMisal     = s0Store && !storeAligned
+  val mduStart       = s0Mdu
 
   when(fast0Valid) {
     comp(0).valid  := true.B
-    comp(0).idx    := execPtr
+    comp(0).idx    := sel0Idx
     comp(0).result := result0
     comp(0).nextPc := nextPc0
-    execAdvance    := 1.U
     when(ctrl0) {
       branchFlush       := true.B
-      branchFlushIdx    := execPtr
+      branchFlushIdx    := sel0Idx
       branchFlushTarget := nextPc0
     }
   }
   when(fast1Valid) {
     comp(1).valid  := true.B
-    comp(1).idx    := execNext1
+    comp(1).idx    := sel1Idx
     comp(1).result := result1
     comp(1).nextPc := nextPc1
-    execAdvance    := 2.U
     when(ctrl1) {
       branchFlush       := true.B
-      branchFlushIdx    := execNext1
+      branchFlushIdx    := sel1Idx
       branchFlushTarget := nextPc1
     }
   }
-
   when(loadMisal) {
     comp(0).valid := true.B
-    comp(0).idx   := execPtr
+    comp(0).idx   := sel0Idx
     comp(0).exc   := true.B
     comp(0).cause := 4.U
     comp(0).tval  := loadAddr
   }
   when(storeMisal) {
     comp(0).valid := true.B
-    comp(0).idx   := execPtr
+    comp(0).idx   := sel0Idx
     comp(0).exc   := true.B
     comp(0).cause := 6.U
     comp(0).tval  := storeAddr
   }
   when(storeExecStart) {
     comp(0).valid  := true.B
-    comp(0).idx    := execPtr
+    comp(0).idx    := sel0Idx
     comp(0).nextPc := e0.pc + e0.len
     comp(0).store  := true.B
     comp(0).stAddr := Cat(storeAddr(31, 2), 0.U(2.W))
     comp(0).stData := storeData
     comp(0).stStrb := storeStrb
     comp(0).stEff  := storeAddr
-    execAdvance    := 1.U
   }
 
-  mdu.io.req.valid   := false.B
-  mdu.io.req.bits.op := 0.U
-  mdu.io.req.bits.a  := 0.U
-  mdu.io.req.bits.b  := 0.U
-  mdu.io.resp.ready  := false.B
-
-  when(mduState === mduReq) {
-    val reqEntry = rob(execPtr)
-    mdu.io.req.valid   := true.B
-    mdu.io.req.bits.op := reqEntry.info.funct3
-    mdu.io.req.bits.a  := reqEntry.src1Val
-    mdu.io.req.bits.b  := reqEntry.src2Val
-  }
-  when(mduState === mduRsp) {
-    mdu.io.resp.ready := true.B
-    when(mdu.io.resp.valid) {
-      val reqEntry = rob(execPtr)
-      comp(0).valid  := true.B
-      comp(0).idx    := execPtr
-      comp(0).result := mdu.io.resp.bits.result
-      comp(0).nextPc := reqEntry.pc + reqEntry.len
-      execAdvance    := 1.U
+  when(loadRespTake) {
+    val reqEntry = rob(memIdx)
+    val shifted  = io.dmem.resp.bits.rdata >> Cat(memEffAddr(1, 0), 0.U(3.W))
+    val loaded   = WireDefault(shifted)
+    switch(reqEntry.info.funct3) {
+      is("b000".U)(loaded := Cat(Fill(24, shifted(7)), shifted(7, 0)))
+      is("b001".U)(loaded := Cat(Fill(16, shifted(15)), shifted(15, 0)))
+      is("b010".U)(loaded := shifted)
+      is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
+      is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
+    }
+    comp(0).valid  := true.B
+    comp(0).idx    := memIdx
+    comp(0).nextPc := reqEntry.pc + reqEntry.len
+    when(io.dmem.resp.bits.fault) {
+      comp(0).exc   := true.B
+      comp(0).cause := 5.U
+      comp(0).tval  := memEffAddr
+    }.otherwise {
+      comp(0).result := loaded
     }
   }
 
-  when(memState === memLoadRsp) {
-    when(io.dmem.resp.valid) {
-      val reqEntry = rob(memIdx)
-      val shifted  = io.dmem.resp.bits.rdata >> Cat(memEffAddr(1, 0), 0.U(3.W))
-      val loaded   = WireDefault(shifted)
-      switch(reqEntry.info.funct3) {
-        is("b000".U)(loaded := Cat(Fill(24, shifted(7)), shifted(7, 0)))
-        is("b001".U)(loaded := Cat(Fill(16, shifted(15)), shifted(15, 0)))
-        is("b010".U)(loaded := shifted)
-        is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
-        is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
-      }
-      comp(0).valid  := true.B
-      comp(0).idx    := memIdx
-      comp(0).nextPc := reqEntry.pc + reqEntry.len
-      when(io.dmem.resp.bits.fault) {
-        comp(0).exc   := true.B
-        comp(0).cause := 5.U
-        comp(0).tval  := memEffAddr
-      }.otherwise {
-        comp(0).result := loaded
-        execAdvance    := 1.U
-      }
-    }
+  when(mduRespTake) {
+    val reqEntry = rob(mduIdx)
+    comp(1).valid  := true.B
+    comp(1).idx    := mduIdx
+    comp(1).result := mdu.io.resp.bits.result
+    comp(1).nextPc := reqEntry.pc + reqEntry.len
   }
 
   when(csrExecOk) {
     comp(0).valid  := true.B
-    comp(0).idx    := execPtr
+    comp(0).idx    := head
     comp(0).result := csrOld
-    comp(0).nextPc := e0.pc + e0.len
+    comp(0).nextPc := headEntry.pc + headEntry.len
     csrWriteValid  := csrDoWrite
     csrWriteData   := csrNew
-    execAdvance    := 1.U
   }
   when(csrExecBad) {
     comp(0).valid := true.B
-    comp(0).idx   := execPtr
+    comp(0).idx   := head
     comp(0).exc   := true.B
     comp(0).cause := 2.U
-    comp(0).tval  := e0.raw
+    comp(0).tval  := headEntry.raw
   }
   when(mretNow) {
     comp(0).valid  := true.B
-    comp(0).idx    := execPtr
+    comp(0).idx    := head
     comp(0).nextPc := csr.io.mretPc
     mretExec       := true.B
-    execAdvance    := 1.U
   }
   when(sysNopNow) {
     comp(0).valid  := true.B
-    comp(0).idx    := execPtr
-    comp(0).nextPc := e0.pc + e0.len
-    execAdvance    := 1.U
+    comp(0).idx    := head
+    comp(0).nextPc := headEntry.pc + headEntry.len
   }
 
   csr.io.write.valid     := csrWriteValid && !trapValid
-  csr.io.write.bits.addr := e0.info.csrAddr
+  csr.io.write.bits.addr := headEntry.info.csrAddr
   csr.io.write.bits.data := csrWriteData
   csr.io.mret            := mretExec && !trapValid
   csr.io.irq.software    := io.interrupts.software
   csr.io.irq.timer       := io.interrupts.timer
   csr.io.irq.external    := io.interrupts.external
 
-  // Memory request / response interface.
-  val loadReqAddr = Cat(loadAddr(31, 2), 0.U(2.W))
+  mdu.io.req.valid   := false.B
+  mdu.io.req.bits.op := 0.U
+  mdu.io.req.bits.a  := 0.U
+  mdu.io.req.bits.b  := 0.U
+  mdu.io.resp.ready  := false.B
+  when(mduState === mduReq) {
+    val reqEntry = rob(mduIdx)
+    mdu.io.req.valid   := true.B
+    mdu.io.req.bits.op := reqEntry.info.funct3
+    mdu.io.req.bits.a  := reqEntry.src1Val
+    mdu.io.req.bits.b  := reqEntry.src2Val
+  }.elsewhen(mduState === mduRsp) {
+    mdu.io.resp.ready := true.B
+  }
+
   io.dmem.req.valid      := false.B
   io.dmem.req.bits.write := false.B
   io.dmem.req.bits.addr  := 0.U
@@ -482,18 +527,14 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   }
 
   // --- commit and trap combinational logic ---
-  val headEntry   = rob(head)
-  val headValid   = headEntry.valid
-  val headExc     = headValid && headEntry.exc
-  val memDataIdle = memState === memIdle
-  val mduDataIdle = mduState === mduIdle
+  val headValid = headEntry.valid
+  val headExc   = headValid && headEntry.exc
 
   val storeFaultTrap =
     memState === memStoRsp && io.dmem.resp.valid && io.dmem.resp.bits.fault &&
       !headExc
   val irqTake =
-    csr.io.irqValid && count === 0.U && memDataIdle && mduDataIdle &&
-      !headExc && !branchFlush
+    csr.io.irqValid && count === 0.U && !headExc && !branchFlush
 
   when(headExc) {
     trapValid     := true.B
@@ -528,7 +569,7 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   val normalCommitBase =
     headValid && headEntry.done && !headEntry.exc &&
       headEntry.info.opClass =/= OpClass.store &&
-      memState === memIdle && !trapValid && !branchFlush
+      !trapValid && !branchFlush
   val canCommit0 = normalCommitBase
   val eHead1     = rob(headNext)
   val canCommit1 =
@@ -724,6 +765,10 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   io.state.pc   := archPc
   io.state.regs := regFile.io.regs
   io.state.csrs := csr.io.state
+  val branchResolved = (fast0Valid && isCtrlClass(e0.info.opClass)) ||
+    (fast1Valid && isCtrlClass(e1.info.opClass))
+  io.stats.branch     := branchResolved
+  io.stats.branchMiss := branchFlush
   io.imem <> fetchUnit.io.imem
 
   // --- ROB RAT rebuild for branch flush ---
@@ -751,6 +796,7 @@ class DualCore(implicit p: HamshotParameter) extends Module {
     for (k <- 0 until 2) {
       when(comp(k).valid) {
         rob(comp(k).idx).done   := true.B
+        rob(comp(k).idx).issued := true.B
         rob(comp(k).idx).result := comp(k).result
         rob(comp(k).idx).nextPc := comp(k).nextPc
         when(comp(k).exc) {
@@ -796,6 +842,12 @@ class DualCore(implicit p: HamshotParameter) extends Module {
     }
     when(disp2) {
       rob(tailNext) := entry1
+    }
+    when(loadStart) {
+      rob(sel0Idx).issued := true.B
+    }
+    when(mduStart) {
+      rob(sel0Idx).issued := true.B
     }
 
     when(branchFlush) {
@@ -848,11 +900,9 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   when(trapValid) {
     head            := 0.U
     tail            := 0.U
-    execPtr         := 0.U
     count           := 0.U
     archPc          := csr.io.trapPc
     serializeActive := false.B
-    storeBarrier    := false.B
     memState        := memIdle
     mduState        := mduIdle
     for (i <- 0 until robDepth) {
@@ -861,14 +911,12 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   }.elsewhen(branchFlush) {
     val newTail = (branchFlushIdx + 1.U)(3, 0)
     tail            := newTail
-    execPtr         := newTail
     count           := survivors
     serializeActive := false.B
   }.otherwise {
-    head    := (head + commitCount)(3, 0)
-    tail    := (tail + allocCount)(3, 0)
-    count   := (count - commitCount + allocCount)(4, 0)
-    execPtr := (execPtr + execAdvance)(3, 0)
+    head  := (head + commitCount)(3, 0)
+    tail  := (tail + allocCount)(3, 0)
+    count := (count - commitCount + allocCount)(4, 0)
 
     when(disp1 && firstSerial) {
       serializeActive := true.B
@@ -877,14 +925,6 @@ class DualCore(implicit p: HamshotParameter) extends Module {
     when((canCommit0 && head === serializeId) ||
       (canCommit1 && headNext === serializeId)) {
       serializeActive := false.B
-    }
-
-    when(storeExecStart) {
-      storeBarrier    := true.B
-      storeBarrierIdx := execPtr
-    }
-    when(storeRetire) {
-      storeBarrier := false.B
     }
 
     when((canCommit0 && headEntry.nextPc =/= 0.U) ||
@@ -899,11 +939,14 @@ class DualCore(implicit p: HamshotParameter) extends Module {
       archPc := rob(memIdx).nextPc
     }
 
+  }
+
+  when(!trapValid) {
     // Memory bus state machine.
     when(memState === memIdle) {
       when(loadStart) {
         memState   := memLoadReq
-        memIdx     := execPtr
+        memIdx     := sel0Idx
         memEffAddr := loadAddr
       }.elsewhen(storeCommitStart) {
         memState := memStoReq
@@ -931,6 +974,7 @@ class DualCore(implicit p: HamshotParameter) extends Module {
     when(mduState === mduIdle) {
       when(mduStart) {
         mduState := mduReq
+        mduIdx   := sel0Idx
       }
     }.elsewhen(mduState === mduReq) {
       when(mdu.io.req.ready) {

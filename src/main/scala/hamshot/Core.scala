@@ -464,4 +464,10 @@ class Core(implicit p: HamshotParameter) extends Module {
   io.state.pc   := pc
   io.state.regs := regFile.io.regs
   io.state.csrs := csr.io.state
+
+  val controlNow = state === execute && dec.legal && !trapNow &&
+    (dec.opClass === OpClass.branch || dec.opClass === OpClass.jal ||
+      dec.opClass === OpClass.jalr)
+  io.stats.branch     := controlNow
+  io.stats.branchMiss := controlNow && (nextPc =/= pc + instLenReg)
 }

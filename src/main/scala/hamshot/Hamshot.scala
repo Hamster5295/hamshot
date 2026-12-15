@@ -12,6 +12,7 @@ class Hamshot(implicit p: HamshotParameter) extends Module {
     core.io.interrupts <> io.interrupts
     io.sim   := core.io.sim
     io.state := core.io.state
+    io.stats := core.io.stats
   } else {
     val core = Module(new Core)
     core.io.imem <> io.imem
@@ -19,5 +20,6 @@ class Hamshot(implicit p: HamshotParameter) extends Module {
     core.io.interrupts <> io.interrupts
     io.sim   := core.io.sim
     io.state := core.io.state
+    io.stats := core.io.stats
   }
 }

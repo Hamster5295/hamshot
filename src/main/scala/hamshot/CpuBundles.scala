@@ -68,12 +68,18 @@ class SimState extends Bundle {
   val csrs = new CsrState
 }
 
+class SimStats extends Bundle {
+  val branch     = Bool()
+  val branchMiss = Bool()
+}
+
 class CoreIO extends Bundle {
   val imem       = new FetchPort
   val dmem       = new DataPort
   val interrupts = Input(new InterruptInputs)
   val sim        = Output(new CommitTrace)
   val state      = Output(new SimState)
+  val stats      = Output(new SimStats)
 }
 
 class HamshotIO extends Bundle {
@@ -82,4 +88,5 @@ class HamshotIO extends Bundle {
   val interrupts = Input(new InterruptInputs)
   val sim        = Output(new CommitTrace)
   val state      = Output(new SimState)
+  val stats      = Output(new SimStats)
 }
