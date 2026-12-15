@@ -1,9 +1,10 @@
 hamshot
 =======================
 
-Hamshot is a 2-issue out-of-order RISC-V processor. The current tree contains
-the P1 single-issue core (RV32IMC with Zicsr, traps and machine interrupts),
-its Verilator/Spike simulation environment and a minimal software platform.
+Hamshot is a 2-issue out-of-order RISC-V processor. The current tree contains an in-order dual-issue core with a 16-entry ROB
+(RV32IMC with Zicsr, traps and machine interrupts), the original sequential
+single-issue core, its Verilator/Spike simulation environment and a minimal
+software platform.
 
 Initialize the required submodules before building:
 
@@ -32,11 +33,14 @@ make verilog
 make synth
 ```
 
-The P1 core is a sequential single-issue implementation. Simulation steps
-Spike on every retired instruction or trap and compares PC, integer registers
-and machine CSRs. Programs live under `sim/app`; `common` provides startup,
-stack setup and the simulator result write, while `dummy` is the first
-executable.
+The default core issues up to two in-order instructions per cycle, executes
+them in order through a 16-entry ROB and retires up to two instructions per
+cycle. The sequential core remains available with
+`./mill hamshot.runMain hamshot.Cli --target-dir <dir> --single-issue`.
+Simulation steps Spike for each retired instruction or trap and compares PC,
+integer registers and machine CSRs. Programs live under `sim/app`; `common`
+provides startup, stack setup and the simulator result write, while `dummy` is
+the first executable.
 
 Architectural tests use `riscv-arch-test` (ACT4). The generated self-checking
 ELFs cover RV32I, M, Zca/C, Zicsr and Zifencei. The flow needs `uv` and Sail

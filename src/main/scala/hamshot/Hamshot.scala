@@ -5,11 +5,19 @@ import chisel3._
 class Hamshot(implicit p: HamshotParameter) extends Module {
   val io = IO(new HamshotIO)
 
-  val core = Module(new Core)
-
-  core.io.imem <> io.imem
-  core.io.dmem <> io.dmem
-  core.io.interrupts <> io.interrupts
-  io.sim   := core.io.sim
-  io.state := core.io.state
+  if (p.dualIssue) {
+    val core = Module(new DualCore)
+    core.io.imem <> io.imem
+    core.io.dmem <> io.dmem
+    core.io.interrupts <> io.interrupts
+    io.sim   := core.io.sim
+    io.state := core.io.state
+  } else {
+    val core = Module(new Core)
+    core.io.imem <> io.imem
+    core.io.dmem <> io.dmem
+    core.io.interrupts <> io.interrupts
+    io.sim   := core.io.sim
+    io.state := core.io.state
+  }
 }
