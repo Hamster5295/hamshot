@@ -105,136 +105,146 @@ class CsrFile extends Module {
   val readValid = WireDefault(false.B)
   val readWrite = WireDefault(false.B)
 
-  switch(io.readAddr) {
-    is("h300".U) {
-      readData  := mstatus
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h301".U) {
-      readData  := misaValue
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h302".U) {
-      readData  := 0.U
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h303".U) {
-      readData  := 0.U
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h304".U) {
-      readData  := mieReg
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h305".U) {
-      readData  := mtvecReg
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h306".U) {
-      readData  := 0.U
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h310".U) {
-      readData  := 0.U
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h320".U) {
-      readData  := 0.U
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h340".U) {
-      readData  := mscratch
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h341".U) {
-      readData  := mepcReg
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h342".U) {
-      readData  := mcauseReg
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h343".U) {
-      readData  := mtvalReg
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("h344".U) {
-      readData  := mip
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("hb00".U) {
-      readData  := mcycle(31, 0)
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("hb80".U) {
-      readData  := mcycle(63, 32)
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("hb02".U) {
-      readData  := minstret(31, 0)
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("hb82".U) {
-      readData  := minstret(63, 32)
-      readValid := true.B
-      readWrite := true.B
-    }
-    is("hc00".U) {
-      readData  := mcycle(31, 0)
-      readValid := true.B
-    }
-    is("hc80".U) {
-      readData  := mcycle(63, 32)
-      readValid := true.B
-    }
-    is("hc01".U) {
-      readData  := 0.U
-      readValid := true.B
-    }
-    is("hc81".U) {
-      readData  := 0.U
-      readValid := true.B
-    }
-    is("hc02".U) {
-      readData  := minstret(31, 0)
-      readValid := true.B
-    }
-    is("hc82".U) {
-      readData  := minstret(63, 32)
-      readValid := true.B
-    }
-    is("hf11".U) {
-      readData  := 0.U
-      readValid := true.B
-    }
-    is("hf12".U) {
-      readData  := 0.U
-      readValid := true.B
-    }
-    is("hf13".U) {
-      readData  := 0.U
-      readValid := true.B
-    }
-    is("hf14".U) {
-      readData  := 0.U
-      readValid := true.B
+  val isHpmEvent   = (io.readAddr >= "h323".U) && (io.readAddr <= "h33f".U)
+  val isHpmCounter = ((io.readAddr >= "hb03".U) && (io.readAddr <= "hb1f".U)) ||
+    ((io.readAddr >= "hb83".U) && (io.readAddr <= "hb9f".U))
+
+  when(isHpmEvent || isHpmCounter) {
+    readData  := 0.U
+    readValid := true.B
+    readWrite := true.B
+  }.otherwise {
+    switch(io.readAddr) {
+      is("h300".U) {
+        readData  := mstatus
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h301".U) {
+        readData  := misaValue
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h302".U) {
+        readData  := 0.U
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h303".U) {
+        readData  := 0.U
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h304".U) {
+        readData  := mieReg
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h305".U) {
+        readData  := mtvecReg
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h306".U) {
+        readData  := 0.U
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h310".U) {
+        readData  := 0.U
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h320".U) {
+        readData  := 0.U
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h340".U) {
+        readData  := mscratch
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h341".U) {
+        readData  := mepcReg
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h342".U) {
+        readData  := mcauseReg
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h343".U) {
+        readData  := mtvalReg
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("h344".U) {
+        readData  := mip
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("hb00".U) {
+        readData  := mcycle(31, 0)
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("hb80".U) {
+        readData  := mcycle(63, 32)
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("hb02".U) {
+        readData  := minstret(31, 0)
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("hb82".U) {
+        readData  := minstret(63, 32)
+        readValid := true.B
+        readWrite := true.B
+      }
+      is("hc00".U) {
+        readData  := mcycle(31, 0)
+        readValid := true.B
+      }
+      is("hc80".U) {
+        readData  := mcycle(63, 32)
+        readValid := true.B
+      }
+      is("hc01".U) {
+        readData  := 0.U
+        readValid := true.B
+      }
+      is("hc81".U) {
+        readData  := 0.U
+        readValid := true.B
+      }
+      is("hc02".U) {
+        readData  := minstret(31, 0)
+        readValid := true.B
+      }
+      is("hc82".U) {
+        readData  := minstret(63, 32)
+        readValid := true.B
+      }
+      is("hf11".U) {
+        readData  := 0.U
+        readValid := true.B
+      }
+      is("hf12".U) {
+        readData  := 0.U
+        readValid := true.B
+      }
+      is("hf13".U) {
+        readData  := 0.U
+        readValid := true.B
+      }
+      is("hf14".U) {
+        readData  := 0.U
+        readValid := true.B
+      }
     }
   }
 
