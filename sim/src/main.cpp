@@ -199,6 +199,8 @@ int main(int argc, char **argv) {
   bool failed      = false;
   uint64_t retired = 0;
   uint64_t cycles  = 0;
+  uint64_t branches = 0;
+  uint64_t branch_misses = 0;
 
   while (!stop && !failed && cycles < options.max_cycles) {
     top.clock = 0;
@@ -218,6 +220,11 @@ int main(int argc, char **argv) {
     top.io_interrupts_external = memory.irqExternal();
 
     top.eval();
+
+    if (top.io_stats_branch)
+      branches++;
+    if (top.io_stats_branchMiss)
+      branch_misses++;
 
     const bool imem_req_fire =
         top.io_imem_req_valid && top.io_imem_req_ready;
@@ -373,5 +380,14 @@ int main(int argc, char **argv) {
   std::printf("Simulation PASSED: %llu instructions in %llu cycles\n",
               static_cast<unsigned long long>(retired),
               static_cast<unsigned long long>(cycles));
+  const double ipc = cycles ? static_cast<double>(retired) / cycles : 0.0;
+  const double miss_rate =
+      branches ? static_cast<double>(branch_misses) / branches : 0.0;
+  std::printf("IPC: %llu / %llu = %.4f\n",
+              static_cast<unsigned long long>(retired),
+              static_cast<unsigned long long>(cycles), ipc);
+  std::printf("Branch miss: %llu / %llu = %.4f\n",
+              static_cast<unsigned long long>(branch_misses),
+              static_cast<unsigned long long>(branches), miss_rate);
   return 0;
 }
