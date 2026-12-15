@@ -7,7 +7,7 @@ BIN       = $(BUILD_DIR)/emu
 WOBJ_DIR  = $(BUILD_DIR)/obj-wave
 WBIN      = $(BUILD_DIR)/emu-wave
 
-VSRCS = $(wildcard rtl/*.sv)
+VSRCS = $(wildcard rtl/*.sv) $(wildcard rtl/verification/*.sv)
 CSRCS = $(wildcard src/*.cpp)
 
 SPIKE_BUILD = lib/spike/build
@@ -35,6 +35,7 @@ $(BIN): $(VSRCS) $(CSRCS) $(SPIKE_LIB)
 	@mkdir -p $(BUILD_DIR) $(OBJ_DIR)
 	$(VERILATOR) --cc --build --exe -j 0 \
 		--top $(TOP) \
+		-Irtl/verification \
 		--Mdir $(OBJ_DIR) \
 		-o $(abspath $(BIN)) \
 		-Wno-fatal \
@@ -47,6 +48,7 @@ $(WBIN): $(VSRCS) $(CSRCS) $(SPIKE_LIB)
 	$(VERILATOR) --cc --build --exe -j 0 \
 		--trace-fst \
 		--top $(TOP) \
+		-Irtl/verification \
 		--Mdir $(WOBJ_DIR) \
 		-o $(abspath $(WBIN)) \
 		-Wno-fatal \

@@ -85,8 +85,8 @@ bool SpikeDiff::init(const std::vector<uint8_t> &image, std::string &error) {
   return true;
 }
 
-bool SpikeDiff::step(const CommitRecord &record, const DutState &dut,
-                     const Memory &memory, std::string &error) {
+bool SpikeDiff::step(const CommitRecord &record, const Memory &memory,
+                     std::string &error) {
   if (record.interrupt) {
     error = "interrupt trap cannot be compared with Spike in this testbench";
     return false;
@@ -94,7 +94,29 @@ bool SpikeDiff::step(const CommitRecord &record, const DutState &dut,
 
   processor_t *core = impl_->model->get_core(0);
   core->step(1);
-  state_t *state = core->get_state();
+
+  if (record.store) {
+    for (int i = 0; i < 4; i++) {
+      if (((record.store_strb >> i) & 1u) == 0)
+        continue;
+      const uint32_t addr = record.store_addr + i;
+      if (!memory.isRam(addr))
+        continue;
+      uint8_t ref = 0;
+      impl_->main_mem->load(addr - kResetVector, 1, &ref);
+      const uint8_t actual = memory.peek8(addr);
+      if (actual != ref) {
+        error = format("store mismatch at 0x%08x: DUT 0x%02x, REF 0x%02x",
+                       addr, actual, ref);
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool SpikeDiff::compare(const DutState &dut, std::string &error) {
+  state_t *state = impl_->model->get_core(0)->get_state();
 
   if (dut.pc != static_cast<uint32_t>(state->pc)) {
     error = format("PC mismatch: DUT 0x%08x, REF 0x%08x", dut.pc,
@@ -138,24 +160,6 @@ bool SpikeDiff::step(const CommitRecord &record, const DutState &dut,
       error = format("CSR %s mismatch: DUT 0x%08x, REF 0x%08x", check.name,
                      check.dut, ref);
       return false;
-    }
-  }
-
-  if (record.store) {
-    for (int i = 0; i < 4; i++) {
-      if (((record.store_strb >> i) & 1u) == 0)
-        continue;
-      const uint32_t addr = record.store_addr + i;
-      if (!memory.isRam(addr))
-        continue;
-      uint8_t ref = 0;
-      impl_->main_mem->load(addr - kResetVector, 1, &ref);
-      const uint8_t actual = memory.peek8(addr);
-      if (actual != ref) {
-        error = format("store mismatch at 0x%08x: DUT 0x%02x, REF 0x%02x",
-                       addr, actual, ref);
-        return false;
-      }
     }
   }
 

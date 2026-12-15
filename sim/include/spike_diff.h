@@ -41,8 +41,9 @@ public:
   ~SpikeDiff();
 
   bool init(const std::vector<uint8_t> &image, std::string &error);
-  bool step(const CommitRecord &record, const DutState &dut,
-            const Memory &memory, std::string &error);
+  bool step(const CommitRecord &record, const Memory &memory,
+            std::string &error);
+  bool compare(const DutState &dut, std::string &error);
   bool compareMemory(const Memory &memory, std::string &error) const;
 
 private:

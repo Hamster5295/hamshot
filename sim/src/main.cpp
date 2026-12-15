@@ -227,9 +227,10 @@ int main(int argc, char **argv) {
     const bool dmem_resp_fire =
         top.io_dmem_resp_valid && top.io_dmem_resp_ready;
 
-    const bool has_event = top.io_sim_valid;
-    CommitRecord record{};
-    if (has_event) {
+    CommitRecord records[2];
+    int num_records = 0;
+    if (top.io_sim_valid) {
+      CommitRecord &record = records[num_records++];
       record.pc          = top.io_sim_pc;
       record.inst        = top.io_sim_inst;
       record.reg_write   = top.io_sim_regWrite;
@@ -241,7 +242,24 @@ int main(int argc, char **argv) {
       record.store_addr  = top.io_sim_storeAddr;
       record.store_data  = top.io_sim_storeData;
       record.store_strb  = static_cast<uint8_t>(top.io_sim_storeStrb);
+    }
+    if (top.io_sim_valid1) {
+      CommitRecord &record = records[num_records++];
+      record.pc          = top.io_sim_pc1;
+      record.inst        = top.io_sim_inst1;
+      record.reg_write   = top.io_sim_regWrite1;
+      record.rd          = top.io_sim_rd1;
+      record.wdata       = top.io_sim_wdata1;
+      record.trap        = false;
+      record.interrupt   = false;
+      record.store       = top.io_sim_store1;
+      record.store_addr  = top.io_sim_storeAddr1;
+      record.store_data  = top.io_sim_storeData1;
+      record.store_strb  = static_cast<uint8_t>(top.io_sim_storeStrb1);
+    }
 
+    for (int r = 0; r < num_records; r++) {
+      const CommitRecord &record = records[r];
       if (options.verbose) {
         std::fprintf(stdout,
                      "cyc %llu pc=0x%08x inst=0x%08x trap=%d irq=%d "
@@ -294,14 +312,19 @@ int main(int argc, char **argv) {
     top.eval();
     dumpTrace();
 
-    if (has_event && difftest) {
-      if (record.interrupt) {
-        failed = true;
-        error  = "interrupt trap cannot be compared with Spike in this "
-                 "testbench";
-      } else {
+    if (num_records > 0 && difftest) {
+      for (int r = 0; r < num_records && !failed; r++) {
+        if (records[r].interrupt) {
+          failed = true;
+          error  = "interrupt trap cannot be compared with Spike in this "
+                   "testbench";
+        } else if (!difftest->step(records[r], memory, error)) {
+          failed = true;
+        }
+      }
+      if (!failed) {
         const DutState state = readState(top);
-        if (!difftest->step(record, state, memory, error))
+        if (!difftest->compare(state, error))
           failed = true;
       }
     }

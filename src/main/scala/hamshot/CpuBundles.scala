@@ -49,6 +49,17 @@ class CommitTrace extends Bundle {
   val storeAddr = UInt(32.W)
   val storeData = UInt(32.W)
   val storeStrb = UInt(4.W)
+
+  val valid1     = Bool()
+  val pc1        = UInt(32.W)
+  val inst1      = UInt(32.W)
+  val regWrite1  = Bool()
+  val rd1        = UInt(5.W)
+  val wdata1     = UInt(32.W)
+  val store1     = Bool()
+  val storeAddr1 = UInt(32.W)
+  val storeData1 = UInt(32.W)
+  val storeStrb1 = UInt(4.W)
 }
 
 class SimState extends Bundle {
