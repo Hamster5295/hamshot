@@ -37,6 +37,7 @@ object `hamshot` extends SbtModule with ScalafmtModule
 
   override def mvnDeps = Seq(
     mvn"org.chipsalliance::chisel:$chiselVersion",
+    mvn"io.github.hamster5295::harith:0.3.0",
   )
 
   override def scalacPluginMvnDeps = Seq(
