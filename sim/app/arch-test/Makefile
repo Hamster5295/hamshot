@@ -24,7 +24,7 @@ act-elfs:
 	cd $(ACT_DIR) && \
 		UV_PROJECT_ENVIRONMENT=$(VENV) \
 		PATH=$(SAIL_DIR):$$PATH \
-		$(UV) run act $(ACT_CONFIG) --extensions $(EXTENSIONS) \
+		$(UV) run --frozen act $(ACT_CONFIG) --extensions $(EXTENSIONS) \
 			--workdir $(ACT_WORK)
 
 image: act-elfs
