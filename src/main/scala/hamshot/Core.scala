@@ -7,21 +7,27 @@ import hamshot.core.Mdu
 import hamshot.core.RegFile
 import hamshot.isa.Decoder
 import hamshot.isa.OpClass
+import hamshot.isa.RvcExpander
 import hamshot.isa.SystemOp
 
 class Core(implicit p: HamshotParameter) extends Module {
   val io = IO(new CoreIO)
 
   object State extends ChiselEnum {
-    val fetchReq, fetchResp, execute, memReq, memResp, memWb, mduReq, mduWait,
-        trap, halted = Value
+    val fetchReq, fetchResp, align, fetchReq2, fetchResp2, execute, memReq,
+        memResp, memWb, mduReq, mduWait, trap, halted = Value
   }
 
   import State._
 
-  val state   = RegInit(fetchReq)
-  val pc      = RegInit(p.resetVector.U(p.addrWidth.W))
-  val instReg = RegInit(0.U(32.W))
+  val state        = RegInit(fetchReq)
+  val pc           = RegInit(p.resetVector.U(p.addrWidth.W))
+  val fetchWordReg = RegInit(0.U(32.W))
+  val instReg      = RegInit(0.U(32.W))
+  val instLegalReg = RegInit(true.B)
+  val instLenReg   = RegInit(4.U(3.W))
+  val rawInstReg   = RegInit(0.U(32.W))
+  val isCompressed = RegInit(false.B)
 
   val memWriteReg = RegInit(false.B)
   val memAddrReg  = RegInit(0.U(32.W))
@@ -36,8 +42,12 @@ class Core(implicit p: HamshotParameter) extends Module {
   val decoder = Module(new Decoder)
   val alu     = Module(new Alu)
   val mdu     = Module(new Mdu)
+  val rvc     = Module(new RvcExpander)
 
   decoder.io.inst := instReg
+
+  val halfInst = Mux(pc(1), fetchWordReg(31, 16), fetchWordReg(15, 0))
+  rvc.io.inst := halfInst
 
   val dec    = decoder.io.info
   val rs1Val = regFile.io.readData(0)
@@ -88,7 +98,7 @@ class Core(implicit p: HamshotParameter) extends Module {
   val memRead  = WireDefault(false.B)
   val memWrite = WireDefault(false.B)
   val rfWrite  = WireDefault(false.B)
-  val nextPc   = WireDefault(pc + 4.U)
+  val nextPc   = WireDefault(pc + instLenReg)
   val result   = WireDefault(alu.io.result)
   val trapNow  = WireDefault(false.B)
 
@@ -103,16 +113,16 @@ class Core(implicit p: HamshotParameter) extends Module {
     }
     is(OpClass.jal) {
       rfWrite := true.B
-      result  := pc + 4.U
+      result  := pc + instLenReg
       nextPc  := pc + dec.imm
     }
     is(OpClass.jalr) {
       rfWrite := true.B
-      result  := pc + 4.U
+      result  := pc + instLenReg
       nextPc  := (rs1Val + dec.imm) & "hfffffffe".U
     }
     is(OpClass.branch) {
-      nextPc := Mux(branchTaken, branchTarget, pc + 4.U)
+      nextPc := Mux(branchTaken, branchTarget, pc + instLenReg)
     }
     is(OpClass.load) {
       memRead := true.B
@@ -138,8 +148,10 @@ class Core(implicit p: HamshotParameter) extends Module {
     is(OpClass.mdu) {} // started in the mduReq state
   }
 
+  val wordAddr = Cat(pc(31, 2), 0.U(2.W))
+
   io.imem.req.valid      := false.B
-  io.imem.req.bits.addr  := pc
+  io.imem.req.bits.addr  := wordAddr
   io.imem.resp.ready     := false.B
   io.dmem.req.valid      := false.B
   io.dmem.req.bits.write := memWriteReg
@@ -157,7 +169,7 @@ class Core(implicit p: HamshotParameter) extends Module {
 
   when(state === fetchReq) {
     io.imem.req.valid     := true.B
-    io.imem.req.bits.addr := pc
+    io.imem.req.bits.addr := wordAddr
     when(io.imem.req.ready) {
       state := fetchResp
     }
@@ -165,18 +177,58 @@ class Core(implicit p: HamshotParameter) extends Module {
   when(state === fetchResp) {
     io.imem.resp.ready := true.B
     when(io.imem.resp.valid) {
-      instReg := io.imem.resp.bits.inst
+      fetchWordReg := io.imem.resp.bits.inst
+      instLegalReg := true.B
       when(io.imem.resp.bits.fault) {
-        instReg := 0.U
-        state   := trap
+        instReg    := 0.U
+        rawInstReg := 0.U
+        state      := trap
       }.otherwise {
-        state := execute
+        state := align
       }
+    }
+  }
+  when(state === align) {
+    when(halfInst(1, 0) =/= "b11".U) {
+      instReg      := rvc.io.expanded
+      instLegalReg := rvc.io.legal
+      instLenReg   := 2.U
+      rawInstReg   := halfInst
+      isCompressed := true.B
+      state        := execute
+    }.elsewhen(!pc(1)) {
+      instReg      := fetchWordReg
+      instLegalReg := true.B
+      instLenReg   := 4.U
+      rawInstReg   := fetchWordReg
+      isCompressed := false.B
+      state        := execute
+    }.otherwise {
+      state := fetchReq2
+    }
+  }
+  when(state === fetchReq2) {
+    io.imem.req.valid     := true.B
+    io.imem.req.bits.addr := wordAddr + 4.U
+    when(io.imem.req.ready) {
+      state := fetchResp2
+    }
+  }
+  when(state === fetchResp2) {
+    io.imem.resp.ready := true.B
+    when(io.imem.resp.valid) {
+      val raw = Cat(io.imem.resp.bits.inst(15, 0), fetchWordReg(31, 16))
+      instReg      := raw
+      instLegalReg := true.B
+      instLenReg   := 4.U
+      rawInstReg   := raw
+      isCompressed := false.B
+      state        := Mux(io.imem.resp.bits.fault, trap, execute)
     }
   }
 
   when(state === execute) {
-    when(!dec.legal || trapNow) {
+    when(!instLegalReg || !dec.legal || trapNow) {
       state := trap
     }.elsewhen(memRead || memWrite) {
       memWriteReg := memWrite
@@ -273,7 +325,7 @@ class Core(implicit p: HamshotParameter) extends Module {
       rfWriteValid    := dec.rd =/= 0.U
       rfWriteAddr     := dec.rd
       rfWriteData     := mdu.io.resp.bits.result
-      pc              := pc + 4.U
+      pc              := pc + instLenReg
       state           := fetchReq
     }
   }
