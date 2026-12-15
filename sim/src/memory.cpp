@@ -3,8 +3,14 @@
 #include <cstdio>
 #include <fstream>
 
+Memory::Memory() : ram_(kMemSize, 0), clint_(kClintSize, 0) {}
+
 bool Memory::isRam(uint32_t addr) const {
   return addr >= kResetVector && (addr - kResetVector) < kMemSize;
+}
+
+bool Memory::isClint(uint32_t addr) const {
+  return addr >= kClintBase && (addr - kClintBase) < kClintSize;
 }
 
 uint8_t Memory::peek8(uint32_t addr) const {
@@ -50,6 +56,14 @@ uint32_t Memory::read(uint32_t addr, bool &fault) {
     fault = false;
     return irqPending_;
   }
+  if (isClint(addr) && isClint(addr + 3)) {
+    fault = false;
+    const auto offset = addr - kClintBase;
+    return static_cast<uint32_t>(clint_[offset]) |
+           (static_cast<uint32_t>(clint_[offset + 1]) << 8) |
+           (static_cast<uint32_t>(clint_[offset + 2]) << 16) |
+           (static_cast<uint32_t>(clint_[offset + 3]) << 24);
+  }
 
   fault = !isRam(addr) || !isRam(addr + 3);
   if (fault)
@@ -72,7 +86,7 @@ bool Memory::write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
         (byte_addr >= kUartBase && byte_addr < kUartBase + 4) ||
         (byte_addr >= kSimResultBase && byte_addr < kSimResultBase + 4) ||
         (byte_addr >= kIrqBase && byte_addr < kIrqBase + 4);
-    if (!is_mmio && !isRam(byte_addr))
+    if (!is_mmio && !isRam(byte_addr) && !isClint(byte_addr))
       return true;
   }
 
@@ -95,6 +109,8 @@ bool Memory::write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
     } else if (byte_addr >= kIrqBase && byte_addr < kIrqBase + 4) {
       if (byte_addr == kIrqBase)
         irqPending_ = value;
+    } else if (isClint(byte_addr)) {
+      clint_[byte_addr - kClintBase] = value;
     } else {
       ram_[byte_addr - kResetVector] = value;
     }

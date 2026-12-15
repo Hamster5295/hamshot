@@ -25,6 +25,7 @@ std::string format(const char *fmt, ...) {
 
 struct SpikeDiff::Impl {
   std::unique_ptr<mem_t> main_mem;
+  std::unique_ptr<mem_t> clint_mem;
   std::unique_ptr<mem_t> uart_mem;
   std::unique_ptr<mem_t> result_mem;
   std::vector<std::pair<reg_t, abstract_mem_t *>> mems;
@@ -50,6 +51,7 @@ SpikeDiff::~SpikeDiff() = default;
 
 bool SpikeDiff::init(const std::vector<uint8_t> &image, std::string &error) {
   impl_->main_mem = std::make_unique<mem_t>(kMemSize);
+  impl_->clint_mem = std::make_unique<mem_t>(kClintSize);
   impl_->uart_mem = std::make_unique<mem_t>(0x2000);
   impl_->result_mem = std::make_unique<mem_t>(0x1000);
 
@@ -57,6 +59,7 @@ bool SpikeDiff::init(const std::vector<uint8_t> &image, std::string &error) {
     impl_->main_mem->store(0, image.size(), image.data());
 
   impl_->mems = {
+      {kClintBase, impl_->clint_mem.get()},
       {kResetVector, impl_->main_mem.get()},
       {kUartBase, impl_->uart_mem.get()},
       {kSimResultBase, impl_->result_mem.get()},
@@ -65,6 +68,7 @@ bool SpikeDiff::init(const std::vector<uint8_t> &image, std::string &error) {
   impl_->cfg.isa = "RV32IMC_zicsr_zifencei_zicntr";
   impl_->cfg.priv = "M";
   impl_->cfg.mem_layout = {
+      mem_cfg_t(kClintBase, kClintSize),
       mem_cfg_t(kResetVector, kMemSize),
       mem_cfg_t(kUartBase, 0x2000),
       mem_cfg_t(kSimResultBase, 0x1000),

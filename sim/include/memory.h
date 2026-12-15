@@ -8,11 +8,13 @@ constexpr uint32_t kResetVector = 0x80000000u;
 constexpr uint32_t kMemSize     = 1024 * 1024;
 constexpr uint32_t kUartBase      = 0x10000000u;
 constexpr uint32_t kIrqBase       = 0x10001000u;
+constexpr uint32_t kClintBase     = 0x02000000u;
+constexpr uint32_t kClintSize     = 0x10000u;
 constexpr uint32_t kSimResultBase = 0xf0000000u;
 
 class Memory {
 public:
-  Memory() : ram_(kMemSize, 0) {}
+  Memory();
 
   bool loadImage(const std::string &path, std::string &error);
   const std::vector<uint8_t> &ram() const { return ram_; }
@@ -23,6 +25,7 @@ public:
              int &result);
 
   bool isRam(uint32_t addr) const;
+  bool isClint(uint32_t addr) const;
   uint8_t peek8(uint32_t addr) const;
 
   bool irqSoftware() const { return (irqPending_ & 1u) != 0; }
@@ -31,5 +34,6 @@ public:
 
 private:
   std::vector<uint8_t> ram_;
+  std::vector<uint8_t> clint_;
   uint8_t irqPending_ = 0;
 };
