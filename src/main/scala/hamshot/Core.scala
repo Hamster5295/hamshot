@@ -1,0 +1,256 @@
+package hamshot
+
+import chisel3._
+import chisel3.util._
+import hamshot.core.Alu
+import hamshot.core.RegFile
+import hamshot.isa.Decoder
+import hamshot.isa.OpClass
+import hamshot.isa.SystemOp
+
+class Core(implicit p: HamshotParameter) extends Module {
+  val io = IO(new CoreIO)
+
+  object State extends ChiselEnum {
+    val fetchReq, fetchResp, execute, memReq, memResp, memWb, trap,
+        halted = Value
+  }
+
+  import State._
+
+  val state   = RegInit(fetchReq)
+  val pc      = RegInit(p.resetVector.U(p.addrWidth.W))
+  val instReg = RegInit(0.U(32.W))
+
+  val memWriteReg = RegInit(false.B)
+  val memAddrReg  = RegInit(0.U(32.W))
+  val memWdataReg = RegInit(0.U(32.W))
+  val memStrbReg  = RegInit(0.U(4.W))
+  val memAddrLow  = RegInit(0.U(2.W))
+  val memRdataReg = RegInit(0.U(32.W))
+  val memFaultReg = RegInit(false.B)
+  val pcNextReg   = RegInit(0.U(32.W))
+
+  val regFile = Module(new RegFile)
+  val decoder = Module(new Decoder)
+  val alu     = Module(new Alu)
+
+  decoder.io.inst := instReg
+
+  val dec    = decoder.io.info
+  val rs1Val = regFile.io.readData(0)
+  val rs2Val = regFile.io.readData(1)
+
+  regFile.io.readAddr(0) := dec.rs1
+  regFile.io.readAddr(1) := dec.rs2
+
+  alu.io.op := dec.aluOp
+  alu.io.a  := rs1Val
+  alu.io.b  := Mux(dec.useImm, dec.imm, rs2Val)
+
+  val rfWriteValid = WireDefault(false.B)
+  val rfWriteAddr  = WireDefault(dec.rd)
+  val rfWriteData  = WireDefault(alu.io.result)
+
+  regFile.io.write.valid     := rfWriteValid
+  regFile.io.write.bits.addr := rfWriteAddr
+  regFile.io.write.bits.data := rfWriteData
+
+  val branchTarget = pc + dec.imm
+  val branchTaken  = WireDefault(false.B)
+  switch(dec.funct3) {
+    is("b000".U)(branchTaken := alu.io.equal)
+    is("b001".U)(branchTaken := !alu.io.equal)
+    is("b100".U)(branchTaken := alu.io.lt)
+    is("b101".U)(branchTaken := !alu.io.lt)
+    is("b110".U)(branchTaken := alu.io.ltu)
+    is("b111".U)(branchTaken := !alu.io.ltu)
+  }
+
+  val memAddr    = rs1Val + dec.imm
+  val memAligned = WireDefault(true.B)
+  switch(dec.funct3) {
+    is("b001".U)(memAligned := memAddr(0) === 0.U)
+    is("b101".U)(memAligned := memAddr(0) === 0.U)
+    is("b010".U)(memAligned := memAddr(1, 0) === 0.U)
+  }
+
+  val storeStrb = WireDefault("b0001".U(4.W))
+  switch(dec.funct3) {
+    is("b000".U)(storeStrb := ("b0001".U(4.W) << memAddr(1, 0)))
+    is("b001".U)(storeStrb := ("b0011".U(4.W) << memAddr(1, 0)))
+    is("b010".U)(storeStrb := "b1111".U)
+  }
+  val storeData = rs2Val << Cat(memAddr(1, 0), 0.U(3.W))
+
+  val memRead  = WireDefault(false.B)
+  val memWrite = WireDefault(false.B)
+  val rfWrite  = WireDefault(false.B)
+  val nextPc   = WireDefault(pc + 4.U)
+  val result   = WireDefault(alu.io.result)
+  val trapNow  = WireDefault(false.B)
+
+  switch(dec.opClass) {
+    is(OpClass.lui) {
+      rfWrite := true.B
+      result  := dec.imm
+    }
+    is(OpClass.auipc) {
+      rfWrite := true.B
+      result  := pc + dec.imm
+    }
+    is(OpClass.jal) {
+      rfWrite := true.B
+      result  := pc + 4.U
+      nextPc  := pc + dec.imm
+    }
+    is(OpClass.jalr) {
+      rfWrite := true.B
+      result  := pc + 4.U
+      nextPc  := (rs1Val + dec.imm) & "hfffffffe".U
+    }
+    is(OpClass.branch) {
+      nextPc := Mux(branchTaken, branchTarget, pc + 4.U)
+    }
+    is(OpClass.load) {
+      memRead := true.B
+      rfWrite := true.B
+      trapNow := !memAligned
+    }
+    is(OpClass.store) {
+      memWrite := true.B
+      trapNow  := !memAligned
+    }
+    is(OpClass.alu) {
+      rfWrite := true.B
+      result  := alu.io.result
+    }
+    is(OpClass.system) {
+      when(dec.systemOp === SystemOp.ecall || dec.systemOp === SystemOp.ebreak) {
+        trapNow := true.B
+      }
+    }
+    is(OpClass.csr) {
+      trapNow := true.B
+    }
+    is(OpClass.mdu) {
+      trapNow := true.B
+    }
+  }
+
+  io.imem.req.valid      := false.B
+  io.imem.req.bits.addr  := pc
+  io.imem.resp.ready     := false.B
+  io.dmem.req.valid      := false.B
+  io.dmem.req.bits.write := memWriteReg
+  io.dmem.req.bits.addr  := memAddrReg
+  io.dmem.req.bits.wdata := memWdataReg
+  io.dmem.req.bits.wstrb := memStrbReg
+  io.dmem.resp.ready     := false.B
+  io.sim                 := 0.U.asTypeOf(new CommitTrace)
+
+  when(state === fetchReq) {
+    io.imem.req.valid     := true.B
+    io.imem.req.bits.addr := pc
+    when(io.imem.req.ready) {
+      state := fetchResp
+    }
+  }
+  when(state === fetchResp) {
+    io.imem.resp.ready := true.B
+    when(io.imem.resp.valid) {
+      instReg := io.imem.resp.bits.inst
+      when(io.imem.resp.bits.fault) {
+        instReg := 0.U
+        state   := trap
+      }.otherwise {
+        state := execute
+      }
+    }
+  }
+
+  when(state === execute) {
+    when(!dec.legal || trapNow) {
+      state := trap
+    }.elsewhen(memRead || memWrite) {
+      memWriteReg := memWrite
+      memAddrReg  := Cat(memAddr(31, 2), 0.U(2.W))
+      memWdataReg := storeData
+      memStrbReg  := storeStrb
+      memAddrLow  := memAddr(1, 0)
+      pcNextReg   := nextPc
+      state       := memReq
+    }.otherwise {
+      io.sim.valid    := true.B
+      io.sim.pc       := pc
+      io.sim.inst     := instReg
+      io.sim.regWrite := rfWrite && (dec.rd =/= 0.U)
+      io.sim.rd       := dec.rd
+      io.sim.wdata    := result
+      rfWriteValid    := rfWrite && (dec.rd =/= 0.U)
+      rfWriteAddr     := dec.rd
+      rfWriteData     := result
+      pc              := nextPc
+      state           := fetchReq
+    }
+  }
+
+  when(state === memReq) {
+    io.dmem.req.valid      := true.B
+    io.dmem.req.bits.write := memWriteReg
+    io.dmem.req.bits.addr  := memAddrReg
+    io.dmem.req.bits.wdata := memWdataReg
+    io.dmem.req.bits.wstrb := memStrbReg
+    when(io.dmem.req.ready) {
+      state := memResp
+    }
+  }
+
+  when(state === memResp) {
+    io.dmem.resp.ready := true.B
+    when(io.dmem.resp.valid) {
+      memRdataReg := io.dmem.resp.bits.rdata
+      memFaultReg := io.dmem.resp.bits.fault
+      state       := memWb
+    }
+  }
+
+  when(state === memWb) {
+    when(memFaultReg) {
+      state := trap
+    }.otherwise {
+      val shifted = memRdataReg >> Cat(memAddrLow, 0.U(3.W))
+      val loaded  = WireDefault(shifted)
+      switch(instReg(14, 12)) {
+        is("b000".U) {
+          loaded := Cat(Fill(24, shifted(7)), shifted(7, 0))
+        }
+        is("b001".U) {
+          loaded := Cat(Fill(16, shifted(15)), shifted(15, 0))
+        }
+        is("b010".U)(loaded := shifted)
+        is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
+        is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
+      }
+      io.sim.valid    := true.B
+      io.sim.pc       := pc
+      io.sim.inst     := instReg
+      io.sim.regWrite := !memWriteReg && (dec.rd =/= 0.U)
+      io.sim.rd       := dec.rd
+      io.sim.wdata    := loaded
+      rfWriteValid    := !memWriteReg && (dec.rd =/= 0.U)
+      rfWriteAddr     := dec.rd
+      rfWriteData     := loaded
+      pc              := pcNextReg
+      state           := fetchReq
+    }
+  }
+
+  when(state === trap) {
+    io.sim.valid := true.B
+    io.sim.trap  := true.B
+    io.sim.pc    := pc
+    io.sim.inst  := instReg
+    state        := halted
+  }
+}

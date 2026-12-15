@@ -44,6 +44,12 @@ class CommitTrace extends Bundle {
   val trap     = Bool()
 }
 
+class CoreIO extends Bundle {
+  val imem = new FetchPort
+  val dmem = new DataPort
+  val sim  = Output(new CommitTrace)
+}
+
 class HamshotIO extends Bundle {
   val imem = new FetchPort
   val dmem = new DataPort
