@@ -68,6 +68,9 @@ void clearInputs(VHamshot *top) {
   top->io_dmem_resp_valid       = 0;
   top->io_dmem_resp_bits_rdata  = 0;
   top->io_dmem_resp_bits_fault  = 0;
+  top->io_interrupts_software   = 0;
+  top->io_interrupts_timer      = 0;
+  top->io_interrupts_external   = 0;
 }
 
 } // namespace
@@ -152,6 +155,10 @@ int main(int argc, char **argv) {
     top.io_dmem_resp_valid      = dmem_pending;
     top.io_dmem_resp_bits_rdata = dmem_data;
     top.io_dmem_resp_bits_fault = dmem_fault;
+
+    top.io_interrupts_software = memory.irqSoftware();
+    top.io_interrupts_timer    = memory.irqTimer();
+    top.io_interrupts_external = memory.irqExternal();
 
     top.eval();
 

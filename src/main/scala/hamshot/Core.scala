@@ -86,9 +86,9 @@ class Core(implicit p: HamshotParameter) extends Module {
   csr.io.trap.bits.tval      := 0.U
   csr.io.trap.bits.pc        := 0.U
   csr.io.mret                := false.B
-  csr.io.irq.software        := false.B
-  csr.io.irq.timer           := false.B
-  csr.io.irq.external        := false.B
+  csr.io.irq.software        := io.interrupts.software
+  csr.io.irq.timer           := io.interrupts.timer
+  csr.io.irq.external        := io.interrupts.external
   csr.io.instRetire          := false.B
 
   val csrOld     = csr.io.readData
@@ -232,7 +232,14 @@ class Core(implicit p: HamshotParameter) extends Module {
   mdu.io.resp.ready  := false.B
 
   when(state === fetchReq) {
-    when(pc(0)) {
+    when(csr.io.irqValid) {
+      takeTrap   := true.B
+      trapIsIntr := true.B
+      trapCause  := csr.io.irqCause
+      trapTval   := 0.U
+      trapEpc    := pc
+      trapInst   := 0.U
+    }.elsewhen(pc(0)) {
       takeTrap  := true.B
       trapCause := 0.U
       trapTval  := pc

@@ -46,6 +46,10 @@ uint32_t Memory::read(uint32_t addr, bool &fault) {
     fault = false;
     return 0;
   }
+  if (addr == kIrqBase) {
+    fault = false;
+    return irqPending_;
+  }
 
   fault = !isRam(addr) || !isRam(addr + 3);
   if (fault)
@@ -64,7 +68,10 @@ bool Memory::write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
     if (((strb >> i) & 1u) == 0)
       continue;
     const uint32_t byte_addr = addr + i;
-    const bool is_mmio = byte_addr == kUartBase || byte_addr == kSimResultBase;
+    const bool is_mmio =
+        (byte_addr >= kUartBase && byte_addr < kUartBase + 4) ||
+        (byte_addr >= kSimResultBase && byte_addr < kSimResultBase + 4) ||
+        (byte_addr >= kIrqBase && byte_addr < kIrqBase + 4);
     if (!is_mmio && !isRam(byte_addr))
       return true;
   }
@@ -76,12 +83,18 @@ bool Memory::write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
     const uint32_t byte_addr = addr + i;
     const uint8_t value = static_cast<uint8_t>(data >> (8 * i));
 
-    if (byte_addr == kUartBase) {
+    if (byte_addr >= kUartBase && byte_addr < kUartBase + 4) {
       std::putchar(value);
       std::fflush(stdout);
-    } else if (byte_addr == kSimResultBase) {
-      result = value;
-      stop   = true;
+    } else if (byte_addr >= kSimResultBase &&
+               byte_addr < kSimResultBase + 4) {
+      if (byte_addr == kSimResultBase) {
+        result = value;
+        stop   = true;
+      }
+    } else if (byte_addr >= kIrqBase && byte_addr < kIrqBase + 4) {
+      if (byte_addr == kIrqBase)
+        irqPending_ = value;
     } else {
       ram_[byte_addr - kResetVector] = value;
     }

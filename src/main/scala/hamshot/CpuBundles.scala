@@ -2,6 +2,7 @@ package hamshot
 
 import chisel3._
 import chisel3.util._
+import hamshot.core.InterruptInputs
 
 class FetchReq extends Bundle {
   val addr = UInt(32.W)
@@ -45,13 +46,15 @@ class CommitTrace extends Bundle {
 }
 
 class CoreIO extends Bundle {
-  val imem = new FetchPort
-  val dmem = new DataPort
-  val sim  = Output(new CommitTrace)
+  val imem       = new FetchPort
+  val dmem       = new DataPort
+  val interrupts = Input(new InterruptInputs)
+  val sim        = Output(new CommitTrace)
 }
 
 class HamshotIO extends Bundle {
-  val imem = new FetchPort
-  val dmem = new DataPort
-  val sim  = Output(new CommitTrace)
+  val imem       = new FetchPort
+  val dmem       = new DataPort
+  val interrupts = Input(new InterruptInputs)
+  val sim        = Output(new CommitTrace)
 }
