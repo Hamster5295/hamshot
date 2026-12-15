@@ -1,0 +1,90 @@
+#include "memory.h"
+
+#include <cstdio>
+#include <fstream>
+
+bool Memory::isRam(uint32_t addr) const {
+  return addr >= kResetVector && (addr - kResetVector) < kMemSize;
+}
+
+uint8_t Memory::peek8(uint32_t addr) const {
+  return ram_[addr - kResetVector];
+}
+
+bool Memory::loadImage(const std::string &path, std::string &error) {
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  if (!file) {
+    error = "image '" + path + "' not found";
+    return false;
+  }
+
+  const auto size = file.tellg();
+  if (size < 0 || static_cast<uint32_t>(size) > kMemSize) {
+    error = "image '" + path + "' does not fit in memory";
+    return false;
+  }
+
+  file.seekg(0);
+  file.read(reinterpret_cast<char *>(ram_.data()), size);
+  return true;
+}
+
+uint32_t Memory::fetch(uint32_t addr, bool &fault) {
+  fault = !isRam(addr) || ((addr & 3u) != 0) || !isRam(addr + 3);
+  if (fault)
+    return 0;
+
+  const auto offset = addr - kResetVector;
+  return static_cast<uint32_t>(ram_[offset]) |
+         (static_cast<uint32_t>(ram_[offset + 1]) << 8) |
+         (static_cast<uint32_t>(ram_[offset + 2]) << 16) |
+         (static_cast<uint32_t>(ram_[offset + 3]) << 24);
+}
+
+uint32_t Memory::read(uint32_t addr, bool &fault) {
+  if (addr == kUartBase || addr == kSimResultBase) {
+    fault = false;
+    return 0;
+  }
+
+  fault = !isRam(addr) || !isRam(addr + 3);
+  if (fault)
+    return 0;
+
+  const auto offset = addr - kResetVector;
+  return static_cast<uint32_t>(ram_[offset]) |
+         (static_cast<uint32_t>(ram_[offset + 1]) << 8) |
+         (static_cast<uint32_t>(ram_[offset + 2]) << 16) |
+         (static_cast<uint32_t>(ram_[offset + 3]) << 24);
+}
+
+bool Memory::write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
+                   int &result) {
+  for (int i = 0; i < 4; i++) {
+    if (((strb >> i) & 1u) == 0)
+      continue;
+    const uint32_t byte_addr = addr + i;
+    const bool is_mmio = byte_addr == kUartBase || byte_addr == kSimResultBase;
+    if (!is_mmio && !isRam(byte_addr))
+      return true;
+  }
+
+  for (int i = 0; i < 4; i++) {
+    if (((strb >> i) & 1u) == 0)
+      continue;
+
+    const uint32_t byte_addr = addr + i;
+    const uint8_t value = static_cast<uint8_t>(data >> (8 * i));
+
+    if (byte_addr == kUartBase) {
+      std::putchar(value);
+      std::fflush(stdout);
+    } else if (byte_addr == kSimResultBase) {
+      result = value;
+      stop   = true;
+    } else {
+      ram_[byte_addr - kResetVector] = value;
+    }
+  }
+  return false;
+}

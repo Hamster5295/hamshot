@@ -345,3 +345,9 @@ hs_err_pid*
 
 # Build
 build
+# hamshot generated artifacts
+sim/rtl
+sim/build
+sim/app/build
+backend/build
+*.fst

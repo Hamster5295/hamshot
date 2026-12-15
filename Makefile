@@ -1,23 +1,27 @@
-PRJ = _
-TARGET ?= _.Cli
+PRJ    = hamshot
+TARGET ?= hamshot.Cli
 
 MILL = ./mill
 JAVA = java
 
 BUILD_DIR = build
-
-TEST_DIR = $(BUILD_DIR)/test
+TEST_DIR  = $(BUILD_DIR)/test
 
 TEST_TARGET ?= $(TARGET)
-TEST_NAME = $(lastword $(subst ., ,$(TEST_TARGET)))
+TEST_NAME   = $(lastword $(subst ., ,$(TEST_TARGET)))
 TEST_TARGET_DIR = $(TEST_DIR)/$(TEST_NAME)
 
+APP ?= dummy
+
+.PHONY: verilog sim wave synth image test-all test test-wave format \
+        lib sonatype clean
 
 # Generate / Tests
 
 verilog:
 	@echo Exporting SystemVerilog...
-	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(BUILD_DIR)
+	@rm -rf sim/rtl
+	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir sim/rtl
 
 test-all:
 	@echo Conducting all Tests..
@@ -36,6 +40,19 @@ test-wave:
 format:
 	@$(MILL) _.reformat
 
+# Simulation
+
+image:
+	@$(MAKE) -C sim/app/$(APP) image
+
+sim: verilog image
+	@$(MAKE) -C sim run IMAGE=app/build/$(APP)/$(APP).bin
+
+wave: verilog image
+	@$(MAKE) -C sim wave IMAGE=app/build/$(APP)/$(APP).bin
+
+synth: verilog
+	@$(MAKE) -C backend synth
 
 # Publish
 
@@ -45,13 +62,13 @@ lib:
 	@echo Publishing M2 library to $(MVN_DIR)...
 	@$(MILL) $(PRJ).publishM2Local --m2RepoPath $(abspath $(MVN_DIR))
 
-
 sonatype:
 	@echo Publishing to Sonatype...
-	@$(MILL) _.publishSonatypeCentral
-
+	@$(MILL) $(PRJ).publishSonatypeCentral
 
 # Clean up
 
 clean:
-	@rm -rf $(BUILD_DIR)
+	@$(MAKE) -C sim clean
+	@$(MAKE) -C sim/app/$(APP) clean
+	@$(MAKE) -C backend clean

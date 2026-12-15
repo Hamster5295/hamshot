@@ -1,0 +1,266 @@
+#include "VHamshot.h"
+#include "memory.h"
+#include "ref_model.h"
+#include "verilated.h"
+
+#ifdef ENABLE_TRACE
+#include "verilated_fst_c.h"
+#endif
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+
+namespace {
+
+struct Options {
+  std::string image;
+  std::string trace;
+  uint64_t max_cycles = 1000000;
+  bool difftest       = true;
+};
+
+bool parseOptions(int argc, char **argv, Options &options) {
+  for (int i = 1; i < argc; i++) {
+    const std::string arg = argv[i];
+    if (arg.rfind("-b", 0) == 0 && arg.size() > 2) {
+      options.image = arg.substr(2);
+    } else if (arg == "--image" && i + 1 < argc) {
+      options.image = argv[++i];
+    } else if (arg.rfind("-n", 0) == 0 && arg.size() > 2) {
+      options.max_cycles = std::strtoull(arg.substr(2).c_str(), nullptr, 0);
+    } else if (arg == "--cycles" && i + 1 < argc) {
+      options.max_cycles = std::strtoull(argv[++i], nullptr, 0);
+    } else if (arg.rfind("-t", 0) == 0 && arg.size() > 2) {
+      options.trace = arg.substr(2);
+    } else if (arg == "--trace" && i + 1 < argc) {
+      options.trace = argv[++i];
+    } else if (arg == "--no-diff") {
+      options.difftest = false;
+    } else if (arg == "--help") {
+      std::printf(
+          "Usage: emu -b<image> [-n<cycles>] [-t<wave.fst>] [--no-diff]\n");
+      return false;
+    } else {
+      std::fprintf(stderr, "Unknown argument: %s\n", arg.c_str());
+      return false;
+    }
+  }
+
+  if (options.image.empty()) {
+    std::fprintf(stderr, "No image provided, use -b<image>\n");
+    return false;
+  }
+  return true;
+}
+
+void clearInputs(VHamshot *top) {
+  top->io_imem_req_ready        = 0;
+  top->io_imem_resp_valid       = 0;
+  top->io_imem_resp_bits_inst   = 0;
+  top->io_imem_resp_bits_fault  = 0;
+  top->io_dmem_req_ready        = 0;
+  top->io_dmem_resp_valid       = 0;
+  top->io_dmem_resp_bits_rdata  = 0;
+  top->io_dmem_resp_bits_fault  = 0;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  Options options;
+  if (!parseOptions(argc, argv, options))
+    return 2;
+
+  Memory memory;
+  std::string error;
+  if (!memory.loadImage(options.image, error)) {
+    std::fprintf(stderr, "Failed to load image: %s\n", error.c_str());
+    return 2;
+  }
+
+  RefModel reference(memory.ram());
+
+  VerilatedContext context;
+  VHamshot top(&context);
+
+#ifdef ENABLE_TRACE
+  std::unique_ptr<VerilatedFstC> tracer;
+  if (!options.trace.empty()) {
+    context.traceEverOn(true);
+    tracer = std::make_unique<VerilatedFstC>();
+    top.trace(tracer.get(), 99);
+    tracer->open(options.trace.c_str());
+  }
+#else
+  if (!options.trace.empty()) {
+    std::fprintf(stderr,
+                 "Waveform output requested, but emulator was built without "
+                 "tracing\n");
+    return 2;
+  }
+#endif
+
+  auto dumpTrace = [&]() {
+#ifdef ENABLE_TRACE
+    if (tracer)
+      tracer->dump(context.time());
+#endif
+  };
+
+  top.clock = 0;
+  top.reset = 1;
+  clearInputs(&top);
+
+  for (int i = 0; i < 4; i++) {
+    top.clock = 1;
+    top.eval();
+    dumpTrace();
+    top.clock = 0;
+    top.eval();
+    context.timeInc(1);
+  }
+  top.reset = 0;
+
+  bool imem_pending = false;
+  uint32_t imem_data = 0;
+  bool imem_fault    = false;
+  bool dmem_pending  = false;
+  uint32_t dmem_data = 0;
+  bool dmem_fault    = false;
+
+  bool stop       = false;
+  int result      = 0;
+  bool failed     = false;
+  uint64_t retired = 0;
+  uint64_t cycles  = 0;
+
+  while (!stop && !failed && cycles < options.max_cycles) {
+    top.clock = 0;
+
+    top.io_imem_req_ready       = !imem_pending;
+    top.io_imem_resp_valid      = imem_pending;
+    top.io_imem_resp_bits_inst  = imem_data;
+    top.io_imem_resp_bits_fault = imem_fault;
+
+    top.io_dmem_req_ready       = !dmem_pending;
+    top.io_dmem_resp_valid      = dmem_pending;
+    top.io_dmem_resp_bits_rdata = dmem_data;
+    top.io_dmem_resp_bits_fault = dmem_fault;
+
+    top.eval();
+
+    const bool imem_req_fire =
+        top.io_imem_req_valid && top.io_imem_req_ready;
+    const bool imem_resp_fire =
+        top.io_imem_resp_valid && top.io_imem_resp_ready;
+    const bool dmem_req_fire = top.io_dmem_req_valid && top.io_dmem_req_ready;
+    const bool dmem_resp_fire =
+        top.io_dmem_resp_valid && top.io_dmem_resp_ready;
+
+    if (top.io_sim_valid) {
+      if (top.io_sim_trap) {
+        std::fprintf(stderr,
+                     "DUT trapped at pc=0x%08x, inst=0x%08x\n",
+                     top.io_sim_pc, top.io_sim_inst);
+        failed = true;
+        error  = "unexpected trap";
+      } else if (options.difftest) {
+        CommitRecord record{
+            top.io_sim_pc,
+            top.io_sim_inst,
+            static_cast<bool>(top.io_sim_regWrite),
+            top.io_sim_rd,
+            top.io_sim_wdata,
+            false,
+        };
+        if (!reference.step(record, memory, error))
+          failed = true;
+      }
+      retired++;
+    }
+
+    bool next_imem_pending = imem_pending;
+    uint32_t next_imem_data = imem_data;
+    bool next_imem_fault    = imem_fault;
+
+    if (imem_resp_fire)
+      next_imem_pending = false;
+
+    if (imem_req_fire) {
+      bool fault = false;
+      next_imem_data =
+          memory.fetch(top.io_imem_req_bits_addr, fault);
+      next_imem_fault   = fault;
+      next_imem_pending = true;
+    }
+
+    bool next_dmem_pending = dmem_pending;
+    uint32_t next_dmem_data = dmem_data;
+    bool next_dmem_fault    = dmem_fault;
+
+    if (dmem_resp_fire)
+      next_dmem_pending = false;
+
+    if (dmem_req_fire) {
+      const uint32_t addr = top.io_dmem_req_bits_addr;
+      if (top.io_dmem_req_bits_write) {
+        next_dmem_fault =
+            memory.write(addr, top.io_dmem_req_bits_wdata,
+                         static_cast<uint8_t>(top.io_dmem_req_bits_wstrb),
+                         stop, result);
+        next_dmem_data = 0;
+      } else {
+        bool fault = false;
+        next_dmem_data  = memory.read(addr, fault);
+        next_dmem_fault = fault;
+      }
+      next_dmem_pending = true;
+    }
+
+    top.clock = 1;
+    top.eval();
+    dumpTrace();
+    top.clock = 0;
+
+    imem_pending = next_imem_pending;
+    imem_data    = next_imem_data;
+    imem_fault   = next_imem_fault;
+    dmem_pending = next_dmem_pending;
+    dmem_data    = next_dmem_data;
+    dmem_fault   = next_dmem_fault;
+    context.timeInc(1);
+    cycles++;
+  }
+
+#ifdef ENABLE_TRACE
+  if (tracer) {
+    tracer->close();
+  }
+#endif
+
+  top.final();
+
+  if (!failed && !stop) {
+    failed = true;
+    error  = "cycle limit or halt reached without result write";
+  }
+
+  if (!failed && result != 0) {
+    failed = true;
+    error  = "program returned non-zero";
+  }
+
+  if (failed) {
+    std::fprintf(stderr, "Simulation FAILED at cycle %llu: %s\n",
+                 static_cast<unsigned long long>(cycles), error.c_str());
+    return 1;
+  }
+
+  std::printf("Simulation PASSED: %llu instructions in %llu cycles\n",
+              static_cast<unsigned long long>(retired),
+              static_cast<unsigned long long>(cycles));
+  return 0;
+}
