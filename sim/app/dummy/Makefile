@@ -1,3 +1,4 @@
 TARGET := dummy
+SRCS := $(shell find . -name "*.[cS]")
 
-include ../common.mk
+include ../build.c.mk

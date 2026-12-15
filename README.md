@@ -18,9 +18,12 @@ Build the Verilator model, compile the dummy program and run it:
 
 ```sh
 make sim APP=dummy
+
+# Disable Spike difftest (enabled by default)
+make sim APP=dummy DIFF=0
 ```
 
-Generate an FST waveform at `sim/build/wave.fst`:
+Generate an FST waveform at `sim/app/build/dummy/dummy.fst`:
 
 ```sh
 make wave APP=dummy

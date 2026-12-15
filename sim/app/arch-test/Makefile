@@ -16,8 +16,10 @@ EMU            ?= ../../build/emu
 
 ACT_RESULTS = $(ACT_WORK)/hamshot-rv32imc/elfs
 ACT_ELF     = $(ACT_RESULTS)/$(ACT_TEST).elf
+SIM_APP     = $(abspath $(BUILD_DIR)/arch-test.bin)
 
-.PHONY: act-elfs image run-all clean
+.DEFAULT_GOAL := image
+.PHONY: act-elfs image sim wave run-all clean
 
 act-elfs:
 	@mkdir -p $(BUILD_DIR) $(ACT_WORK)
@@ -31,7 +33,14 @@ image: act-elfs
 	@mkdir -p $(BUILD_DIR)
 	$(OBJCOPY) -O binary $(ACT_ELF) $(BUILD_DIR)/arch-test.bin
 
+sim: image
+	@$(MAKE) -C ../.. sim APP_DIR=$(SIM_APP)
+
+wave: image
+	@$(MAKE) -C ../.. wave APP_DIR=$(SIM_APP)
+
 run-all: act-elfs
+	@$(MAKE) -C ../.. build
 	@test -x $(EMU) || { echo "emulator $(EMU) not built"; exit 1; }
 	./run-tests.sh "$(abspath $(EMU))" "$(ACT_RESULTS)" \
 		"$(BUILD_DIR)/bins"

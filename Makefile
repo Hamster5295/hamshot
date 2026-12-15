@@ -11,17 +11,19 @@ TEST_TARGET ?= $(TARGET)
 TEST_NAME   = $(lastword $(subst ., ,$(TEST_TARGET)))
 TEST_TARGET_DIR = $(TEST_DIR)/$(TEST_NAME)
 
-APP ?= dummy
+BACKEND_DIR = backend
 
-.PHONY: verilog sim wave synth arch-test image test-all test test-wave format \
-        lib sonatype clean
+.PHONY: verilog verilog-sim sim wave header synth arch-test \
+        test-all test test-wave format lib sonatype clean
 
 # Generate / Tests
 
-verilog:
-	@echo Exporting SystemVerilog...
+verilog-sim:
+	@echo Exporting SystemVerilog for Simulation...
 	@rm -rf sim/rtl
 	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir sim/rtl
+
+verilog: verilog-sim
 
 test-all:
 	@echo Conducting all Tests..
@@ -40,22 +42,27 @@ test-wave:
 format:
 	@$(MILL) _.reformat
 
-# Simulation
+# Simulation with Verilator
 
-image:
-	@$(MAKE) -C sim/app/$(APP) image
+SIM_DIR = sim
 
-sim: verilog image
-	@$(MAKE) -C sim run IMAGE=app/build/$(APP)/$(APP).bin
+APP ?= dummy
+APP_DIR = $(SIM_DIR)/app/$(APP)
+APP_ELF = $(SIM_DIR)/app/build/$(APP)/$(APP).elf
 
-wave: verilog image
-	@$(MAKE) -C sim wave IMAGE=app/build/$(APP)/$(APP).bin
+sim: verilog-sim
+	@$(MAKE) -C $(APP_DIR) sim
 
-synth: verilog
-	@$(MAKE) -C backend synth
+wave: verilog-sim
+	@$(MAKE) -C $(APP_DIR) wave
 
-arch-test: verilog
-	@$(MAKE) -C sim build
+header: verilog-sim
+	@$(MAKE) -C $(SIM_DIR) header
+
+synth: verilog-sim
+	@$(MAKE) -C $(BACKEND_DIR) synth
+
+arch-test: verilog-sim
 	@$(MAKE) -C sim/app/arch-test run-all
 
 # Publish
@@ -73,6 +80,6 @@ sonatype:
 # Clean up
 
 clean:
-	@$(MAKE) -C sim clean
-	@$(MAKE) -C sim/app/$(APP) clean
-	@$(MAKE) -C backend clean
+	@$(MAKE) -C $(SIM_DIR) clean
+	@$(MAKE) -C $(BACKEND_DIR) clean
+	@rm -rf $(BUILD_DIR)
