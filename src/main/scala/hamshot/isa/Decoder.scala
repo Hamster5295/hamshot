@@ -134,51 +134,56 @@ class Decoder extends Module {
       }
     }
     is("b0110011".U) { // OP
-      info.opClass := OpClass.alu
       info.useRs1  := true.B
       info.useRs2  := true.B
       info.writeRd := true.B
-      info.legal   := true.B
-      switch(funct3) {
-        is("b000".U) {
-          info.legal := (funct7 === 0.U) || (funct7 === "b0100000".U)
-          info.aluOp := Mux(
-            funct7 === "b0100000".U,
-            AluOp.sub,
-            AluOp.add,
-          )
-        }
-        is("b001".U) {
-          info.legal := funct7 === 0.U
-          info.aluOp := AluOp.sll
-        }
-        is("b010".U) {
-          info.legal := funct7 === 0.U
-          info.aluOp := AluOp.slt
-        }
-        is("b011".U) {
-          info.legal := funct7 === 0.U
-          info.aluOp := AluOp.sltu
-        }
-        is("b100".U) {
-          info.legal := funct7 === 0.U
-          info.aluOp := AluOp.xor
-        }
-        is("b101".U) {
-          info.legal := (funct7 === 0.U) || (funct7 === "b0100000".U)
-          info.aluOp := Mux(
-            funct7 === "b0100000".U,
-            AluOp.sra,
-            AluOp.srl,
-          )
-        }
-        is("b110".U) {
-          info.legal := funct7 === 0.U
-          info.aluOp := AluOp.or
-        }
-        is("b111".U) {
-          info.legal := funct7 === 0.U
-          info.aluOp := AluOp.and
+      when(funct7 === 1.U) {
+        info.legal   := true.B
+        info.opClass := OpClass.mdu
+      }.otherwise {
+        info.opClass := OpClass.alu
+        info.legal   := true.B
+        switch(funct3) {
+          is("b000".U) {
+            info.legal := (funct7 === 0.U) || (funct7 === "b0100000".U)
+            info.aluOp := Mux(
+              funct7 === "b0100000".U,
+              AluOp.sub,
+              AluOp.add,
+            )
+          }
+          is("b001".U) {
+            info.legal := funct7 === 0.U
+            info.aluOp := AluOp.sll
+          }
+          is("b010".U) {
+            info.legal := funct7 === 0.U
+            info.aluOp := AluOp.slt
+          }
+          is("b011".U) {
+            info.legal := funct7 === 0.U
+            info.aluOp := AluOp.sltu
+          }
+          is("b100".U) {
+            info.legal := funct7 === 0.U
+            info.aluOp := AluOp.xor
+          }
+          is("b101".U) {
+            info.legal := (funct7 === 0.U) || (funct7 === "b0100000".U)
+            info.aluOp := Mux(
+              funct7 === "b0100000".U,
+              AluOp.sra,
+              AluOp.srl,
+            )
+          }
+          is("b110".U) {
+            info.legal := funct7 === 0.U
+            info.aluOp := AluOp.or
+          }
+          is("b111".U) {
+            info.legal := funct7 === 0.U
+            info.aluOp := AluOp.and
+          }
         }
       }
     }

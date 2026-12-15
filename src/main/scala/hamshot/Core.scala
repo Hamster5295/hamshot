@@ -3,6 +3,7 @@ package hamshot
 import chisel3._
 import chisel3.util._
 import hamshot.core.Alu
+import hamshot.core.Mdu
 import hamshot.core.RegFile
 import hamshot.isa.Decoder
 import hamshot.isa.OpClass
@@ -12,8 +13,8 @@ class Core(implicit p: HamshotParameter) extends Module {
   val io = IO(new CoreIO)
 
   object State extends ChiselEnum {
-    val fetchReq, fetchResp, execute, memReq, memResp, memWb, trap,
-        halted = Value
+    val fetchReq, fetchResp, execute, memReq, memResp, memWb, mduReq, mduWait,
+        trap, halted = Value
   }
 
   import State._
@@ -34,6 +35,7 @@ class Core(implicit p: HamshotParameter) extends Module {
   val regFile = Module(new RegFile)
   val decoder = Module(new Decoder)
   val alu     = Module(new Alu)
+  val mdu     = Module(new Mdu)
 
   decoder.io.inst := instReg
 
@@ -133,9 +135,7 @@ class Core(implicit p: HamshotParameter) extends Module {
     is(OpClass.csr) {
       trapNow := true.B
     }
-    is(OpClass.mdu) {
-      trapNow := true.B
-    }
+    is(OpClass.mdu) {} // started in the mduReq state
   }
 
   io.imem.req.valid      := false.B
@@ -148,6 +148,12 @@ class Core(implicit p: HamshotParameter) extends Module {
   io.dmem.req.bits.wstrb := memStrbReg
   io.dmem.resp.ready     := false.B
   io.sim                 := 0.U.asTypeOf(new CommitTrace)
+
+  mdu.io.req.valid   := false.B
+  mdu.io.req.bits.op := dec.funct3
+  mdu.io.req.bits.a  := rs1Val
+  mdu.io.req.bits.b  := rs2Val
+  mdu.io.resp.ready  := false.B
 
   when(state === fetchReq) {
     io.imem.req.valid     := true.B
@@ -180,6 +186,8 @@ class Core(implicit p: HamshotParameter) extends Module {
       memAddrLow  := memAddr(1, 0)
       pcNextReg   := nextPc
       state       := memReq
+    }.elsewhen(dec.opClass === OpClass.mdu) {
+      state := mduReq
     }.otherwise {
       io.sim.valid    := true.B
       io.sim.pc       := pc
@@ -242,6 +250,30 @@ class Core(implicit p: HamshotParameter) extends Module {
       rfWriteAddr     := dec.rd
       rfWriteData     := loaded
       pc              := pcNextReg
+      state           := fetchReq
+    }
+  }
+
+  when(state === mduReq) {
+    mdu.io.req.valid := true.B
+    when(mdu.io.req.ready) {
+      state := mduWait
+    }
+  }
+
+  when(state === mduWait) {
+    mdu.io.resp.ready := true.B
+    when(mdu.io.resp.valid) {
+      io.sim.valid    := true.B
+      io.sim.pc       := pc
+      io.sim.inst     := instReg
+      io.sim.regWrite := dec.rd =/= 0.U
+      io.sim.rd       := dec.rd
+      io.sim.wdata    := mdu.io.resp.bits.result
+      rfWriteValid    := dec.rd =/= 0.U
+      rfWriteAddr     := dec.rd
+      rfWriteData     := mdu.io.resp.bits.result
+      pc              := pc + 4.U
       state           := fetchReq
     }
   }

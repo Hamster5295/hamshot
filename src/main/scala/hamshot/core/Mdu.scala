@@ -1,0 +1,110 @@
+package hamshot.core
+
+import chisel3._
+import chisel3.util._
+
+class MduReq extends Bundle {
+  val op = UInt(3.W)
+  val a  = UInt(32.W)
+  val b  = UInt(32.W)
+}
+
+class MduResp extends Bundle {
+  val result = UInt(32.W)
+}
+
+class MduIO extends Bundle {
+  val req  = Flipped(Decoupled(new MduReq))
+  val resp = Decoupled(new MduResp)
+}
+
+class Mdu extends Module {
+  val io = IO(new MduIO)
+
+  val busy       = RegInit(false.B)
+  val count      = RegInit(0.U(5.W))
+  val remReg     = RegInit(0.U(33.W))
+  val quotReg    = RegInit(0.U(32.W))
+  val divisorReg = RegInit(0.U(32.W))
+  val opReg      = RegInit(0.U(3.W))
+  val negQReg    = RegInit(false.B)
+  val negRReg    = RegInit(false.B)
+  val respValid  = RegInit(false.B)
+  val respData   = RegInit(0.U(32.W))
+
+  io.req.ready        := !busy && !respValid
+  io.resp.valid       := respValid
+  io.resp.bits.result := respData
+
+  val a  = io.req.bits.a
+  val b  = io.req.bits.b
+  val op = io.req.bits.op
+
+  val prodUU = Cat(0.U(1.W), a) * Cat(0.U(1.W), b)
+  val prodSS = a.asSInt * b.asSInt
+  val prodSU = Cat(a(31), a).asSInt * Cat(0.U(1.W), b).asSInt
+
+  val mulResult = WireDefault(0.U(32.W))
+  switch(op) {
+    is(0.U)(mulResult := prodUU(31, 0))
+    is(1.U)(mulResult := prodSS(63, 32).asUInt)
+    is(2.U)(mulResult := prodSU(63, 32).asUInt)
+    is(3.U)(mulResult := prodUU(63, 32))
+  }
+
+  val isSigned = !op(0)
+  val isRem    = op(1)
+  val negA     = isSigned && a(31)
+  val negB     = isSigned && b(31)
+  val absA     = Mux(negA, 0.U - a, a)
+  val absB     = Mux(negB, 0.U - b, b)
+  val divZero  = b === 0.U
+  val overflow =
+    isSigned && (a === "h80000000".U) && (b === "hffffffff".U)
+
+  when(io.resp.valid && io.resp.ready) {
+    respValid := false.B
+  }
+
+  when(io.req.valid && io.req.ready) {
+    when(op < 4.U) {
+      respData  := mulResult
+      respValid := true.B
+    }.elsewhen(divZero) {
+      respData  := Mux(isRem, a, "hffffffff".U)
+      respValid := true.B
+    }.elsewhen(overflow) {
+      respData  := Mux(isRem, 0.U, "h80000000".U)
+      respValid := true.B
+    }.otherwise {
+      busy       := true.B
+      count      := 0.U
+      remReg     := 0.U
+      quotReg    := absA
+      divisorReg := absB
+      opReg      := op
+      negQReg    := isSigned && (negA =/= negB)
+      negRReg    := isSigned && negA
+    }
+  }
+
+  when(busy) {
+    val trial     = Cat(remReg(31, 0), quotReg(31))
+    val divisor33 = Cat(0.U(1.W), divisorReg)
+    val ge        = trial >= divisor33
+    val remNext   = Mux(ge, trial - divisor33, trial)
+    val quotNext  = Cat(quotReg(30, 0), ge)
+
+    when(count === 31.U) {
+      val qFinal = Mux(negQReg, 0.U - quotNext, quotNext)
+      val rFinal = Mux(negRReg, 0.U - remNext(31, 0), remNext(31, 0))
+      respData  := Mux(opReg(1), rFinal, qFinal)
+      respValid := true.B
+      busy      := false.B
+    }.otherwise {
+      count   := count + 1.U
+      remReg  := remNext
+      quotReg := quotNext
+    }
+  }
+}
