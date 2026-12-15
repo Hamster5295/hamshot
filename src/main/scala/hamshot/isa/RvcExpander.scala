@@ -50,7 +50,7 @@ class RvcExpander extends Module {
     inst(4, 3),
     0.U(1.W),
   )
-  val shamt   = Cat(inst(12), inst(6, 2))
+  val shamt   = inst(6, 2)
   val lwspImm = Cat(inst(3, 2), inst(12), inst(6, 4), 0.U(2.W))
   val swspImm = Cat(inst(8, 7), inst(12, 9), 0.U(2.W))
 
@@ -157,7 +157,7 @@ class RvcExpander extends Module {
           }.otherwise {
             emit(
               Cat(luiImm(31, 12), rs1, lui),
-              rs1 =/= x0 && inst(12, 2) =/= 0.U,
+              inst(12, 2) =/= 0.U,
             )
           }
         }
