@@ -5,7 +5,7 @@
 #include <vector>
 
 constexpr uint32_t kResetVector = 0x80000000u;
-constexpr uint32_t kMemSize     = 128 * 1024;
+constexpr uint32_t kMemSize     = 1024 * 1024;
 constexpr uint32_t kUartBase      = 0x10000000u;
 constexpr uint32_t kIrqBase       = 0x10001000u;
 constexpr uint32_t kSimResultBase = 0xf0000000u;

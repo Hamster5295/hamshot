@@ -2,8 +2,14 @@ hamshot
 =======================
 
 Hamshot is a 2-issue out-of-order RISC-V processor. The current tree contains
-the P0 bring-up core, its Verilator simulation environment and a minimal
-software platform.
+the P1 single-issue core (RV32IMC with Zicsr, traps and machine interrupts),
+its Verilator/Spike simulation environment and a minimal software platform.
+
+Initialize the Spike submodule before building the simulator:
+
+```sh
+git submodule update --init sim/lib/spike
+```
 
 ## Quick start
 
@@ -26,10 +32,11 @@ make verilog
 make synth
 ```
 
-The P0 core is a sequential RV32I bring-up implementation. Simulation compares
-every committed instruction against an in-tree RV32I reference model. Programs
-live under `sim/app`; `common` provides startup, stack setup and the simulator
-result write, while `dummy` is the first executable.
+The P1 core is a sequential single-issue implementation. Simulation steps
+Spike on every retired instruction or trap and compares PC, integer registers
+and machine CSRs. Programs live under `sim/app`; `common` provides startup,
+stack setup and the simulator result write, while `dummy` is the first
+executable.
 
 This template originates from the [Official Template by Chips Alliance](https://github.com/chipsalliance/chisel-template.git), with multiple changes for better quality of life
 

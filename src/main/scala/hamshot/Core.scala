@@ -399,6 +399,10 @@ class Core(implicit p: HamshotParameter) extends Module {
       io.sim.regWrite   := !memWriteReg && (dec.rd =/= 0.U)
       io.sim.rd         := dec.rd
       io.sim.wdata      := loaded
+      io.sim.store      := memWriteReg
+      io.sim.storeAddr  := memAddrReg
+      io.sim.storeData  := memWdataReg
+      io.sim.storeStrb  := memStrbReg
       rfWriteValid      := !memWriteReg && (dec.rd =/= 0.U)
       rfWriteAddr       := dec.rd
       rfWriteData       := loaded
@@ -450,9 +454,14 @@ class Core(implicit p: HamshotParameter) extends Module {
     csr.io.trap.bits.pc        := trapEpcReg
     io.sim.valid               := true.B
     io.sim.trap                := true.B
+    io.sim.interrupt           := trapInterruptReg
     io.sim.pc                  := trapEpcReg
     io.sim.inst                := trapInstReg
     pc                         := csr.io.trapPc
     state                      := fetchReq
   }
+
+  io.state.pc   := pc
+  io.state.regs := regFile.io.regs
+  io.state.csrs := csr.io.state
 }

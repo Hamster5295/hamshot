@@ -10,17 +10,28 @@ WBIN      = $(BUILD_DIR)/emu-wave
 VSRCS = $(wildcard rtl/*.sv)
 CSRCS = $(wildcard src/*.cpp)
 
-CFLAGS = -O2 -std=c++17 -I$(abspath src) -I$(abspath include)
+SPIKE_BUILD = lib/spike/build
+SPIKE_LIB   = $(SPIKE_BUILD)/lib/libriscv.so
+SPIKE_INC   = $(abspath $(SPIKE_BUILD)/include)
+SPIKE_LDIR  = $(abspath $(SPIKE_BUILD)/lib)
+
+CFLAGS = -O2 -std=c++17 -I$(abspath src) -I$(abspath include) \
+         -I$(SPIKE_INC)
+LDFLAGS = -L$(SPIKE_LDIR) -Wl,-rpath,$(SPIKE_LDIR) -lriscv
 
 IMAGE ?= app/build/dummy/dummy.bin
 SIM_ARGS ?=
 TRACE_FILE ?= $(abspath $(BUILD_DIR))/wave.fst
 
-.PHONY: build wave run clean
+.PHONY: build wave run clean spike
 
 build: $(BIN)
+spike: $(SPIKE_LIB)
 
-$(BIN): $(VSRCS) $(CSRCS)
+$(SPIKE_LIB):
+	@$(MAKE) -C lib spike JOBS=$(JOBS)
+
+$(BIN): $(VSRCS) $(CSRCS) $(SPIKE_LIB)
 	@mkdir -p $(BUILD_DIR) $(OBJ_DIR)
 	$(VERILATOR) --cc --build --exe -j 0 \
 		--top $(TOP) \
@@ -28,9 +39,10 @@ $(BIN): $(VSRCS) $(CSRCS)
 		-o $(abspath $(BIN)) \
 		-Wno-fatal \
 		$(VSRCS) $(CSRCS) \
+		-LDFLAGS "$(LDFLAGS)" \
 		-CFLAGS "$(CFLAGS) -I$(abspath $(OBJ_DIR))"
 
-$(WBIN): $(VSRCS) $(CSRCS)
+$(WBIN): $(VSRCS) $(CSRCS) $(SPIKE_LIB)
 	@mkdir -p $(BUILD_DIR) $(WOBJ_DIR)
 	$(VERILATOR) --cc --build --exe -j 0 \
 		--trace-fst \
@@ -39,6 +51,7 @@ $(WBIN): $(VSRCS) $(CSRCS)
 		-o $(abspath $(WBIN)) \
 		-Wno-fatal \
 		$(VSRCS) $(CSRCS) \
+		-LDFLAGS "$(LDFLAGS)" \
 		-CFLAGS "$(CFLAGS) -DENABLE_TRACE -I$(abspath $(WOBJ_DIR))"
 
 run: build

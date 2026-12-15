@@ -9,7 +9,7 @@ IMAGE     = $(BUILD_DIR)/$(TARGET)
 SRCS := $(wildcard *.c) $(wildcard *.S) \
         $(wildcard ../common/*.c) $(wildcard ../common/*.S)
 
-MARCH ?= rv32i
+MARCH ?= rv32imc_zicsr
 MABI  ?= ilp32
 
 CFLAGS := -march=$(MARCH) -mabi=$(MABI) -mcmodel=medany -mstrict-align \

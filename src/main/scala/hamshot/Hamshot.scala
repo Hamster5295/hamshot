@@ -10,5 +10,6 @@ class Hamshot(implicit p: HamshotParameter) extends Module {
   core.io.imem <> io.imem
   core.io.dmem <> io.dmem
   core.io.interrupts <> io.interrupts
-  io.sim := core.io.sim
+  io.sim   := core.io.sim
+  io.state := core.io.state
 }

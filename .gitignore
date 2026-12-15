@@ -351,3 +351,7 @@ sim/build
 sim/app/build
 backend/build
 *.fst
+
+# Spike build artifacts
+sim/lib/spike/build
+sim/lib/spike/*.o

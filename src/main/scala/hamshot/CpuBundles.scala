@@ -2,6 +2,7 @@ package hamshot
 
 import chisel3._
 import chisel3.util._
+import hamshot.core.CsrState
 import hamshot.core.InterruptInputs
 
 class FetchReq extends Bundle {
@@ -36,13 +37,24 @@ class DataPort extends Bundle {
 }
 
 class CommitTrace extends Bundle {
-  val valid    = Bool()
-  val pc       = UInt(32.W)
-  val inst     = UInt(32.W)
-  val regWrite = Bool()
-  val rd       = UInt(5.W)
-  val wdata    = UInt(32.W)
-  val trap     = Bool()
+  val valid     = Bool()
+  val pc        = UInt(32.W)
+  val inst      = UInt(32.W)
+  val regWrite  = Bool()
+  val rd        = UInt(5.W)
+  val wdata     = UInt(32.W)
+  val trap      = Bool()
+  val interrupt = Bool()
+  val store     = Bool()
+  val storeAddr = UInt(32.W)
+  val storeData = UInt(32.W)
+  val storeStrb = UInt(4.W)
+}
+
+class SimState extends Bundle {
+  val pc   = UInt(32.W)
+  val regs = Vec(32, UInt(32.W))
+  val csrs = new CsrState
 }
 
 class CoreIO extends Bundle {
@@ -50,6 +62,7 @@ class CoreIO extends Bundle {
   val dmem       = new DataPort
   val interrupts = Input(new InterruptInputs)
   val sim        = Output(new CommitTrace)
+  val state      = Output(new SimState)
 }
 
 class HamshotIO extends Bundle {
@@ -57,4 +70,5 @@ class HamshotIO extends Bundle {
   val dmem       = new DataPort
   val interrupts = Input(new InterruptInputs)
   val sim        = Output(new CommitTrace)
+  val state      = Output(new SimState)
 }

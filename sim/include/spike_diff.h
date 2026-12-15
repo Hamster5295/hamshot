@@ -1,0 +1,51 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "memory.h"
+
+struct CommitRecord {
+  uint32_t pc;
+  uint32_t inst;
+  bool reg_write;
+  uint32_t rd;
+  uint32_t wdata;
+  bool trap;
+  bool interrupt;
+  bool store;
+  uint32_t store_addr;
+  uint32_t store_data;
+  uint8_t store_strb;
+};
+
+struct DutState {
+  uint32_t pc;
+  uint32_t regs[32];
+  uint32_t mstatus;
+  uint32_t misa;
+  uint32_t mie;
+  uint32_t mtvec;
+  uint32_t mscratch;
+  uint32_t mepc;
+  uint32_t mcause;
+  uint32_t mtval;
+  uint32_t mip;
+};
+
+class SpikeDiff {
+public:
+  SpikeDiff();
+  ~SpikeDiff();
+
+  bool init(const std::vector<uint8_t> &image, std::string &error);
+  bool step(const CommitRecord &record, const DutState &dut,
+            const Memory &memory, std::string &error);
+  bool compareMemory(const Memory &memory, std::string &error) const;
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};

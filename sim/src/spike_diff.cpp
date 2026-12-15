@@ -1,0 +1,175 @@
+#include "spike_diff.h"
+
+#include <riscv/devices.h>
+#include <riscv/processor.h>
+#include <riscv/sim.h>
+
+#include <cstdarg>
+#include <cstdio>
+#include <memory>
+#include <utility>
+#include <vector>
+
+namespace {
+
+std::string format(const char *fmt, ...) {
+  char buffer[256];
+  va_list args;
+  va_start(args, fmt);
+  std::vsnprintf(buffer, sizeof(buffer), fmt, args);
+  va_end(args);
+  return buffer;
+}
+
+} // namespace
+
+struct SpikeDiff::Impl {
+  std::unique_ptr<mem_t> main_mem;
+  std::unique_ptr<mem_t> uart_mem;
+  std::unique_ptr<mem_t> result_mem;
+  std::vector<std::pair<reg_t, abstract_mem_t *>> mems;
+  sim_t *model = nullptr;
+  cfg_t cfg;
+
+  ~Impl() {
+    delete model;
+  }
+
+  bool readCsr(state_t *state, uint32_t addr, uint32_t &value) const {
+    const auto it = state->csrmap.find(addr);
+    if (it == state->csrmap.end())
+      return false;
+    value = static_cast<uint32_t>(it->second->read());
+    return true;
+  }
+};
+
+SpikeDiff::SpikeDiff() : impl_(std::make_unique<Impl>()) {}
+
+SpikeDiff::~SpikeDiff() = default;
+
+bool SpikeDiff::init(const std::vector<uint8_t> &image, std::string &error) {
+  impl_->main_mem = std::make_unique<mem_t>(kMemSize);
+  impl_->uart_mem = std::make_unique<mem_t>(0x2000);
+  impl_->result_mem = std::make_unique<mem_t>(0x1000);
+
+  if (!image.empty())
+    impl_->main_mem->store(0, image.size(), image.data());
+
+  impl_->mems = {
+      {kResetVector, impl_->main_mem.get()},
+      {kUartBase, impl_->uart_mem.get()},
+      {kSimResultBase, impl_->result_mem.get()},
+  };
+
+  impl_->cfg.isa = "RV32IMC_zicsr_zifencei_zicntr";
+  impl_->cfg.priv = "M";
+  impl_->cfg.mem_layout = {
+      mem_cfg_t(kResetVector, kMemSize),
+      mem_cfg_t(kUartBase, 0x2000),
+      mem_cfg_t(kSimResultBase, 0x1000),
+  };
+  impl_->cfg.hartids = {0};
+  impl_->cfg.start_pc.set_global(kResetVector);
+  impl_->cfg.pmpregions = 0;
+
+  impl_->model = new sim_t(&impl_->cfg, false, impl_->mems, {}, false, {"none"},
+                           {}, nullptr, false, nullptr, false, nullptr,
+                           std::nullopt);
+  impl_->model->get_core(0)->reset();
+  impl_->model->get_core(0)->get_state()->pc = kResetVector;
+  return true;
+}
+
+bool SpikeDiff::step(const CommitRecord &record, const DutState &dut,
+                     const Memory &memory, std::string &error) {
+  if (record.interrupt) {
+    error = "interrupt trap cannot be compared with Spike in this testbench";
+    return false;
+  }
+
+  processor_t *core = impl_->model->get_core(0);
+  core->step(1);
+  state_t *state = core->get_state();
+
+  if (dut.pc != static_cast<uint32_t>(state->pc)) {
+    error = format("PC mismatch: DUT 0x%08x, REF 0x%08x", dut.pc,
+                   static_cast<uint32_t>(state->pc));
+    return false;
+  }
+
+  for (int i = 0; i < 32; i++) {
+    const uint32_t ref = static_cast<uint32_t>(state->XPR[i]);
+    if (dut.regs[i] != ref) {
+      error = format("x%d mismatch: DUT 0x%08x, REF 0x%08x", i, dut.regs[i],
+                     ref);
+      return false;
+    }
+  }
+
+  struct CsrCheck {
+    uint32_t addr;
+    uint32_t dut;
+    const char *name;
+  };
+  const CsrCheck checks[] = {
+      {0x300, dut.mstatus, "mstatus"},
+      {0x301, dut.misa, "misa"},
+      {0x304, dut.mie, "mie"},
+      {0x305, dut.mtvec, "mtvec"},
+      {0x340, dut.mscratch, "mscratch"},
+      {0x341, dut.mepc, "mepc"},
+      {0x342, dut.mcause, "mcause"},
+      {0x343, dut.mtval, "mtval"},
+      {0x344, dut.mip, "mip"},
+  };
+
+  for (const auto &check : checks) {
+    uint32_t ref = 0;
+    if (!impl_->readCsr(state, check.addr, ref)) {
+      error = format("Spike does not expose CSR %s", check.name);
+      return false;
+    }
+    if (check.dut != ref) {
+      error = format("CSR %s mismatch: DUT 0x%08x, REF 0x%08x", check.name,
+                     check.dut, ref);
+      return false;
+    }
+  }
+
+  if (record.store) {
+    for (int i = 0; i < 4; i++) {
+      if (((record.store_strb >> i) & 1u) == 0)
+        continue;
+      const uint32_t addr = record.store_addr + i;
+      if (!memory.isRam(addr))
+        continue;
+      uint8_t ref = 0;
+      impl_->main_mem->load(addr - kResetVector, 1, &ref);
+      const uint8_t actual = memory.peek8(addr);
+      if (actual != ref) {
+        error = format("store mismatch at 0x%08x: DUT 0x%02x, REF 0x%02x",
+                       addr, actual, ref);
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+bool SpikeDiff::compareMemory(const Memory &memory, std::string &error) const {
+  std::vector<uint8_t> ref(kMemSize, 0);
+  impl_->main_mem->load(0, kMemSize, ref.data());
+
+  for (uint32_t offset = 0; offset < kMemSize; offset++) {
+    const uint32_t addr = kResetVector + offset;
+    const uint8_t actual = memory.peek8(addr);
+    if (actual != ref[offset]) {
+      error = format("final memory mismatch at 0x%08x: DUT 0x%02x, REF 0x%02x",
+                     addr, actual, ref[offset]);
+      return false;
+    }
+  }
+  return true;
+}

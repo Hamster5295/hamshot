@@ -1,6 +1,6 @@
 #include "VHamshot.h"
 #include "memory.h"
-#include "ref_model.h"
+#include "spike_diff.h"
 #include "verilated.h"
 
 #ifdef ENABLE_TRACE
@@ -18,7 +18,7 @@ namespace {
 struct Options {
   std::string image;
   std::string trace;
-  uint64_t max_cycles = 1000000;
+  uint64_t max_cycles = 10000000;
   bool difftest       = true;
   bool verbose        = false;
 };
@@ -43,8 +43,8 @@ bool parseOptions(int argc, char **argv, Options &options) {
     } else if (arg == "--verbose") {
       options.verbose = true;
     } else if (arg == "--help") {
-      std::printf(
-          "Usage: emu -b<image> [-n<cycles>] [-t<wave.fst>] [--no-diff]\n");
+      std::printf("Usage: emu -b<image> [-n<cycles>] [-t<wave.fst>] "
+                  "[--no-diff] [--verbose]\n");
       return false;
     } else {
       std::fprintf(stderr, "Unknown argument: %s\n", arg.c_str());
@@ -60,17 +60,67 @@ bool parseOptions(int argc, char **argv, Options &options) {
 }
 
 void clearInputs(VHamshot *top) {
-  top->io_imem_req_ready        = 0;
-  top->io_imem_resp_valid       = 0;
-  top->io_imem_resp_bits_inst   = 0;
-  top->io_imem_resp_bits_fault  = 0;
-  top->io_dmem_req_ready        = 0;
-  top->io_dmem_resp_valid       = 0;
-  top->io_dmem_resp_bits_rdata  = 0;
-  top->io_dmem_resp_bits_fault  = 0;
-  top->io_interrupts_software   = 0;
-  top->io_interrupts_timer      = 0;
-  top->io_interrupts_external   = 0;
+  top->io_imem_req_ready       = 0;
+  top->io_imem_resp_valid      = 0;
+  top->io_imem_resp_bits_inst  = 0;
+  top->io_imem_resp_bits_fault = 0;
+  top->io_dmem_req_ready       = 0;
+  top->io_dmem_resp_valid      = 0;
+  top->io_dmem_resp_bits_rdata = 0;
+  top->io_dmem_resp_bits_fault = 0;
+  top->io_interrupts_software  = 0;
+  top->io_interrupts_timer     = 0;
+  top->io_interrupts_external  = 0;
+}
+
+DutState readState(VHamshot &top) {
+  DutState state{};
+  state.pc = top.io_state_pc;
+#define READ_REG(n) state.regs[n] = top.io_state_regs_##n
+  READ_REG(0);
+  READ_REG(1);
+  READ_REG(2);
+  READ_REG(3);
+  READ_REG(4);
+  READ_REG(5);
+  READ_REG(6);
+  READ_REG(7);
+  READ_REG(8);
+  READ_REG(9);
+  READ_REG(10);
+  READ_REG(11);
+  READ_REG(12);
+  READ_REG(13);
+  READ_REG(14);
+  READ_REG(15);
+  READ_REG(16);
+  READ_REG(17);
+  READ_REG(18);
+  READ_REG(19);
+  READ_REG(20);
+  READ_REG(21);
+  READ_REG(22);
+  READ_REG(23);
+  READ_REG(24);
+  READ_REG(25);
+  READ_REG(26);
+  READ_REG(27);
+  READ_REG(28);
+  READ_REG(29);
+  READ_REG(30);
+  READ_REG(31);
+#undef READ_REG
+
+  state.mstatus  = top.io_state_csrs_mstatus;
+  state.misa     = top.io_state_csrs_misa;
+  state.mie      = top.io_state_csrs_mie;
+  state.mtvec    = top.io_state_csrs_mtvec;
+  state.mscratch = top.io_state_csrs_mscratch;
+  state.mepc     = top.io_state_csrs_mepc;
+  state.mcause   = top.io_state_csrs_mcause;
+  state.mtval    = top.io_state_csrs_mtval;
+  state.mip      = top.io_state_csrs_mip;
+  return state;
 }
 
 } // namespace
@@ -87,7 +137,14 @@ int main(int argc, char **argv) {
     return 2;
   }
 
-  RefModel reference(memory.ram());
+  std::unique_ptr<SpikeDiff> difftest;
+  if (options.difftest) {
+    difftest = std::make_unique<SpikeDiff>();
+    if (!difftest->init(memory.ram(), error)) {
+      std::fprintf(stderr, "Failed to initialize Spike: %s\n", error.c_str());
+      return 2;
+    }
+  }
 
   VerilatedContext context;
   VHamshot top(&context);
@@ -137,9 +194,9 @@ int main(int argc, char **argv) {
   uint32_t dmem_data = 0;
   bool dmem_fault    = false;
 
-  bool stop       = false;
-  int result      = 0;
-  bool failed     = false;
+  bool stop        = false;
+  int result       = 0;
+  bool failed      = false;
   uint64_t retired = 0;
   uint64_t cycles  = 0;
 
@@ -170,38 +227,33 @@ int main(int argc, char **argv) {
     const bool dmem_resp_fire =
         top.io_dmem_resp_valid && top.io_dmem_resp_ready;
 
-    if (top.io_sim_valid) {
+    const bool has_event = top.io_sim_valid;
+    CommitRecord record{};
+    if (has_event) {
+      record.pc          = top.io_sim_pc;
+      record.inst        = top.io_sim_inst;
+      record.reg_write   = top.io_sim_regWrite;
+      record.rd          = top.io_sim_rd;
+      record.wdata       = top.io_sim_wdata;
+      record.trap        = top.io_sim_trap;
+      record.interrupt   = top.io_sim_interrupt;
+      record.store       = top.io_sim_store;
+      record.store_addr  = top.io_sim_storeAddr;
+      record.store_data  = top.io_sim_storeData;
+      record.store_strb  = static_cast<uint8_t>(top.io_sim_storeStrb);
+
       if (options.verbose) {
         std::fprintf(stdout,
-                     "cyc %llu pc=0x%08x inst=0x%08x trap=%d reg=%d x%u=0x%08x\n",
-                     static_cast<unsigned long long>(cycles), top.io_sim_pc,
-                     top.io_sim_inst, top.io_sim_trap, top.io_sim_regWrite,
-                     top.io_sim_rd, top.io_sim_wdata);
-      }
-      if (top.io_sim_trap) {
-        if (options.difftest) {
-          std::fprintf(stderr,
-                       "DUT trapped at pc=0x%08x, inst=0x%08x\n",
-                       top.io_sim_pc, top.io_sim_inst);
-          failed = true;
-          error  = "unexpected trap";
-        }
-      } else if (options.difftest) {
-        CommitRecord record{
-            top.io_sim_pc,
-            top.io_sim_inst,
-            static_cast<bool>(top.io_sim_regWrite),
-            top.io_sim_rd,
-            top.io_sim_wdata,
-            false,
-        };
-        if (!reference.step(record, memory, error))
-          failed = true;
+                     "cyc %llu pc=0x%08x inst=0x%08x trap=%d irq=%d "
+                     "reg=%d x%u=0x%08x\n",
+                     static_cast<unsigned long long>(cycles), record.pc,
+                     record.inst, record.trap, record.interrupt,
+                     record.reg_write, record.rd, record.wdata);
       }
       retired++;
     }
 
-    bool next_imem_pending = imem_pending;
+    bool next_imem_pending  = imem_pending;
     uint32_t next_imem_data = imem_data;
     bool next_imem_fault    = imem_fault;
 
@@ -210,13 +262,12 @@ int main(int argc, char **argv) {
 
     if (imem_req_fire) {
       bool fault = false;
-      next_imem_data =
-          memory.fetch(top.io_imem_req_bits_addr, fault);
+      next_imem_data    = memory.fetch(top.io_imem_req_bits_addr, fault);
       next_imem_fault   = fault;
       next_imem_pending = true;
     }
 
-    bool next_dmem_pending = dmem_pending;
+    bool next_dmem_pending  = dmem_pending;
     uint32_t next_dmem_data = dmem_data;
     bool next_dmem_fault    = dmem_fault;
 
@@ -242,6 +293,19 @@ int main(int argc, char **argv) {
     top.clock = 1;
     top.eval();
     dumpTrace();
+
+    if (has_event && difftest) {
+      if (record.interrupt) {
+        failed = true;
+        error  = "interrupt trap cannot be compared with Spike in this "
+                 "testbench";
+      } else {
+        const DutState state = readState(top);
+        if (!difftest->step(record, state, memory, error))
+          failed = true;
+      }
+    }
+
     top.clock = 0;
 
     imem_pending = next_imem_pending;
@@ -270,6 +334,11 @@ int main(int argc, char **argv) {
   if (!failed && result != 0) {
     failed = true;
     error  = "program returned non-zero";
+  }
+
+  if (!failed && difftest) {
+    if (!difftest->compareMemory(memory, error))
+      failed = true;
   }
 
   if (failed) {
