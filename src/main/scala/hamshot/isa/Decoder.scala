@@ -107,6 +107,7 @@ class Decoder extends Module {
       }
     }
     is("b0010011".U) { // OP-IMM
+      info.opClass := OpClass.alu
       info.imm     := immI
       info.useRs1  := true.B
       info.useImm  := true.B
