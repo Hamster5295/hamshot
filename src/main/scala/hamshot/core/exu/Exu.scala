@@ -397,15 +397,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
   mdu.io.resp.ready  := mduState === mduRsp
   mdu.io.flush       := io.trapValid
 
-  val slowStarting = rr(0).valid &&
-    ((e0.info.opClass === OpClass.mdu && e0.info.funct3(2)) ||
-      e0.info.opClass === OpClass.fp)
-  val slowInRr = (0 until 2).map { i =>
-    val code = io.operands(i).info
-    rr(i).valid &&
-    ((code.opClass === OpClass.mdu && code.funct3(2)) ||
-      code.opClass === OpClass.fp)
-  }.reduce(_ || _)
+  val slowStarting = rr(0).valid && rr(0).bits.slow
+  val slowInRr = (0 until 2).map(i => rr(i).valid && rr(i).bits.slow).reduce(
+    _ || _,
+  )
   io.slowReady := mduState === mduIdle && fpuState === fpuIdle &&
     !slowStarting && !slowInRr
   io.hold := stageHold

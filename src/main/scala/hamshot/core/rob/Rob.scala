@@ -181,13 +181,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
     w.bits.addr := pd
     w.bits.data := c.result
     if (i < 2) {
-      val code  = io.operands(i).info
-      val fixed = code.opClass =/= OpClass.load &&
-        code.opClass =/= OpClass.fp &&
-        !(code.opClass === OpClass.mdu && code.funct3(2))
-      val fast = io.active(i) && !io.hold && fixed &&
-        !io.branchFlush && !io.trapValid
-      iq.io.wake(i).valid     := fast && io.executing(i).pd.orR
+      val fast = io.active(i) && !io.hold && io.executing(i).fixed &&
+        io.executing(i).pd.orR
+      iq.io.wake(i).valid     := fast
       iq.io.wake(i).bits      := io.executing(i).pd
       iq.io.wake(i + 2).valid := w.valid
       iq.io.wake(i + 2).bits  := pd
