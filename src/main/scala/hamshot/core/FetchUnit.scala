@@ -33,7 +33,7 @@ class Halfword extends Bundle {
 }
 
 class FetchMeta extends Bundle {
-  val epoch = UInt(4.W)
+  val stale = Bool()
   val skip  = UInt(3.W)
 }
 
@@ -45,8 +45,8 @@ class FetchMeta extends Bundle {
   *   deasserted by `redirect.valid` in the same cycle. Up to four requests may
   *   be in flight; responses are consumed in order.
   * - `redirect` is sampled on the rising clock edge. It flushes the halfword
-  *   buffer and starts a new fetch generation. Responses from older generations
-  *   are still accepted and discarded.
+  *   buffer and marks all outstanding responses stale. Stale responses are
+  *   still accepted in order but discarded without appending to the buffer.
   * - `outValid`, `out`, and `bpuQuery` are combinational from the registered
   *   halfword buffer. `pop` is sampled on the rising edge and must only select
   *   valid slots. `pop = 1` consumes slot 0, `pop = 2` consumes both slots.
@@ -72,8 +72,8 @@ class FetchUnitIO(implicit p: HamshotParameter) extends Bundle {
   * variable-length instructions per cycle. A response is appended in the
   * cycle its `resp` handshake completes; extraction observes appended data
   * on the following cycle. Prediction-taken instructions redirect the stream
-  * when they are consumed, using the same epoch mechanism as external
-  * redirects to discard stale in-flight responses.
+  * when they are consumed, using the same stale-request tracking as external
+  * redirects to discard in-flight responses.
   */
 class FetchUnit(implicit p: HamshotParameter) extends Module {
   val io = IO(new FetchUnitIO)
@@ -89,7 +89,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val metaCount   = RegInit(0.U(3.W))
 
   val liveOutstanding = RegInit(0.U(3.W))
-  val epoch           = RegInit(0.U(4.W))
   val streamPc        = RegInit(p.ResetValue.U(32.W))
   val nextReqAddr     = RegInit((p.ResetValue & ~BigInt(7)).U(32.W))
   val nextReqSkip     =
@@ -115,7 +114,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val reqFire     = requestPossible && io.imem.req.ready
   val respFire    = io.imem.resp.valid && io.imem.resp.ready
   val metaFront   = metaEntries(metaHead)
-  val respCurrent = respFire && metaFront.epoch === epoch
+  val respCurrent = respFire && !metaFront.stale
 
   // Halfword stream extraction: up to two instructions per cycle.
   val h0 = hwEntries(hwHead)
@@ -248,7 +247,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
 
   // Metadata FIFO and halfword FIFO updates.
   when(reqFire) {
-    metaEntries(metaTail).epoch := epoch
+    metaEntries(metaTail).stale := false.B
     metaEntries(metaTail).skip  := nextReqSkip
     metaTail                    := (metaTail + 1.U)(1, 0)
     nextReqAddr                 := (nextReqAddr + 8.U)(31, 0)
@@ -259,6 +258,12 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   }
   metaCount := metaCount - respFire.asUInt + reqFire.asUInt
 
+  when(flush) {
+    for (i <- 0 until 4) {
+      metaEntries(i).stale := true.B
+    }
+  }
+
   when(io.redirect.valid) {
     hwHead          := 0.U
     hwTail          := 0.U
@@ -266,7 +271,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     streamPc        := io.redirect.bits.pc
     nextReqAddr     := Cat(io.redirect.bits.pc(31, 3), 0.U(3.W))
     nextReqSkip     := Cat(0.U(1.W), io.redirect.bits.pc(2, 1))
-    epoch           := epoch + 1.U
     liveOutstanding := 0.U
     haltFetch       := false.B
   }.elsewhen(predRedirect) {
@@ -276,7 +280,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     streamPc        := predRedirectTarget
     nextReqAddr     := Cat(predRedirectTarget(31, 3), 0.U(3.W))
     nextReqSkip     := Cat(0.U(1.W), predRedirectTarget(2, 1))
-    epoch           := epoch + 1.U
     liveOutstanding := 0.U
     haltFetch       := false.B
   }.otherwise {
