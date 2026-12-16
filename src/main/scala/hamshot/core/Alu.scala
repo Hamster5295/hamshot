@@ -19,16 +19,16 @@ class Alu extends Module {
 
   val result = WireDefault(0.U(32.W))
   switch(io.op) {
-    is(AluOp.add)(result := io.a + io.b)
-    is(AluOp.sub)(result := io.a - io.b)
-    is(AluOp.sll)(result := io.a << io.b(4, 0))
-    is(AluOp.slt)(result := (io.a.asSInt < io.b.asSInt).asUInt)
+    is(AluOp.add)(result  := io.a + io.b)
+    is(AluOp.sub)(result  := io.a - io.b)
+    is(AluOp.sll)(result  := io.a << io.b(4, 0))
+    is(AluOp.slt)(result  := (io.a.asSInt < io.b.asSInt).asUInt)
     is(AluOp.sltu)(result := io.a < io.b)
-    is(AluOp.xor)(result := io.a ^ io.b)
-    is(AluOp.srl)(result := io.a >> io.b(4, 0))
-    is(AluOp.sra)(result := (io.a.asSInt >> io.b(4, 0)).asUInt)
-    is(AluOp.or)(result := io.a | io.b)
-    is(AluOp.and)(result := io.a & io.b)
+    is(AluOp.xor)(result  := io.a ^ io.b)
+    is(AluOp.srl)(result  := io.a >> io.b(4, 0))
+    is(AluOp.sra)(result  := (io.a.asSInt >> io.b(4, 0)).asUInt)
+    is(AluOp.or)(result   := io.a | io.b)
+    is(AluOp.and)(result  := io.a & io.b)
   }
 
   io.result := result
