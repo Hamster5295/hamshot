@@ -91,9 +91,11 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val memFwdData = RegInit(0.U(32.W))
   val memFwdMask = RegInit(0.U(4.W))
 
-  val lqDepth   = 8
+  val lqDepth   = 4
   val lqPtrW    = log2Ceil(lqDepth)
   val lqEntries = Reg(Vec(lqDepth, new LoadQueueEntry))
+  val lqHead    = RegInit(0.U(lqPtrW.W))
+  val lqTail    = RegInit(0.U(lqPtrW.W))
   val lqCount   = RegInit(0.U(log2Ceil(lqDepth + 1).W))
   val lqEmpty   = lqCount === 0.U
   val lqFull    = lqCount === lqDepth.U
@@ -191,7 +193,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     headStoreReady && memState === memIdle && !io.trapValid
 
   val respDone = io.dmem.resp.fire
-  val qHead    = lqEntries(0)
+  val qHead    = lqEntries(lqHead)
 
   val idleQueuedLoadReq = memState === memIdle && !storeCommitStart &&
     !lqEmpty && !io.trapValid && !io.branchFlush
@@ -347,37 +349,30 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   }
   memState := nextMemState
 
-  // Compact the small LQ every cycle: retire the selected head, discard
-  // redirected entries and append a newly missed load in program order.
-  val candidates     = Wire(Vec(lqDepth + 1, new LoadQueueEntry))
-  val candidateValid = Wire(Vec(lqDepth + 1, Bool()))
-  for (i <- 0 until lqDepth) {
-    candidates(i)     := lqEntries(i)
-    candidateValid(i) := i.U < lqCount
-  }
-  candidates(lqDepth)     := lqPushEntry
-  candidateValid(lqDepth) := lqPush
-  val keep = Wire(Vec(lqDepth + 1, Bool()))
-  for (i <- 0 until lqDepth + 1) {
-    val redirected = io.branchFlush && age(candidates(i).idx) > branchAge
-    keep(i) := !io.trapValid && candidateValid(i) && !redirected &&
-      !(lqPop && i.U === 0.U)
-  }
-  val nextEntries = WireDefault(lqEntries)
-  val prefix      = Wire(Vec(lqDepth + 2, UInt(log2Ceil(lqDepth + 1).W)))
-  prefix(0) := 0.U
-  for (i <- 0 until lqDepth + 1) {
-    prefix(i + 1) := prefix(i) + keep(i).asUInt
-    when(keep(i)) {
-      if (p.Sim) assert(prefix(i) < lqDepth.U)
-      when(prefix(i) < lqDepth.U) {
-        nextEntries(prefix(i)(lqPtrW - 1, 0)) := candidates(i)
-      }
+  // Loads are ordered as a circular queue. A redirect kills a suffix of
+  // entries (younger than the branch), so truncating the tail is sufficient.
+  val lqSurvivors = PopCount(VecInit((0 until lqDepth).map { i =>
+    val logical = i.U(lqPtrW.W)
+    val slot    = (lqHead + logical)(lqPtrW - 1, 0)
+    logical < lqCount && age(lqEntries(slot).idx) <= branchAge
+  }).asUInt)
+  when(io.trapValid) {
+    lqHead  := 0.U
+    lqTail  := 0.U
+    lqCount := 0.U
+  }.elsewhen(io.branchFlush) {
+    lqTail  := (lqHead + lqSurvivors)(lqPtrW - 1, 0)
+    lqCount := lqSurvivors
+  }.otherwise {
+    when(lqPush) {
+      lqEntries(lqTail) := lqPushEntry
+      lqTail            := (lqTail + 1.U)(lqPtrW - 1, 0)
     }
+    when(lqPop) {
+      lqHead := (lqHead + 1.U)(lqPtrW - 1, 0)
+    }
+    lqCount := lqCount + lqPush.asUInt - lqPop.asUInt
   }
-  val nextCount = prefix(lqDepth + 1)
-  lqEntries := nextEntries
-  lqCount   := Mux(io.trapValid, 0.U, nextCount)
   when(io.trapValid ||
     (memState === memIdle &&
       (storeCommitStart || loadMissStart || idleQueuedLoadReq))) {
