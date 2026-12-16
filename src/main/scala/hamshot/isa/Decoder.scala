@@ -264,15 +264,21 @@ class Decoder(implicit p: HamshotParameter) extends Module {
           }
           is("b0010000".U) { // FSGNJ/N/X.S
             fpRegs(true, true)
-            info.fpOp      := FpOp.sgnj
             info.writeFpRd := true.B
             switch(funct3) {
-              is("b000".U)(info.fpOp  := FpOp.sgnj)
-              is("b001".U)(info.fpOp  := FpOp.sgnjn)
-              is("b010".U)(info.fpOp  := FpOp.sgnjx)
-              is("b011".U)(info.legal := false.B)
+              is("b000".U) {
+                info.fpOp  := FpOp.sgnj
+                info.legal := true.B
+              }
+              is("b001".U) {
+                info.fpOp  := FpOp.sgnjn
+                info.legal := true.B
+              }
+              is("b010".U) {
+                info.fpOp  := FpOp.sgnjx
+                info.legal := true.B
+              }
             }
-            info.legal := funct3 =/= "b011".U
           }
           is("b0010100".U) { // FMIN/FMAX.S
             fpRegs(true, true)
