@@ -17,7 +17,8 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val allocEntry1 = Input(new RobEntry)
 
   // Completion and issue-start updates from the execution/load-store units.
-  val comp          = Input(Vec(5, new Completion))
+  val compPorts     = if (p.ExtF) 5 else 3
+  val comp          = Input(Vec(compPorts, new Completion))
   val startValid    = Input(Bool())
   val startIdx      = Input(UInt(RobConfig.IdxWidth.W))
   val startValidExu = Input(Bool())
@@ -189,7 +190,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     // Wake up existing consumers before completion writes, so a completing
     // entry's result always wins over its own source update in the same cycle.
     for (i <- 0 until robDepth) {
-      for (k <- 0 until 5) {
+      for (k <- 0 until io.compPorts) {
         when(io.comp(k).valid && !io.comp(k).exc) {
           when(!rob(i).src1Ready && rob(i).src1Tag === io.comp(k).idx) {
             rob(i).src1Ready := true.B
@@ -217,7 +218,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
       }
     }
 
-    for (k <- 0 until 5) {
+    for (k <- 0 until io.compPorts) {
       when(io.comp(k).valid) {
         rob(io.comp(k).idx).done   := true.B
         rob(io.comp(k).idx).issued := true.B
@@ -246,7 +247,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
 
     def wakeupEntry(in: RobEntry): RobEntry = {
       val out = WireDefault(in)
-      for (k <- 0 until 5) {
+      for (k <- 0 until io.compPorts) {
         when(io.comp(k).valid && !io.comp(k).exc) {
           when(!in.src1Ready && in.src1Tag === io.comp(k).idx) {
             out.src1Ready := true.B

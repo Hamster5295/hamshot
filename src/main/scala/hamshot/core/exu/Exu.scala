@@ -302,7 +302,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val stageLoadBlocked = (stage0IsLoad || stage1IsLoad) && io.lsuLoadFull
   val lateSrcBlocked   =
     (issValid0 && !sourcesReady(e0)) || (issValid1 && !sourcesReady(e1))
-  val stageHold   = stageLoadBlocked || lateSrcBlocked
+  // Slow MDU results complete on slot 0's port; pause execute selection for
+  // that single cycle so no fast result can collide with it.
+  val mduStall    = if (!p.ExtF) mduRespTake else false.B
+  val stageHold   = stageLoadBlocked || lateSrcBlocked || mduStall
   val execEnable  = !stageHold
   val stageValid0 = issValid0 && execEnable
   val stageValid1 = issValid1 && execEnable
@@ -449,10 +452,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   when(mduRespTake) {
     val reqEntry = rob(mduIdx)
-    comp(3).valid  := true.B
-    comp(3).idx    := mduIdx
-    comp(3).result := mdu.io.resp.bits.result
-    comp(3).nextPc := reqEntry.pc + reqEntry.len
+    val mduPort  = if (p.ExtF) 3 else 0
+    comp(mduPort).valid  := true.B
+    comp(mduPort).idx    := mduIdx
+    comp(mduPort).result := mdu.io.resp.bits.result
+    comp(mduPort).nextPc := reqEntry.pc + reqEntry.len
   }
 
   if (p.ExtF) {

@@ -64,8 +64,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val serializeActive = robUnit.io.serializeActive
 
-  val comp = Wire(Vec(5, new Completion))
-  for (k <- 0 until 5) {
+  val compPorts = if (p.ExtF) 5 else 3
+  val comp      = Wire(Vec(compPorts, new Completion))
+  for (k <- 0 until compPorts) {
     comp(k).valid  := false.B
     comp(k).idx    := 0.U
     comp(k).result := 0.U
@@ -83,10 +84,14 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   }
   comp(0) := exu.io.comp(0)
   comp(1) := exu.io.comp(1)
-  comp(2) := exu.io.comp(2)
-  comp(4) := exu.io.comp(3)
-  when(lsu.io.comp.valid) {
-    comp(3) := lsu.io.comp
+  if (p.ExtF) {
+    comp(2) := exu.io.comp(2)
+    comp(4) := exu.io.comp(3)
+    when(lsu.io.comp.valid) {
+      comp(3) := lsu.io.comp
+    }
+  } else {
+    comp(2) := lsu.io.comp
   }
 
   val branchFlush       = exu.io.branchFlush
@@ -385,7 +390,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   frontend.io.tail              := tail
   frontend.io.count             := count
   frontend.io.serializeActive   := serializeActive
-  frontend.io.comp              := comp
   frontend.io.intReadData       := robUnit.io.intReadData
   frontend.io.fpReadData        := robUnit.io.fpReadData
   frontend.io.csrMstatusFS      := csr.io.state.mstatus(14, 13)

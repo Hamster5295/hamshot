@@ -24,7 +24,6 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val tail            = Input(UInt(RobConfig.IdxWidth.W))
   val count           = Input(UInt(RobConfig.CountWidth.W))
   val serializeActive = Input(Bool())
-  val comp            = Input(Vec(5, new Completion))
 
   val intReadAddr = Output(Vec(4, UInt(5.W)))
   val fpReadAddr  = Output(Vec(6, UInt(5.W)))
