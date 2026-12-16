@@ -329,6 +329,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val s0Load     = stageValid0 && e0.info.opClass === OpClass.load
   val s0Store    = stageValid0 && e0.info.opClass === OpClass.store
   val s0Mdu      = stageValid0 && e0.info.opClass === OpClass.mdu
+  val s0MduFast  = s0Mdu && e0.info.funct3(2) === 0.U
+  val s0MduSlow  = s0Mdu && e0.info.funct3(2) === 1.U
   val s0Fp       = stageValid0 && e0.info.opClass === OpClass.fp
   val s1Load     = stageValid1 && e1.info.opClass === OpClass.load
   val s1Store    = stageValid1 && e1.info.opClass === OpClass.store
@@ -341,7 +343,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mispredict1 = fast1Valid && isCtrlClass(e1.info.opClass) &&
     (ctrl1 =/= e1.predTaken || (ctrl1 && ctrlTarget1 =/= e1.predTarget))
 
-  val mduReqFire = s0Mdu && mduState === mduIdle && mdu.io.req.ready
+  val mduReqFire = s0MduSlow && mduState === mduIdle && mdu.io.req.ready
 
   val fpRmResolved = Mux(e0.info.rm === 7.U, io.csrFrm, e0.info.rm)
   val fpStart      =
@@ -438,6 +440,13 @@ class Exu(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  when(s0MduFast) {
+    comp(0).valid  := true.B
+    comp(0).idx    := issIdx0
+    comp(0).result := mdu.io.mulFastResult
+    comp(0).nextPc := e0.pc + e0.len
+  }
+
   when(mduRespTake) {
     val reqEntry = rob(mduIdx)
     comp(3).valid  := true.B
@@ -457,7 +466,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  mdu.io.req.valid   := s0Mdu && mduState === mduIdle
+  mdu.io.req.valid   := s0MduSlow && mduState === mduIdle
   mdu.io.req.bits.op := e0.info.funct3
   mdu.io.req.bits.a  := e0.src1Val
   mdu.io.req.bits.b  := e0.src2Val
@@ -471,8 +480,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
       (issValid1 &&
         (e1.info.opClass === OpClass.load ||
           e1.info.opClass === OpClass.store))
-  val pipeMduBusy = issValid0 && e0.info.opClass === OpClass.mdu
-  val pipeFpBusy  = issValid0 && e0.info.opClass === OpClass.fp
+  val pipeMduBusy =
+    issValid0 && e0.info.opClass === OpClass.mdu && e0.info.funct3(2)
+  val pipeFpBusy = issValid0 && e0.info.opClass === OpClass.fp
 
   val issueEnable =
     !stageHold && !serialAtHead && !io.trapValid && !branchFlush
@@ -536,6 +546,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val laneLoadP         = Wire(Vec(RobConfig.Depth, Bool()))
   val laneLsuP          = Wire(Vec(RobConfig.Depth, Bool()))
   val laneMduP          = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneMduFastP      = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneMduSlowP      = Wire(Vec(RobConfig.Depth, Bool()))
   val laneFpP           = Wire(Vec(RobConfig.Depth, Bool()))
   val laneOtherP        = Wire(Vec(RobConfig.Depth, Bool()))
 
@@ -576,13 +588,15 @@ class Exu(implicit p: HamshotParameter) extends Module {
       }
     laneBaseP(j) := e.valid && !e.done && !e.issued && !inIssuePipe &&
       !e.exc && srcReadyBypass
-    laneFastP(j)  := isFastCls
-    laneCtrlP(j)  := isCtrlClass(cls)
-    laneLoadP(j)  := isLoad
-    laneLsuP(j)   := isLoad || isStore
-    laneMduP(j)   := isMdu
-    laneFpP(j)    := isFp
-    laneOtherP(j) := !isFastCls && !isLoad && !isMdu && !isFp &&
+    laneFastP(j)    := isFastCls
+    laneCtrlP(j)    := isCtrlClass(cls)
+    laneLoadP(j)    := isLoad
+    laneLsuP(j)     := isLoad || isStore
+    laneMduP(j)     := isMdu
+    laneMduFastP(j) := isMdu && !e.info.funct3(2)
+    laneMduSlowP(j) := isMdu && e.info.funct3(2)
+    laneFpP(j)      := isFp
+    laneOtherP(j)   := !isFastCls && !isLoad && !isMdu && !isFp &&
       cls =/= OpClass.csr && cls =/= OpClass.system
   }
 
@@ -620,6 +634,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val laneLoad         = ageVec(laneLoadP)
   val laneLsu          = ageVec(laneLsuP)
   val laneMdu          = ageVec(laneMduP)
+  val laneMduFast      = ageVec(laneMduFastP)
+  val laneMduSlow      = ageVec(laneMduSlowP)
   val laneFp           = ageVec(laneFpP)
   val laneOther        = ageVec(laneOtherP)
 
@@ -636,7 +652,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
     val fastAllowed = base && laneFast(i) && !serialPrefix(i)
     val loadAllowed = base && laneLoad(i) && !serialPrefix(i) &&
       !ctrlPrefix(i) && !storePendingPrefix(i) && !io.lsuLoadFull
-    val mduAllowed = base && laneMdu(i) && !serialPrefix(i) &&
+    val mduFastAllowed = base && laneMduFast(i) && !serialPrefix(i) &&
+      !ctrlPrefix(i)
+    val mduSlowAllowed = base && laneMduSlow(i) && !serialPrefix(i) &&
       !ctrlPrefix(i) && mduAvailable && !pipeMduBusy
     val fpAllowed =
       if (p.ExtF) {
@@ -646,8 +664,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
         false.B
       }
     val otherAllowed = base && laneOther(i) && !serialPrefix(i)
-    elig(i) := fastAllowed || loadAllowed || mduAllowed || fpAllowed ||
-      otherAllowed
+    elig(i) := fastAllowed || loadAllowed || mduFastAllowed ||
+      mduSlowAllowed || fpAllowed || otherAllowed
   }
 
   val eligMask = elig.asUInt

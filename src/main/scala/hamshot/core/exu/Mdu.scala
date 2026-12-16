@@ -15,8 +15,9 @@ class MduResp(implicit p: HamshotParameter) extends Bundle {
 }
 
 class MduIO(implicit p: HamshotParameter) extends Bundle {
-  val req  = Flipped(Decoupled(new MduReq))
-  val resp = Decoupled(new MduResp)
+  val req           = Flipped(Decoupled(new MduReq))
+  val resp          = Decoupled(new MduResp)
+  val mulFastResult = Output(UInt(p.XLEN.W))
 }
 
 /**
@@ -62,6 +63,8 @@ class Mdu(implicit p: HamshotParameter) extends Module {
     is(2.U)(mulResult := prodSU(2 * xlen - 1, xlen).asUInt)
     is(3.U)(mulResult := prodUU(2 * xlen - 1, xlen))
   }
+
+  io.mulFastResult := mulResult
 
   val isSigned  = !op(0)
   val isRem     = op(1)
