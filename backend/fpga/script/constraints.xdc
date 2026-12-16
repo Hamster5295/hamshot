@@ -1,6 +1,5 @@
-# Keep the FPGA and ASIC timing budgets aligned: every data port gets an
-# input/output delay of 20% of the clock period.
-set clk_period 5.9
+# FPGA target: 100 MHz. Every data port gets an I/O delay of 20% of the period.
+set clk_period 10.0
 set clk_io_pct 0.2
 set io_delay   [expr {$clk_period * $clk_io_pct}]
 
