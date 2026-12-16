@@ -27,6 +27,7 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val wbBypass        = Input(Vec(3, Valid(new RegWrite)))
   val operands        = Output(Vec(2, new ExecuteEntry))
   val csrSource       = Output(UInt(32.W))
+  val serialPd        = Output(UInt(p.PhysWidth.W))
   val retire          = Output(Vec(2, new RetireEntry))
   val head            = Output(UInt(RobConfig.IdxWidth.W))
   val tail            = Output(UInt(RobConfig.IdxWidth.W))
@@ -86,6 +87,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val serial          = RegInit(false.B)
   val serialId        = Reg(UInt(IdxWidth.W))
   val serialSrc       = Reg(UInt(p.PhysWidth.W))
+  val serialPd        = Reg(UInt(p.PhysWidth.W))
   val undoTail        = Reg(UInt(IdxWidth.W))
   val undoCount       = RegInit(0.U(CountWidth.W))
   val recovering      = undoCount.orR
@@ -128,12 +130,14 @@ class Rob(implicit p: HamshotParameter) extends Module {
   io.count             := count
   io.archPc            := archPc
   io.serializeActive   := serial || recovering
+  io.serialPd          := serialPd
 
   // PRF addresses are registered in the execute tokens. CSR is serialized and
   // can reuse port zero after all earlier producers have retired.
   val first   = payload.read(head)
-  val csrHead = serial && serialId === head
-  io.csrSource := prf.io.readData(0)
+  val csrPort = prf.io.readAddr.size - 1
+  prf.io.readAddr(csrPort) := serialSrc
+  io.csrSource             := prf.io.readData(csrPort)
   for (i <- 0 until 2) {
     val token = io.executing(i)
     val data  = payload.read(token.idx)
@@ -141,8 +145,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     e.waiveAs[DispatchEntry](_.src1Val, _.src2Val, _.src3Val) :<= data
     for (j <- 0 until 2) {
       val port = 2 * i + j
-      prf.io.readAddr(port) :=
-        (if (port == 0) Mux(csrHead, serialSrc, token.src(j)) else token.src(j))
+      prf.io.readAddr(port) := token.src(j)
     }
     def bypassed(src: UInt, data: UInt): UInt = {
       val hitW0 = io.wbBypass(0).valid && io.wbBypass(0).bits.addr === src
@@ -172,7 +175,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   // their destination tag. The latter covers loads, divides and trapping
   // instructions without placing ALU/SQ data on the select path.
   val complete = io.comp.zipWithIndex.map { case (c, i) =>
-    val pd = Mux(c.pd.orR, c.pd, mapping.read(c.idx).pd)
+    val pd = c.pd
     val w  = prf.io.write(i)
     w.valid     := c.valid && !c.exc && pd.orR
     w.bits.addr := pd
@@ -276,6 +279,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     serial    := true.B
     serialId  := tail
     serialSrc := rename.io.token(0).src(0)
+    serialPd  := rename.io.token(0).pd
   }.elsewhen((io.canCommit0 && head === serialId) ||
     (io.canCommit1 && head + 1.U === serialId)) {
     serial := false.B

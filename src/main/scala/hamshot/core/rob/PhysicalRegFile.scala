@@ -10,7 +10,7 @@ class RegWrite(implicit p: HamshotParameter) extends Bundle {
 }
 
 class PhysicalRegFileIO(implicit p: HamshotParameter) extends Bundle {
-  val readAddr = Input(Vec(if (p.ExtF) 5 else 4, UInt(p.PhysWidth.W)))
+  val readAddr = Input(Vec(if (p.ExtF) 6 else 5, UInt(p.PhysWidth.W)))
   val readData = Output(Vec(readAddr.size, UInt(32.W)))
   val write    = Input(Vec(3, Valid(new RegWrite)))
 }

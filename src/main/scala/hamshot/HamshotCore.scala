@@ -85,6 +85,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val csrPendingWrite  = RegInit(false.B)
   val csrPendingAddr   = RegInit(0.U(12.W))
   val csrPendingData   = RegInit(0.U(32.W))
+  val csrPendingPd     = RegInit(0.U(p.PhysWidth.W))
   val csrReadAddr      = WireDefault(0.U(12.W))
   val mretExec         = WireDefault(false.B)
   val fenceiExec       = WireDefault(false.B)
@@ -139,7 +140,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val csrDeliver = csrPending && !trapValid
   when(csrDeliver) {
     comp(0).valid  := true.B
-    comp(0).pd     := 0.U
+    comp(0).pd     := csrPendingPd
     comp(0).idx    := csrPendingIdx
     comp(0).result := csrPendingResult
     comp(0).nextPc := csrPendingNextPc
@@ -164,6 +165,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     csrPendingWrite  := csrLegal && csrDoWrite
     csrPendingAddr   := headEntry.targetAddr(31, 20)
     csrPendingData   := csrNew
+    csrPendingPd     := robUnit.io.serialPd
   }
   when(mretNow) {
     comp(0).valid  := true.B
@@ -199,7 +201,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val storeFaultTrap = lsu.io.storeFault && !headExc
   val irqTake        =
-    csr.io.irq.valid && count === 0.U && !headExc && !branchFlush
+    csr.io.irq.valid && count === 0.U && !headExc
 
   when(headExc) {
     trapValid     := true.B

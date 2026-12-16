@@ -85,11 +85,13 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mduRsp   = 1.U(1.W)
   val mduState = RegInit(mduIdle)
   val mduIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
+  val mduPd    = RegInit(0.U(p.PhysWidth.W))
 
   val fpuIdle  = 0.U(1.W)
   val fpuBusy  = 1.U(1.W)
   val fpuState = RegInit(fpuIdle)
   val fpuIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
+  val fpuPd    = RegInit(0.U(p.PhysWidth.W))
 
   // Registered issue token, combinational PRF read/execute, registered WB.
   val rr    = RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
@@ -323,6 +325,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val slowComp = WireDefault(0.U.asTypeOf(new Completion))
   slowComp.valid  := asyncResp
   slowComp.idx    := Mux(mduRespTake, mduIdx, fpuIdx)
+  slowComp.pd     := Mux(mduRespTake, mduPd, fpuPd)
   slowComp.result := Mux(mduRespTake, mdu.io.resp.bits.result, fpuRespResult)
   slowComp.fflags := Mux(fpuRespTake, fpuRespFflags, 0.U)
 
@@ -464,6 +467,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
       when(mduReqFire) {
         mduState := mduRsp
         mduIdx   := exIdx(0)
+        mduPd    := exPd(0)
       }
     }.elsewhen(mduState === mduRsp) {
       when(mduRespTake)(mduState := mduIdle)
@@ -473,6 +477,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
       when(fpuReqFire) {
         fpuState := fpuBusy
         fpuIdx   := exIdx(0)
+        fpuPd    := exPd(0)
       }
     }.elsewhen(fpuState === fpuBusy) {
       when(fpuRespTake)(fpuState := fpuIdle)
