@@ -115,7 +115,7 @@ class RvcExpander(implicit p: HamshotParameter) extends Module {
             val luiImmOdd = Cat(inst(12), inst(6, 2))
             emit(
               Cat(luiImm(31, 12), rs1, lui),
-              rs1 =/= x0 && luiImmOdd =/= 0.U,
+              luiImmOdd =/= 0.U,
             )
           }
         }
