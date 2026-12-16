@@ -274,9 +274,33 @@ class RvcExpander(implicit p: HamshotParameter) extends Module {
             }
           }
         }
+        is("b011".U(3.W)) { // C.FLWSP
+          emit(
+            iType(
+              Cat(0.U(24.W), lwspImm),
+              x2,
+              "b010".U(3.W),
+              rs1,
+              "b0000111".U(7.W),
+            ),
+            p.ExtF.B,
+          )
+        }
         is("b110".U(3.W)) { // C.SWSP
           emit(
             sType(Cat(0.U(24.W), swspImm), rs2, x2, "b010".U(3.W), store),
+          )
+        }
+        is("b111".U(3.W)) { // C.FSWSP
+          emit(
+            sType(
+              Cat(0.U(24.W), swspImm),
+              rs2,
+              x2,
+              "b010".U(3.W),
+              "b0100111".U(7.W),
+            ),
+            p.ExtF.B,
           )
         }
       }
