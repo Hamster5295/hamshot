@@ -379,6 +379,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.operands              := robUnit.io.operands
   exu.io.draining              := robUnit.io.draining
   robUnit.io.executing         := exu.io.executing
+  robUnit.io.active            := exu.io.active
   robUnit.io.hold              := exu.io.hold
   robUnit.io.slowReady         := exu.io.slowReady
   robUnit.io.loadReady         := !lsu.io.loadFull

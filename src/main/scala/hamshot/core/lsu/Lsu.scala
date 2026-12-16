@@ -130,10 +130,12 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val fwdData = sq.io.fwdData
   val fwdMask = sq.io.fwdMask
 
-  // A paired redirect squashes only a younger execution lane.
-  val squashed = io.branchFlush &&
-    (io.reqIdx - io.head) > (io.branchFlushIdx - io.head)
-  val reqValid       = io.reqValid && !squashed
+  // The scheduler excludes younger memory ops from a branch pair and
+  // prevents loads from passing unresolved control flow.
+  val reqValid = io.reqValid
+  if (p.Sim) when(io.branchFlush && reqValid) {
+    assert((io.reqIdx - io.head) < (io.branchFlushIdx - io.head))
+  }
   val isLoad         = e0.opClass === OpClass.load
   val isStore        = e0.opClass === OpClass.store
   val loadStart      = reqValid && isLoad && aligned
@@ -162,7 +164,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   sq.io.write.bits.strb := byteMask
 
   val loadRespTake =
-    memState === memLoadRsp && io.dmem.resp.valid && !io.branchFlush
+    memState === memLoadRsp && io.dmem.resp.valid
   val storeRespHandshake =
     memState === memStoRsp && io.dmem.resp.valid && !io.branchFlush
   val storeRetire =
@@ -180,7 +182,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     headStoreReady && memState === memIdle && !io.trapValid &&
       !io.branchFlush
 
-  val respDone = io.dmem.resp.valid && !io.branchFlush
+  val respDone = io.dmem.resp.fire
   val qHead    = lqEntries(lqHead)
 
   val idleQueuedLoadReq = memState === memIdle && !storeCommitStart &&
@@ -274,7 +276,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.dmem.req.bits.wdata := Mux(storeReq, io.headStore.result, 0.U)
   io.dmem.req.bits.wstrb := Mux(storeReq, io.headStore.stStrb, 0.U)
   io.dmem.resp.ready     := memState === memDrain ||
-    ((memState === memLoadRsp || memState === memStoRsp) && !io.branchFlush)
+    memState === memLoadRsp || (memState === memStoRsp && !io.branchFlush)
 
   val nextMemState = WireDefault(memState)
   // Responses are untagged. A killed load, even one accepted on the trap

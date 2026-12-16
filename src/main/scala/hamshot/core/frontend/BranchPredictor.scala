@@ -355,12 +355,14 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     val c1V    = in0V && in1V
     val c1Bits = io.bhtUpdate(1).bits
 
-    val qCount    = RegInit(0.U(2.W))
-    val q0        = RegInit(0.U.asTypeOf(new BpuBhtUpdate))
-    val q1        = RegInit(0.U.asTypeOf(new BpuBhtUpdate))
-    val hasQ      = qCount =/= 0.U
-    val updValid  = hasQ || c0V
-    val updBits   = Mux(hasQ, q0, c0Bits)
+    val qCount = RegInit(0.U(2.W))
+    val q0     = RegInit(0.U.asTypeOf(new BpuBhtUpdate))
+    val q1     = RegInit(0.U.asTypeOf(new BpuBhtUpdate))
+    val hasQ   = qCount =/= 0.U
+    // Train one cycle after arbitration. This breaks the path from commit
+    // (including redirect suppression) through table read/modify/write.
+    val updValid  = RegNext(hasQ || c0V, false.B)
+    val updBits   = RegEnable(Mux(hasQ, q0, c0Bits), hasQ || c0V)
     val updPc     = updBits.pc
     val updTaken  = updBits.taken
     val updBhtIdx = updBits.bhtIndex

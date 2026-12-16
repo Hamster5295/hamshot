@@ -22,6 +22,7 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val waiting         = Output(Bool())
   val ready           = Output(Bool())
   val executing       = Input(Vec(2, new IssueToken))
+  val active          = Input(Vec(2, Bool()))
   val operands        = Output(Vec(2, new ExecuteEntry))
   val draining        = Output(Bool())
   val csrSource       = Output(UInt(32.W))
@@ -130,7 +131,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   // PRF addresses are registered in the execute tokens. CSR is serialized and
   // can reuse port zero after all earlier producers have retired.
   val first   = payload.read(head)
-  val csrHead = count.orR && first.info.opClass === OpClass.csr
+  val csrHead = serial && serialId === head
   io.csrSource := prf.io.readData(0)
   for (i <- 0 until 2) {
     val token = io.executing(i)
@@ -151,16 +152,38 @@ class Rob(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Fixed-latency instructions wake by registered issue ID, independent of
+  // SQ hits, alignment and the slow-result arbiter. At most one other producer
+  // (fully forwarded load, CSR, DIV or FP) uses these lanes in a cycle.
+  val delayed  = Wire(Vec(2, Valid(UInt(p.PhysWidth.W))))
   val complete = io.comp.zipWithIndex.map { case (c, i) =>
     val pd = mapping.read(c.idx).pd
     val w  = prf.io.write(i)
-    w.valid             := c.valid && !c.exc && pd.orR
-    w.bits.addr         := pd
-    w.bits.data         := c.result
-    iq.io.wake(i).valid := w.valid
-    iq.io.wake(i).bits  := pd
+    w.valid     := c.valid && !c.exc && pd.orR
+    w.bits.addr := pd
+    w.bits.data := c.result
+    if (i < 2) {
+      val id    = io.executing(i).idx
+      val code  = io.operands(i).info
+      val fixed = code.opClass =/= OpClass.load &&
+        code.opClass =/= OpClass.fp &&
+        !(code.opClass === OpClass.mdu && code.funct3(2))
+      val fast   = io.active(i) && !io.hold && fixed
+      val fastPd = mapping.read(id).pd
+      iq.io.wake(i).valid := fast && fastPd.orR
+      iq.io.wake(i).bits  := fastPd
+      delayed(i).valid    := w.valid && !fast
+      delayed(i).bits     := pd
+    } else {
+      iq.io.wake(i).valid := w.valid
+      iq.io.wake(i).bits  := pd
+    }
     Mux(c.valid, UIntToOH(c.idx, Depth), 0.U)
   }.reduce(_ | _)
+  val late = Mux(delayed(0).valid, delayed(0), delayed(1))
+  iq.io.wake(3).valid := RegNext(late.valid, false.B)
+  iq.io.wake(3).bits  := RegNext(late.bits)
+  if (p.Sim) assert(!(delayed(0).valid && delayed(1).valid))
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
   }.reduce(_ | _)

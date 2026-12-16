@@ -16,6 +16,7 @@ import hamshot.utils.CoreUtils.branchTaken
 class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val issue     = Input(Vec(2, Valid(new IssueToken)))
   val executing = Output(Vec(2, new IssueToken))
+  val active    = Output(Vec(2, Bool()))
   val operands  = Input(Vec(2, new ExecuteEntry))
   val hold      = Output(Bool())
   val slowReady = Output(Bool())
@@ -93,6 +94,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val issIdx0   = active(0).bits.idx
   val issIdx1   = active(1).bits.idx
   for (i <- 0 until 2) io.executing(i) := active(i).bits
+  io.active                            := active.map(_.valid)
   val bpuUpdate = WireDefault(0.U.asTypeOf(Valid(new BpuUpdate)))
 
   val comp = WireDefault(0.U.asTypeOf(Vec(2, new Completion)))

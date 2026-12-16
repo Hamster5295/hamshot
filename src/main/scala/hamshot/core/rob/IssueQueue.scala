@@ -9,7 +9,7 @@ class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
   val alloc     = Input(Vec(2, Valid(new DispatchEntry)))
   val token     = Input(Vec(2, new IssueToken))
   val dest      = Input(Vec(2, UInt(p.PhysWidth.W)))
-  val wake      = Input(Vec(3, Valid(UInt(p.PhysWidth.W))))
+  val wake      = Input(Vec(4, Valid(UInt(p.PhysWidth.W))))
   val head      = Input(UInt(RobConfig.IdxWidth.W))
   val flush     = Input(Valid(UInt(RobConfig.IdxWidth.W)))
   val trap      = Input(Bool())
@@ -95,7 +95,7 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     val priorStore = (older(i) & store).orR
     eligible(i) := operandsReady(i) &&
       (!s.load || (io.loadReady && !priorStore && !priorCtrl)) &&
-      (!s.special || (!priorCtrl && (!s.slow || io.slowReady)))
+      (!s.slow || (!priorCtrl && io.slowReady))
     killed(i) := (s.token.idx - io.head) > (io.flush.bits - io.head)
   }
   def oldest(candidates: UInt) = VecInit((0 until n).map(i =>
