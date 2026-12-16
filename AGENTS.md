@@ -47,6 +47,9 @@ Multiple styles apply to Chisel implemention.
 2. Memory: always use Chisel's SyncReadMem and other memory APIs
 3. Module: always explicitly define IO class for major modules, e.g. `class XxxIO extends Bundle` for `class Xxx extends Module`, and io should be declared on first line of module
 4. Parameters: for single core (CPU + L1 Cache), use implicit p: HamshotParameter for parameterization
+5. Interface: use Valid/Decoupled instead of manually adding valid/ready signals
+6. DSP: harith lib provides a set of verified DSP modules with PPA info, see https://codeberg.org/hamster5295/harith
+7. Comments: add port/signal contracts in major modules (e.g. the delay cycle, whether valid is comb logic related to ready, etc. )
 
 
 ### Git
