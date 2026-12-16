@@ -31,6 +31,8 @@ struct EmuStats {
   uint64_t branch_miss_branch = 0;
   uint64_t branch_miss_jal    = 0;
   uint64_t branch_miss_jalr   = 0;
+  uint64_t stall_struct       = 0;
+  uint64_t stall_src_empty    = 0;
   uint64_t imem_reqs         = 0;
   uint64_t imem_resps        = 0;
   uint64_t dmem_reqs         = 0;

@@ -122,6 +122,11 @@ void printStats(bool detailed) {
        pct(stats.stall_stage_async),
        static_cast<unsigned long long>(stats.stall_stage_store),
        pct(stats.stall_stage_store));
+  INFO("            stall-struct=%llu (%.1f%%), stall-src-empty=%llu (%.1f%%)",
+       static_cast<unsigned long long>(stats.stall_struct),
+       pct(stats.stall_struct),
+       static_cast<unsigned long long>(stats.stall_src_empty),
+       pct(stats.stall_src_empty));
 }
 } // namespace
 

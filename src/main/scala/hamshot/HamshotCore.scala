@@ -365,6 +365,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       branchFlush && exu.io.branchFlushKind === 1.U
     io.sim.get.stats.branchMissJalr :=
       branchFlush && exu.io.branchFlushKind === 2.U
+    io.sim.get.stats.stallStruct   := exu.io.stallStruct
+    io.sim.get.stats.stallSrcEmpty := exu.io.stallSrcEmpty
   }
 
   // --- FRONTEND module wiring ---
@@ -373,6 +375,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   frontend.io.ratView           := rat
   frontend.io.fratView          := frat
   frontend.io.head              := head
+  frontend.io.tail              := tail
   frontend.io.count             := count
   frontend.io.serializeActive   := serializeActive
   frontend.io.comp              := comp

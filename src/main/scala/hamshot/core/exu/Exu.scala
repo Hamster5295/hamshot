@@ -44,6 +44,8 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val branchResolved  = Output(Bool())
   val stallDependency = Output(Bool())
   val stallMdu        = Output(Bool())
+  val stallStruct     = Output(Bool())
+  val stallSrcEmpty   = Output(Bool())
 
   val issue0              = Output(Bool())
   val issue1              = Output(Bool())
@@ -624,7 +626,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.stallDependency := issueEnable && !sel0Valid && !serialAtHead &&
     (pendingPrefix(RobConfig.Depth - 1) || pendingCond(RobConfig.Depth - 1)) &&
     io.lsuMemIdle && mduState === mduIdle
-  io.stallMdu            := mduState =/= mduIdle
+  io.stallMdu := mduState =/= mduIdle
+  val baseAny = laneBase.asUInt.orR
+  io.stallStruct         := issueEnable && !sel0Valid && baseAny
+  io.stallSrcEmpty       := issueEnable && !sel0Valid && !baseAny
   io.issue0              := sel0Valid
   io.issue1              := sel1Valid
   io.stallStageLoad      := stageLoadBlocked

@@ -21,6 +21,7 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val ratView         = Input(Vec(32, new RatEntry))
   val fratView        = Input(Vec(32, new RatEntry))
   val head            = Input(UInt(RobConfig.IdxWidth.W))
+  val tail            = Input(UInt(RobConfig.IdxWidth.W))
   val count           = Input(UInt(RobConfig.CountWidth.W))
   val serializeActive = Input(Bool())
   val comp            = Input(Vec(5, new Completion))
@@ -113,7 +114,14 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val di0   = slot0.info
   val di1   = slot1.info
 
-  def resolveSource(use: Bool, addr: UInt, regData: UInt): SourceInfo = {
+  def resolveSource(
+      use:        Bool,
+      addr:       UInt,
+      regData:    UInt,
+      bypassEn:   Bool = false.B,
+      bypassAddr: UInt = 0.U,
+      bypassTag:  UInt = 0.U,
+  ): SourceInfo = {
     val src = Wire(new SourceInfo)
     src.ready := true.B
     src.value := regData
@@ -129,11 +137,23 @@ class Frontend(implicit p: HamshotParameter) extends Module {
           src.value := io.robEntries(map.id).result
         }
       }
+      when(bypassEn && addr === bypassAddr) {
+        src.ready := false.B
+        src.value := 0.U
+        src.tag   := bypassTag
+      }
     }
     src
   }
 
-  def resolveFpSource(use: Bool, addr: UInt, regData: UInt): SourceInfo = {
+  def resolveFpSource(
+      use:        Bool,
+      addr:       UInt,
+      regData:    UInt,
+      bypassEn:   Bool = false.B,
+      bypassAddr: UInt = 0.U,
+      bypassTag:  UInt = 0.U,
+  ): SourceInfo = {
     val src = Wire(new SourceInfo)
     src.ready := true.B
     src.value := regData
@@ -149,14 +169,36 @@ class Frontend(implicit p: HamshotParameter) extends Module {
           src.value := io.robEntries(map.id).result
         }
       }
+      when(bypassEn && addr === bypassAddr) {
+        src.ready := false.B
+        src.value := 0.U
+        src.tag   := bypassTag
+      }
     }
     src
   }
 
+  val slot0IntBypass = di0.writeRd && di0.rd =/= 0.U
+  val slot0FpBypass  = di0.writeFpRd && di0.rd =/= 0.U
+
   val src1_0 = resolveSource(di0.useRs1, di0.rs1, io.intReadData(0))
   val src2_0 = resolveSource(di0.useRs2, di0.rs2, io.intReadData(1))
-  val src1_1 = resolveSource(di1.useRs1, di1.rs1, io.intReadData(2))
-  val src2_1 = resolveSource(di1.useRs2, di1.rs2, io.intReadData(3))
+  val src1_1 = resolveSource(
+    di1.useRs1,
+    di1.rs1,
+    io.intReadData(2),
+    slot0IntBypass,
+    di0.rd,
+    io.tail,
+  )
+  val src2_1 = resolveSource(
+    di1.useRs2,
+    di1.rs2,
+    io.intReadData(3),
+    slot0IntBypass,
+    di0.rd,
+    io.tail,
+  )
 
   val fpSrc1_0 =
     resolveFpSource(di0.useFpRs1, di0.rs1, io.fpReadData(0))
@@ -164,12 +206,30 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     resolveFpSource(di0.useFpRs2, di0.rs2, io.fpReadData(1))
   val fpSrc3_0 =
     resolveFpSource(di0.useFpRs3, di0.rs3, io.fpReadData(2))
-  val fpSrc1_1 =
-    resolveFpSource(di1.useFpRs1, di1.rs1, io.fpReadData(3))
-  val fpSrc2_1 =
-    resolveFpSource(di1.useFpRs2, di1.rs2, io.fpReadData(4))
-  val fpSrc3_1 =
-    resolveFpSource(di1.useFpRs3, di1.rs3, io.fpReadData(5))
+  val fpSrc1_1 = resolveFpSource(
+    di1.useFpRs1,
+    di1.rs1,
+    io.fpReadData(3),
+    slot0FpBypass,
+    di0.rd,
+    io.tail,
+  )
+  val fpSrc2_1 = resolveFpSource(
+    di1.useFpRs2,
+    di1.rs2,
+    io.fpReadData(4),
+    slot0FpBypass,
+    di0.rd,
+    io.tail,
+  )
+  val fpSrc3_1 = resolveFpSource(
+    di1.useFpRs3,
+    di1.rs3,
+    io.fpReadData(5),
+    slot0FpBypass,
+    di0.rd,
+    io.tail,
+  )
 
   val out0Valid = slot0.valid
   val out1Valid = slot1.valid
@@ -189,15 +249,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     di0.opClass === OpClass.system
   val secondOk = out1Valid && !f1.fault && f1.legal && di1.legal &&
     fpLegal1 && di1.opClass =/= OpClass.csr && di1.opClass =/= OpClass.system
-  val raw01 =
-    (di0.writeRd && di0.rd =/= 0.U &&
-      ((di1.useRs1 && di1.rs1 === di0.rd) ||
-        (di1.useRs2 && di1.rs2 === di0.rd))) ||
-      (di0.writeFpRd &&
-        ((di1.useFpRs1 && di1.rs1 === di0.rd) ||
-          (di1.useFpRs2 && di1.rs2 === di0.rd) ||
-          (di1.useFpRs3 && di1.rs3 === di0.rd)))
-  val secondEligible = secondOk && !raw01
+  val secondEligible = secondOk
 
   val redirectValid = io.trapValid || io.branchFlush ||
     io.mretExec || io.fenceiExec

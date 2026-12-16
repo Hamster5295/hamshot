@@ -123,6 +123,8 @@ class SimStats extends Bundle {
   val branchMissBranch = Bool()
   val branchMissJal    = Bool()
   val branchMissJalr   = Bool()
+  val stallStruct      = Bool()
+  val stallSrcEmpty    = Bool()
 }
 
 /**

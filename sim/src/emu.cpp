@@ -54,6 +54,8 @@ struct Emulator {
   uint64_t branch_miss_branch = 0;
   uint64_t branch_miss_jal = 0;
   uint64_t branch_miss_jalr = 0;
+  uint64_t stall_struct = 0;
+  uint64_t stall_src_empty = 0;
   uint64_t imem_reqs = 0;
   uint64_t imem_resps = 0;
   uint64_t dmem_reqs = 0;
@@ -231,6 +233,10 @@ struct Emulator {
       branch_miss_jal++;
     if (top->io_sim_stats_branchMissJalr)
       branch_miss_jalr++;
+    if (top->io_sim_stats_stallStruct)
+      stall_struct++;
+    if (top->io_sim_stats_stallSrcEmpty)
+      stall_src_empty++;
 
     const bool imem_req_fire =
         top->io_imem_req_valid && top->io_imem_req_ready;
@@ -540,6 +546,8 @@ EmuStats emu_stats() {
   stats.branch_miss_branch = emu->branch_miss_branch;
   stats.branch_miss_jal    = emu->branch_miss_jal;
   stats.branch_miss_jalr   = emu->branch_miss_jalr;
+  stats.stall_struct       = emu->stall_struct;
+  stats.stall_src_empty    = emu->stall_src_empty;
   stats.imem_reqs          = emu->imem_reqs;
   stats.imem_resps         = emu->imem_resps;
   stats.dmem_reqs          = emu->dmem_reqs;
