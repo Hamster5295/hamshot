@@ -243,7 +243,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val csrLegal = csr.io.readValid && (!csrDoWrite || csr.io.readWrite)
 
   val csrExecNow =
-    serialAtHead && headEntry.info.opClass === OpClass.csr && !asyncResp
+    serialAtHead && headEntry.info.opClass === OpClass.csr &&
+      sourcesReady(headEntry) && !asyncResp
   val csrExecOk  = csrExecNow && csrLegal
   val csrExecBad = csrExecNow && !csrLegal
   val sysExecNow =
