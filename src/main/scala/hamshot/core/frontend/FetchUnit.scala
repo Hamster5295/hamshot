@@ -15,7 +15,6 @@ class FetchInst(implicit p: HamshotParameter) extends Bundle {
   val legal      = Bool()
   val fault      = Bool()
   val faultCause = UInt(6.W)
-  val faultTval  = UInt(32.W)
 
   val predTaken    = Bool()
   val predTarget   = UInt(32.W)
@@ -200,7 +199,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   }.otherwise {
     out0.fault      := true.B
     out0.faultCause := TrapCause.InstructionAccessFault.U
-    out0.faultTval  := streamPc
   }
   io.out(0).bits      := out0
   io.bpuQuery(0).inst := out0.inst
@@ -227,7 +225,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   }.otherwise {
     out1.fault      := true.B
     out1.faultCause := TrapCause.InstructionAccessFault.U
-    out1.faultTval  := streamPc + firstLen
   }
   io.out(1).bits      := out1
   io.bpuQuery(1).inst := out1.inst

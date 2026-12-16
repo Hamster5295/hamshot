@@ -322,6 +322,9 @@ class Frontend(implicit p: HamshotParameter) extends Module {
       nextSlot1.fetch            := fetchIn0
       nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
       nextSlot1.info             := fetchInfo0
+      if (!p.Sim) {
+        nextSlot1.fetch.inst := 0.U(32.W)
+      }
     }
   }.elsewhen(takeFetch) {
     when(fetchUnit.io.out(0).valid) {
@@ -329,12 +332,18 @@ class Frontend(implicit p: HamshotParameter) extends Module {
       nextSlot0.fetch            := fetchIn0
       nextSlot0.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
       nextSlot0.info             := fetchInfo0
+      if (!p.Sim) {
+        nextSlot0.fetch.inst := 0.U(32.W)
+      }
     }
     when(fetchUnit.io.out(1).valid) {
       nextSlot1.valid            := true.B
       nextSlot1.fetch            := fetchIn1
       nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(1)
       nextSlot1.info             := fetchInfo1
+      if (!p.Sim) {
+        nextSlot1.fetch.inst := 0.U(32.W)
+      }
     }
   }
   dispSlots(0) := nextSlot0
@@ -371,7 +380,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   entry0.src2Ready := src2_0.ready
   val initialTval = Mux(
     f0.fault,
-    f0.faultTval,
+    f0.pc,
     Mux(
       firstSysTrap,
       Mux(di0.systemOp === SystemOp.ebreak, f0.pc, 0.U),
