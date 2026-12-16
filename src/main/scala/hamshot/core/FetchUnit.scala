@@ -6,6 +6,7 @@ import hamshot.FetchPort
 import hamshot.HamshotParameter
 import hamshot.isa.RvcExpander
 
+/** Expanded instruction emitted by the fetch unit. `len` is 2 or 4 bytes. */
 class FetchInst extends Bundle {
   val pc         = UInt(32.W)
   val inst       = UInt(32.W)
@@ -17,6 +18,7 @@ class FetchInst extends Bundle {
   val faultTval  = UInt(32.W)
 }
 
+/** Synchronous redirect request; target is halfword aligned. */
 class FetchRedirect extends Bundle {
   val pc = UInt(32.W)
 }
@@ -31,6 +33,22 @@ class FetchMeta extends Bundle {
   val skip  = UInt(3.W)
 }
 
+/**
+  * Fetch unit interface.
+  *
+  * Contract:
+  * - `imem.req` is combinational from the halfword buffer occupancy and may be
+  *   deasserted by `redirect.valid` in the same cycle. Up to four requests may
+  *   be in flight; responses are consumed in order.
+  * - `redirect` is sampled on the rising clock edge. It flushes the halfword
+  *   buffer and starts a new fetch generation. Responses from older generations
+  *   are still accepted and discarded.
+  * - `outValid`, `out`, and `bpuQuery` are combinational from the registered
+  *   halfword buffer. `pop` is sampled on the rising edge and must only select
+  *   valid slots. `pop = 1` consumes slot 0, `pop = 2` consumes both slots.
+  * - `bpuPrediction` is reserved for a future branch predictor and is not yet
+  *   used to steer the fetch stream.
+  */
 class FetchUnitIO extends Bundle {
   val imem          = new FetchPort
   val redirect      = Flipped(Valid(new FetchRedirect))
@@ -41,6 +59,14 @@ class FetchUnitIO extends Bundle {
   val bpuPrediction = Input(Vec(2, new BpuPrediction))
 }
 
+/**
+  * Pipelined 64-bit fetch unit with a halfword stream buffer.
+  *
+  * Fetches up to four outstanding 8-byte packets and extracts up to two
+  * variable-length instructions per cycle. A response is appended in the
+  * cycle its `resp` handshake completes; extraction observes appended data
+  * on the following cycle.
+  */
 class FetchUnit(implicit p: HamshotParameter) extends Module {
   val io = IO(new FetchUnitIO)
 

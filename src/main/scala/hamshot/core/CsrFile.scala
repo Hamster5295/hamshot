@@ -57,6 +57,18 @@ class CsrFileIO extends Bundle {
   val state = Output(new CsrState)
 }
 
+/**
+  * Machine-mode CSR file and interrupt controller.
+  *
+  * `readData`/`readValid`/`readWrite` are combinational from `readAddr`.
+  * State updates happen on the rising edge with priority trap > mret > CSR write.
+  * Store/load CSR writes from the CSR instruction are expected to be issued
+  * after their read has been resolved. `trapPc` is combinational from the pending
+  * trap request and `mtvec`; `irqValid`/`irqCause` are combinational from the
+  * level-sensitive interrupt inputs, `mie`, `mip`, and `mstatus.MIE`.
+  * Counter CSRs increment every cycle/retirement and are not timing-comparable
+  * with an external reference model.
+  */
 class CsrFile extends Module {
   val io = IO(new CsrFileIO)
 

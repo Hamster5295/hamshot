@@ -3,6 +3,7 @@ package hamshot.isa
 import chisel3._
 import chisel3.util._
 
+/** Combinational instruction decoder; `info` is valid in the same cycle as `inst`. */
 class Decoder extends Module {
   val io = IO(new DecodeIO)
 

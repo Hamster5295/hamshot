@@ -18,6 +18,15 @@ class MduIO extends Bundle {
   val resp = Decoupled(new MduResp)
 }
 
+/**
+  * Multi-cycle multiply/divide unit.
+  *
+  * Requests are accepted when `req.ready` (idle and no pending response).
+  * Multiply results are returned after one cycle; divide/remainder operations
+  * take 32 iteration cycles. `resp.valid` and `resp.bits.result` remain stable
+  * until `resp.ready` is asserted, and no new request is accepted while a
+  * response is pending.
+  */
 class Mdu extends Module {
   val io = IO(new MduIO)
 

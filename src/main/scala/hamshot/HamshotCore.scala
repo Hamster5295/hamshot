@@ -6,22 +6,26 @@ import hamshot.core.Alu
 import hamshot.core.BpuUpdate
 import hamshot.core.BranchPredictor
 import hamshot.core.CsrFile
-import hamshot.core.DualRegFile
 import hamshot.core.FetchInst
 import hamshot.core.FetchRedirect
 import hamshot.core.FetchUnit
 import hamshot.core.Mdu
+import hamshot.core.RegFile
 import hamshot.isa.DecodeInfo
 import hamshot.isa.Decoder
 import hamshot.isa.OpClass
 import hamshot.isa.SystemOp
+import hamshot.utils.CoreUtils.branchTaken
+import hamshot.utils.CoreUtils.wrapAdd
 
+/** Resolved source operand: `value` is valid when `ready` is high or `tag` names a pending producer. */
 class SourceInfo extends Bundle {
   val ready = Bool()
   val value = UInt(32.W)
   val tag   = UInt(4.W)
 }
 
+/** Single-cycle ROB completion event; store fields are valid when `store` is set. */
 class Completion extends Bundle {
   val valid  = Bool()
   val idx    = UInt(4.W)
@@ -37,6 +41,7 @@ class Completion extends Bundle {
   val stEff  = UInt(32.W)
 }
 
+/** Reorder-buffer entry. `issued` prevents duplicate issue; `done` means result/exception is final. */
 class RobEntry extends Bundle {
   val valid  = Bool()
   val done   = Bool()
@@ -77,14 +82,30 @@ class RatEntry extends Bundle {
   val id    = UInt(4.W)
 }
 
-class DualCore(implicit p: HamshotParameter) extends Module {
-  val io = IO(new CoreIO)
+/**
+  * In-order dual-issue core with a 16-entry reorder buffer and out-of-order issue.
+  *
+  * Interface contract:
+  * - `io.imem` is a 64-bit, ordered, multi-outstanding fetch port. `io.dmem`
+  *   is a 32-bit ordered data port. Both use Decoupled request/response channels;
+  *   response valid may depend combinationally on ready in this core.
+  * - `io.interrupts` are level-sensitive pending bits, sampled only at an
+  *   instruction boundary when the ROB is empty.
+  * - `io.sim` is combinational from the current-cycle commit decision and is
+  *   sampled before the active clock edge. `valid`/`valid1` are single-cycle
+  *   pulses; slot 1 never carries a trap.
+  * - `io.state` reflects architectural state after the most recent edge.
+  * - `io.stats.branch` and `io.stats.branchMiss` are single-cycle combinational
+  *   pulses aligned with control instruction resolution.
+  */
+class HamshotCore(implicit p: HamshotParameter) extends Module {
+  val io = IO(new HamshotCoreIO)
 
   val robDepth = 16
 
   val fetchUnit = Module(new FetchUnit)
   val bpu       = Module(new BranchPredictor)
-  val regFile   = Module(new DualRegFile)
+  val regFile   = Module(new RegFile)
   val decoder0  = Module(new Decoder)
   val decoder1  = Module(new Decoder)
   val alu0      = Module(new Alu)
@@ -118,6 +139,7 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   val mduState = RegInit(mduIdle)
   val mduIdx   = RegInit(0.U(4.W))
 
+  // Branch resolution update bus to the predictor placeholder; sampled on clock edge.
   val bpuUpdate = WireDefault(0.U.asTypeOf(Valid(new BpuUpdate)))
   bpu.io.query               := fetchUnit.io.bpuQuery
   fetchUnit.io.bpuPrediction := bpu.io.prediction
@@ -159,8 +181,6 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   val headNext  = (head + 1.U)(3, 0)
   val tailNext  = (tail + 1.U)(3, 0)
 
-  def addIdx(x: UInt, y: UInt): UInt = (x + y)(3, 0)
-
   def isFast(op: OpClass.Type): Bool =
     op === OpClass.alu || op === OpClass.lui || op === OpClass.auipc ||
       op === OpClass.jal || op === OpClass.jalr || op === OpClass.branch
@@ -170,19 +190,6 @@ class DualCore(implicit p: HamshotParameter) extends Module {
 
   def sourcesReady(e: RobEntry): Bool =
     (!e.info.useRs1 || e.src1Ready) && (!e.info.useRs2 || e.src2Ready)
-
-  def branchTaken(funct3: UInt, eq: Bool, lt: Bool, ltu: Bool): Bool = {
-    val result = WireDefault(false.B)
-    switch(funct3) {
-      is("b000".U)(result := eq)
-      is("b001".U)(result := !eq)
-      is("b100".U)(result := lt)
-      is("b101".U)(result := !lt)
-      is("b110".U)(result := ltu)
-      is("b111".U)(result := !ltu)
-    }
-    result
-  }
 
   val loadRespTake = memState === memLoadRsp && io.dmem.resp.valid
   val mduRespTake  = mduState === mduRsp && mdu.io.resp.valid
@@ -230,7 +237,7 @@ class DualCore(implicit p: HamshotParameter) extends Module {
 
   val ageIdx = Wire(Vec(robDepth, UInt(4.W)))
   for (i <- 0 until robDepth) {
-    ageIdx(i) := addIdx(head, i.U(4.W))
+    ageIdx(i) := wrapAdd(head, i.U(4.W), 4)
   }
 
   val ctrlPrefix         = Wire(Vec(robDepth + 1, Bool()))
@@ -278,7 +285,7 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   val eligMask  = elig.asUInt
   val sel0Valid = issueEnable && eligMask.orR
   val sel0Off   = PriorityEncoder(eligMask)
-  val sel0Idx   = addIdx(head, sel0Off)
+  val sel0Idx   = wrapAdd(head, sel0Off, 4)
   val e0        = rob(sel0Idx)
   val sel0Fast  = isFast(e0.info.opClass)
   val sel0Ctrl  = isCtrlClass(e0.info.opClass)
@@ -293,7 +300,7 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   }
   val sel1Valid = sel0Valid && sel0Fast && !sel0Ctrl && elig2.asUInt.orR
   val sel1Off   = PriorityEncoder(elig2.asUInt)
-  val sel1Idx   = addIdx(head, sel1Off)
+  val sel1Idx   = wrapAdd(head, sel1Off, 4)
   val e1        = rob(sel1Idx)
 
   val branchTaken0 =
@@ -393,7 +400,7 @@ class DualCore(implicit p: HamshotParameter) extends Module {
     fwdBits(bi)  := false.B
   }
   for (i <- 0 until robDepth) {
-    val idx   = addIdx(head, i.U(4.W))
+    val idx   = wrapAdd(head, i.U(4.W), 4)
     val st    = rob(idx)
     val older = i.U(4.W) < loadDist && st.valid && st.done &&
       st.info.opClass === OpClass.store && st.stAddr === loadWordAddr

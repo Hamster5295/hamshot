@@ -14,6 +14,7 @@ class AluIO extends Bundle {
   val ltu    = Output(Bool())
 }
 
+/** Combinational ALU: result and comparison flags are valid in the same cycle. */
 class Alu extends Module {
   val io = IO(new AluIO)
 
