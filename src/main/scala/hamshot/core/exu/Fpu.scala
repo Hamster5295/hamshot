@@ -75,10 +75,22 @@ class Fpu(implicit p: HamshotParameter) extends Module {
   mulUnit.io.src2 := src2Reg
   mulUnit.io.rm   := rmReg
 
-  val addResult = FpAlu.addSub(src1Reg, src2Reg, opReg === FpOp.sub, rmReg)
-  val fmaA      = Mux(fmaNegA, src1Reg ^ signMask, src1Reg)
-  val fmaC      = Mux(fmaNegC, src3Reg ^ signMask, src3Reg)
-  val fmaResult = FpAlu.fma(fmaA, src2Reg, fmaC, rmReg)
+  val addPipe = Module(new FpAddSubPipe)
+  addPipe.io.src1  := src1Reg
+  addPipe.io.src2  := src2Reg
+  addPipe.io.isSub := opReg === FpOp.sub
+  addPipe.io.rm    := rmReg
+
+  val fmaPipe = Module(new FpFmaPipe)
+  fmaPipe.io.a  := Mux(fmaNegA, src1Reg ^ signMask, src1Reg)
+  fmaPipe.io.b  := src2Reg
+  fmaPipe.io.c  := Mux(fmaNegC, src3Reg ^ signMask, src3Reg)
+  fmaPipe.io.rm := rmReg
+
+  val miscPipe = Module(new FpMiscPipe)
+  miscPipe.io.op   := opReg
+  miscPipe.io.src1 := src1Reg
+  miscPipe.io.rm   := rmReg
 
   def isFmaOp(op: FpOp.Type): Bool =
     op === FpOp.fmadd || op === FpOp.fmsub ||
@@ -185,142 +197,6 @@ class Fpu(implicit p: HamshotParameter) extends Module {
     fclassMask := Mux(snan1, 1.U << 8, 1.U << 9)
   }
 
-  def fpToInt(bits: UInt, unsigned: Boolean, rm: UInt): (UInt, UInt) = {
-    val sign     = bits(31)
-    val expField = bits(30, 23)
-    val frac     = bits(22, 0)
-    val isNaN    = expField === 255.U && frac =/= 0.U
-    val isInf    = expField === 255.U && frac === 0.U
-    val mant     = Mux(
-      expField === 0.U,
-      Cat(0.U(1.W), frac),
-      Cat(1.U(1.W), frac),
-    )
-    val e = Mux(
-      expField === 0.U,
-      (-126).S(10.W),
-      expField.pad(10).asSInt - 127.S(10.W),
-    )
-
-    val rightSh      = Mux(e < 23.S(10.W), (23.S(10.W) - e).asUInt, 0.U)
-    val rightClamped = Mux(rightSh > 24.U, 24.U, rightSh)
-    val intPartSmall = (mant >> rightClamped)(23, 0)
-    val guardSmall   = Mux(
-      rightSh === 0.U || rightSh > 24.U,
-      false.B,
-      (mant >> (rightSh - 1.U))(0),
-    )
-    val stickySmall = Mux(
-      rightSh === 0.U,
-      false.B,
-      Mux(
-        rightSh > 24.U,
-        mant =/= 0.U,
-        (mant & ((1.U(32.W) << (rightSh - 1.U)) - 1.U)) =/= 0.U,
-      ),
-    )
-
-    val leftAmt     = Mux(e >= 23.S(10.W), (e - 23.S(10.W)).asUInt, 0.U)
-    val leftShifted = (mant.pad(64) << leftAmt)(63, 0)
-    val magWide     = Mux(
-      e >= 23.S(10.W),
-      Mux(e >= 32.S(10.W), 0.U(64.W), leftShifted),
-      intPartSmall.pad(64),
-    )
-    val anyLost  = guardSmall || stickySmall
-    val lsb      = magWide(0)
-    val roundInc = MuxLookup(rm, false.B)(
-      Seq(
-        0.U -> (guardSmall && (stickySmall || lsb)),
-        1.U -> false.B,
-        2.U -> (anyLost && sign),
-        3.U -> (anyLost && !sign),
-        4.U -> guardSmall,
-      ),
-    )
-    val roundedMag  = magWide + roundInc
-    val expTooLarge = e >= 32.S(10.W)
-    val outOfRange  = expTooLarge || Mux(
-      unsigned.B,
-      (sign && roundedMag =/= 0.U) || roundedMag > "hffffffff".U(64.W),
-      Mux(
-        sign,
-        roundedMag > "h80000000".U(64.W),
-        roundedMag > "h7fffffff".U(64.W),
-      ),
-    )
-    val invalid     = isNaN || isInf || outOfRange
-    val maxVal      = Mux(unsigned.B, "hffffffff".U, "h7fffffff".U)
-    val minVal      = Mux(unsigned.B, "h00000000".U, "h80000000".U)
-    val overflowVal = Mux(sign, minVal, maxVal)
-    val mag32       = roundedMag(31, 0)
-    val signedVal   = Mux(sign, 0.U(32.W) - mag32, mag32)
-    val normalVal   = Mux(unsigned.B, Mux(sign, 0.U, mag32), signedVal)
-    val result      = Mux(
-      isNaN,
-      maxVal,
-      Mux(isInf, overflowVal, Mux(outOfRange, overflowVal, normalVal)),
-    )
-    val nx = !invalid && (e < 23.S(10.W)) && anyLost
-    val nv = invalid
-    (result, Cat(nv, false.B, false.B, false.B, nx))
-  }
-
-  def intToFp(bits: UInt, unsigned: Boolean, rm: UInt): (UInt, UInt) = {
-    val sign       = !unsigned.B && bits(31)
-    val wideSigned = Cat(bits(31), bits).asSInt
-    val mag        = Mux(
-      unsigned.B,
-      Cat(0.U(1.W), bits),
-      Mux(bits(31), (-wideSigned).asUInt, Cat(0.U(1.W), bits)),
-    )
-    val isZero    = mag === 0.U
-    val p         = (32.U(6.W) - PriorityEncoder(Reverse(mag)))(5, 0)
-    val shR       = Mux(p > 23.U, p - 23.U, 0.U)
-    val shL       = Mux(p < 23.U, 23.U - p, 0.U)
-    val mantSmall = (mag << shL)(23, 0)
-    val mantLarge = (mag >> shR)(23, 0)
-    val mantRaw   = Mux(p > 23.U, mantLarge, mantSmall)
-    val guard     = Mux(
-      p > 23.U,
-      Mux(shR === 0.U, false.B, (mag >> (shR - 1.U))(0)),
-      false.B,
-    )
-    val sticky = Mux(
-      p > 23.U,
-      Mux(
-        shR <= 1.U,
-        false.B,
-        (mag & ((1.U(33.W) << (shR - 1.U)) - 1.U)) =/= 0.U,
-      ),
-      false.B,
-    )
-    val anyLost  = guard || sticky
-    val lsb      = mantRaw(0)
-    val roundInc = MuxLookup(rm, false.B)(
-      Seq(
-        0.U -> (guard && (sticky || lsb)),
-        1.U -> false.B,
-        2.U -> (anyLost && sign),
-        3.U -> (anyLost && !sign),
-        4.U -> guard,
-      ),
-    )
-    val mantWide = Cat(0.U(1.W), mantRaw) + roundInc
-    val carry    = mantWide(24)
-    val mantNorm = Mux(carry, (mantWide >> 1)(23, 0), mantWide(23, 0))
-    val expFinal = Mux(carry, p + 1.U, p)
-    val expWide  = expFinal.pad(8) + 127.U(8.W)
-    val expField = expWide(7, 0)
-    val result   = Mux(
-      isZero,
-      Cat(sign, 0.U(31.W)),
-      Cat(sign, expField, mantNorm(22, 0)),
-    )
-    val nx = anyLost
-    (result, Cat(false.B, false.B, false.B, false.B, nx))
-  }
-
   val miscResult = WireDefault(0.U(32.W))
   val miscFlags  = WireDefault(0.U(5.W))
 
@@ -351,34 +227,14 @@ class Fpu(implicit p: HamshotParameter) extends Module {
     is(FpOp.fmvWX) {
       miscResult := b1
     }
-    is(FpOp.fcvtW) {
-      val (r, f) = fpToInt(b1, false, rmReg)
-      miscResult := r
-      miscFlags  := f
-    }
-    is(FpOp.fcvtWU) {
-      val (r, f) = fpToInt(b1, true, rmReg)
-      miscResult := r
-      miscFlags  := f
-    }
-    is(FpOp.fcvtSW) {
-      val (r, f) = intToFp(b1, false, rmReg)
-      miscResult := r
-      miscFlags  := f
-    }
-    is(FpOp.fcvtSWU) {
-      val (r, f) = intToFp(b1, true, rmReg)
-      miscResult := r
-      miscFlags  := f
-    }
   }
 
   val fixedResult = WireDefault(miscResult)
   val fixedFlags  = WireDefault(miscFlags)
   switch(opReg) {
     is(FpOp.add, FpOp.sub) {
-      fixedResult := addResult._1
-      fixedFlags  := addResult._2
+      fixedResult := addPipe.io.result
+      fixedFlags  := addPipe.io.flags
     }
     is(FpOp.mul) {
       fixedResult := mulUnit.io.output
@@ -393,10 +249,30 @@ class Fpu(implicit p: HamshotParameter) extends Module {
       )
     }
     is(FpOp.fmadd, FpOp.fmsub, FpOp.fnmsub, FpOp.fnmadd) {
-      fixedResult := fmaResult._1
-      fixedFlags  := fmaResult._2
+      fixedResult := fmaPipe.io.result
+      fixedFlags  := fmaPipe.io.flags
+    }
+    is(FpOp.fcvtW, FpOp.fcvtWU, FpOp.fcvtSW, FpOp.fcvtSWU) {
+      fixedResult := miscPipe.io.result
+      fixedFlags  := miscPipe.io.flags
     }
   }
+
+  val reqWaitCycles = MuxLookup(reqOp, 0.U(8.W))(
+    Seq(
+      FpOp.mul     -> p.Fpu.MulStages.U(8.W),
+      FpOp.add     -> FpAddSubPipe.Latency.U(8.W),
+      FpOp.sub     -> FpAddSubPipe.Latency.U(8.W),
+      FpOp.fmadd   -> FpFmaPipe.Latency.U(8.W),
+      FpOp.fmsub   -> FpFmaPipe.Latency.U(8.W),
+      FpOp.fnmsub  -> FpFmaPipe.Latency.U(8.W),
+      FpOp.fnmadd  -> FpFmaPipe.Latency.U(8.W),
+      FpOp.fcvtW   -> FpMiscPipe.Latency.U(8.W),
+      FpOp.fcvtWU  -> FpMiscPipe.Latency.U(8.W),
+      FpOp.fcvtSW  -> FpMiscPipe.Latency.U(8.W),
+      FpOp.fcvtSWU -> FpMiscPipe.Latency.U(8.W),
+    ),
+  )
 
   io.resp.valid       := respValidReg
   io.resp.bits.result := respDataReg
@@ -421,7 +297,7 @@ class Fpu(implicit p: HamshotParameter) extends Module {
         state := sSqrt
       }.otherwise {
         state := sWait
-        cnt   := Mux(reqOp === FpOp.mul, p.Fpu.MulStages.U, 0.U)
+        cnt   := reqWaitCycles
       }
     }.elsewhen(state === sWait) {
       when(cnt === 0.U) {
