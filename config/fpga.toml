@@ -1,3 +1,6 @@
 Sim = false
 Fpga = true
 FirOpts = ["--lowering-options=mitigateVivadoArrayIndexConstPropBug"]
+
+[Branch]
+TageDepth = 512

@@ -88,7 +88,7 @@ case class RetAddrStackParameters(
 
 case class BranchParameters(
     val Enabled:      Boolean = true,
-    val TageDepth:    Int = 256,
+    val TageDepth:    Int = 128,
     val TargetBuf:    TargetBufferParameters = TargetBufferParameters(),
     val Gshare:       GshareParameters = GshareParameters(),
     val RetAddrStack: RetAddrStackParameters = RetAddrStackParameters(),
