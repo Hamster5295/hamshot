@@ -19,6 +19,7 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
 
   val reqValid = Input(Bool())
   val reqIdx   = Input(UInt(4.W))
+  val reqEntry = Input(new RobEntry)
 
   val trapValid   = Input(Bool())
   val branchFlush = Input(Bool())
@@ -47,19 +48,21 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
 class Lsu(implicit p: HamshotParameter) extends Module {
   val io = IO(new LsuIO)
 
-  val memIdle    = 0.U(3.W)
-  val memLoadReq = 1.U(3.W)
-  val memLoadRsp = 2.U(3.W)
-  val memStoReq  = 3.U(3.W)
-  val memStoRsp  = 4.U(3.W)
-  val memState   = RegInit(memIdle)
-  val memIdx     = RegInit(0.U(4.W))
-  val memEffAddr = RegInit(0.U(32.W))
-  val reqAddrReg = RegInit(0.U(32.W))
-  val reqDataReg = RegInit(0.U(32.W))
-  val reqStrbReg = RegInit(0.U(4.W))
+  val memIdle     = 0.U(3.W)
+  val memLoadReq  = 1.U(3.W)
+  val memLoadRsp  = 2.U(3.W)
+  val memStoReq   = 3.U(3.W)
+  val memStoRsp   = 4.U(3.W)
+  val memState    = RegInit(memIdle)
+  val memIdx      = RegInit(0.U(4.W))
+  val memEffAddr  = RegInit(0.U(32.W))
+  val reqAddrReg  = RegInit(0.U(32.W))
+  val reqDataReg  = RegInit(0.U(32.W))
+  val reqStrbReg  = RegInit(0.U(4.W))
+  val reqValidOut = RegInit(false.B)
+  val reqWriteOut = RegInit(false.B)
 
-  val e0 = io.robEntries(io.reqIdx)
+  val e0 = io.reqEntry
 
   val headEntry      = io.robEntries(io.head)
   val headStoreReady = headEntry.valid && headEntry.done && !headEntry.exc &&
@@ -95,21 +98,33 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val loadDist     = (io.reqIdx - io.head)(3, 0)
   val fwdBytes     = Wire(Vec(4, UInt(8.W)))
   val fwdBits      = Wire(Vec(4, Bool()))
-  for (bi <- 0 until 4) {
-    fwdBytes(bi) := 0.U
-    fwdBits(bi)  := false.B
-  }
+  val laneSt       = Wire(Vec(RobConfig.Depth, new RobEntry))
+  val laneOlder    = Wire(Vec(RobConfig.Depth, Bool()))
   for (i <- 0 until RobConfig.Depth) {
-    val idx   = wrapAdd(io.head, i.U(4.W), 4)
-    val st    = io.robEntries(idx)
-    val older = i.U(4.W) < loadDist && st.valid && st.done &&
+    val idx = wrapAdd(io.head, i.U(4.W), 4)
+    val st  = io.robEntries(idx)
+    laneSt(i)    := st
+    laneOlder(i) := i.U(4.W) < loadDist && st.valid && st.done &&
       st.info.opClass === OpClass.store && st.stAddr === loadWordAddr
-    for (bi <- 0 until 4) {
-      when(older && st.stStrb(bi)) {
-        fwdBits(bi)  := true.B
-        fwdBytes(bi) := st.stData(8 * bi + 7, 8 * bi)
-      }
+  }
+  for (bi <- 0 until 4) {
+    val cand  = Wire(Vec(RobConfig.Depth, Bool()))
+    var level = Wire(Vec(RobConfig.Depth, UInt(9.W)))
+    for (i <- 0 until RobConfig.Depth) {
+      val st = laneSt(i)
+      cand(i)  := laneOlder(i) && st.stStrb(bi)
+      level(i) := Cat(cand(i), st.stData(8 * bi + 7, 8 * bi))
     }
+    for (step <- 0 until 4) {
+      val width = RobConfig.Depth >> (step + 1)
+      val next  = Wire(Vec(width, UInt(9.W)))
+      for (k <- 0 until width) {
+        next(k) := Mux(level(2 * k + 1)(8), level(2 * k + 1), level(2 * k))
+      }
+      level = next
+    }
+    fwdBits(bi)  := level(0)(8)
+    fwdBytes(bi) := level(0)(7, 0)
   }
   val fwdData = Cat(fwdBytes(3), fwdBytes(2), fwdBytes(1), fwdBytes(0))
   val fwdMask = Cat(fwdBits(3), fwdBits(2), fwdBits(1), fwdBits(0))
@@ -207,47 +222,51 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.storeFault         := storeFault
   io.storeIdx           := memIdx
 
-  io.dmem.req.valid      := memState === memLoadReq || memState === memStoReq
-  io.dmem.req.bits.write := memState === memStoReq
+  io.dmem.req.valid      := reqValidOut
+  io.dmem.req.bits.write := reqWriteOut
   io.dmem.req.bits.addr  := reqAddrReg
   io.dmem.req.bits.wdata := reqDataReg
   io.dmem.req.bits.wstrb := reqStrbReg
   io.dmem.resp.ready := (memState === memLoadRsp || memState === memStoRsp) &&
     !io.branchFlush
 
+  val nextMemState = WireDefault(memState)
   when(io.trapValid) {
-    memState := memIdle
+    nextMemState := memIdle
   }.otherwise {
     when(memState === memIdle) {
       when(storeCommitStart) {
-        memState := memStoReq
-        memIdx   := io.head
+        nextMemState := memStoReq
+        memIdx       := io.head
         val st = io.robEntries(io.head)
         reqAddrReg := st.stAddr
         reqDataReg := st.stData
         reqStrbReg := st.stStrb
       }.elsewhen(loadStart) {
-        memState   := memLoadReq
-        memIdx     := io.reqIdx
-        memEffAddr := loadAddr
-        reqAddrReg := Cat(loadAddr(31, 2), 0.U(2.W))
+        nextMemState := memLoadReq
+        memIdx       := io.reqIdx
+        memEffAddr   := loadAddr
+        reqAddrReg   := Cat(loadAddr(31, 2), 0.U(2.W))
       }
     }.elsewhen(memState === memLoadReq) {
       when(io.dmem.req.ready) {
-        memState := memLoadRsp
+        nextMemState := memLoadRsp
       }
     }.elsewhen(memState === memLoadRsp) {
       when(io.dmem.resp.valid && !io.branchFlush) {
-        memState := memIdle
+        nextMemState := memIdle
       }
     }.elsewhen(memState === memStoReq) {
       when(io.dmem.req.ready) {
-        memState := memStoRsp
+        nextMemState := memStoRsp
       }
     }.elsewhen(memState === memStoRsp) {
       when(io.dmem.resp.valid && !io.branchFlush) {
-        memState := memIdle
+        nextMemState := memIdle
       }
     }
   }
+  memState    := nextMemState
+  reqValidOut := nextMemState === memLoadReq || nextMemState === memStoReq
+  reqWriteOut := nextMemState === memStoReq
 }

@@ -93,7 +93,10 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val nextReqAddr     = RegInit((p.ResetValue & ~BigInt(7)).U(32.W))
   val nextReqSkip     =
     RegInit(((p.ResetValue >> 1) & BigInt(3)).U(3.W))
-  val haltFetch = RegInit(false.B)
+  val haltFetch    = RegInit(false.B)
+  val reqOutValid  = RegInit(false.B)
+  val reqOutAddr   = RegInit((p.ResetValue & ~BigInt(7)).U(32.W))
+  val respReadyReg = RegInit(false.B)
 
   val rvc0 = Module(new RvcExpander)
   val rvc1 = Module(new RvcExpander)
@@ -107,15 +110,14 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   // cannot wrap in 5 bits.
   val projectedHalfwords =
     Cat(0.U(2.W), hwCount) + Cat(0.U(2.W), liveOutstanding, 0.U(2.W)) + 4.U
-  val reqSpace        = metaCount < 4.U && projectedHalfwords <= 16.U
-  val requestPossible = reqSpace && !haltFetch
-  io.imem.req.valid     := requestPossible
-  io.imem.req.bits.addr := nextReqAddr
+  val reqSpace = metaCount < 4.U && projectedHalfwords <= 16.U
+  io.imem.req.valid     := reqOutValid
+  io.imem.req.bits.addr := reqOutAddr
 
-  io.imem.resp.ready := metaCount =/= 0.U
+  io.imem.resp.ready := respReadyReg
 
-  val reqFire     = requestPossible && io.imem.req.ready
-  val respFire    = io.imem.resp.valid && io.imem.resp.ready
+  val reqOutFire  = reqOutValid && io.imem.req.ready
+  val respFire    = io.imem.resp.valid && respReadyReg
   val metaFront   = metaEntries(metaHead)
   val respCurrent = respFire && !metaFront.stale
 
@@ -229,10 +231,12 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val popBytes = Mux(pop1, firstLen + secondLen, Mux(pop0, firstLen, 0.U(4.W)))
   val popHalf  = popBytes >> 1
 
-  val flush       = io.redirect.valid || predRedirect
-  val respAppend  = respCurrent && !flush
-  val addCount    = Mux(respAppend, 4.U - metaFront.skip, 0.U(3.W))
-  val nextHwCount = (hwCount - popHalf + addCount)(4, 0)
+  val flush         = io.redirect.valid || predRedirect
+  val reqLoad       = (!reqOutValid || reqOutFire) && reqSpace && !haltFetch
+  val nextMetaCount = metaCount - respFire.asUInt + reqLoad.asUInt
+  val respAppend    = respCurrent
+  val addCount      = Mux(respAppend, 4.U - metaFront.skip, 0.U(3.W))
+  val nextHwCount   = (hwCount - popHalf + addCount)(4, 0)
 
   when(respAppend) {
     for (j <- 0 until 4) {
@@ -249,7 +253,14 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   }
 
   // Metadata FIFO and halfword FIFO updates.
-  when(reqFire) {
+  respReadyReg := nextMetaCount =/= 0.U
+  when(reqLoad) {
+    reqOutValid := true.B
+    reqOutAddr  := nextReqAddr
+  }.elsewhen(reqOutFire) {
+    reqOutValid := false.B
+  }
+  when(reqLoad) {
     metaEntries(metaTail).stale := false.B
     metaEntries(metaTail).skip  := nextReqSkip
     metaTail                    := (metaTail + 1.U)(1, 0)
@@ -259,7 +270,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   when(respFire) {
     metaHead := (metaHead + 1.U)(1, 0)
   }
-  metaCount := metaCount - respFire.asUInt + reqFire.asUInt
+  metaCount := nextMetaCount
 
   when(flush) {
     for (i <- 0 until 4) {
@@ -290,7 +301,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     hwTail          := (hwTail + addCount)(3, 0)
     hwCount         := nextHwCount
     streamPc        := streamPc + popBytes
-    liveOutstanding := liveOutstanding + reqFire.asUInt - respCurrent.asUInt
+    liveOutstanding := liveOutstanding + reqLoad.asUInt - respCurrent.asUInt
     when(respAppend && io.imem.resp.bits.fault) {
       haltFetch := true.B
     }

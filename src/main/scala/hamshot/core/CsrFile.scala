@@ -334,10 +334,17 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   io.readValid := readValid
   io.readWrite := readWrite
 
-  val nextMcycle   = WireDefault(mcycle + 1.U)
-  val nextMinstret = WireDefault(
-    minstret + io.instRetire,
+  val nextMcycle = WireDefault(mcycle + 1.U)
+  // Precompute the possible retire increments so the 64-bit carry chain does
+  // not start from the late commit-count reduction.
+  val minstretPlus1  = minstret + 1.U
+  val minstretPlus2  = minstret + 2.U
+  val minstretRetire = Mux(
+    io.instRetire(1),
+    minstretPlus2,
+    Mux(io.instRetire(0), minstretPlus1, minstret),
   )
+  val nextMinstret = WireDefault(minstretRetire)
 
   when(io.trap.valid) {
     val old = mstatus

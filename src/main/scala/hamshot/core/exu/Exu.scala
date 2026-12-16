@@ -31,6 +31,7 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
 
   val lsuReqValid = Output(Bool())
   val lsuReqIdx   = Output(UInt(4.W))
+  val lsuReqEntry = Output(new RobEntry)
 
   val startValid = Output(Bool())
   val startIdx   = Output(UInt(4.W))
@@ -126,6 +127,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   def isCtrlClass(op: OpClass.Type): Bool =
     op === OpClass.branch || op === OpClass.jal || op === OpClass.jalr
+
+  def controlTarget(e: RobEntry): UInt = {
+    val pcImm      = e.pc + e.info.imm
+    val jalrTarget = (e.src1Val + e.info.imm) & "hfffffffe".U
+    Mux(e.info.opClass === OpClass.jalr, jalrTarget, pcImm)
+  }
 
   def executeSlot(
       e:      RobEntry,
@@ -228,10 +235,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val s0Mdu      = stageValid0 && e0.info.opClass === OpClass.mdu
   val s0Fp       = stageValid0 && e0.info.opClass === OpClass.fp
 
+  val ctrlTarget0 = controlTarget(e0)
+  val ctrlTarget1 = controlTarget(e1)
   val mispredict0 = fast0Valid && isCtrlClass(e0.info.opClass) &&
-    (ctrl0 =/= e0.predTaken || (ctrl0 && nextPc0 =/= e0.predTarget))
+    (ctrl0 =/= e0.predTaken || (ctrl0 && ctrlTarget0 =/= e0.predTarget))
   val mispredict1 = fast1Valid && isCtrlClass(e1.info.opClass) &&
-    (ctrl1 =/= e1.predTaken || (ctrl1 && nextPc1 =/= e1.predTarget))
+    (ctrl1 =/= e1.predTaken || (ctrl1 && ctrlTarget1 =/= e1.predTarget))
 
   val mduStart = s0Mdu
 
@@ -249,6 +258,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   io.lsuReqValid := s0Load || s0Store
   io.lsuReqIdx   := issIdx0
+  io.lsuReqEntry := e0
 
   when(fast0Valid) {
     comp(0).valid  := true.B
@@ -353,60 +363,94 @@ class Exu(implicit p: HamshotParameter) extends Module {
     out
   }
 
-  val ageIdx = Wire(Vec(RobConfig.Depth, UInt(4.W)))
-  for (i <- 0 until RobConfig.Depth) {
-    ageIdx(i) := wrapAdd(head, i.U(4.W), 4)
-  }
+  // Compute lane conditions in physical ROB order, then rotate only the
+  // 1-bit masks into age order. This avoids 16 large head-indexed ROB reads.
+  val ctrlCondP         = Wire(Vec(RobConfig.Depth, Bool()))
+  val storeCondP        = Wire(Vec(RobConfig.Depth, Bool()))
+  val storePendingCondP = Wire(Vec(RobConfig.Depth, Bool()))
+  val serialCondP       = Wire(Vec(RobConfig.Depth, Bool()))
+  val pendingCondP      = Wire(Vec(RobConfig.Depth, Bool()))
+  val loadCondP         = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneBaseP         = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneFastP         = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneCtrlP         = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneLoadP         = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneLsuP          = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneMduP          = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneFpP           = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneOtherP        = Wire(Vec(RobConfig.Depth, Bool()))
 
-  val ctrlCond         = Wire(Vec(RobConfig.Depth, Bool()))
-  val storeCond        = Wire(Vec(RobConfig.Depth, Bool()))
-  val storePendingCond = Wire(Vec(RobConfig.Depth, Bool()))
-  val serialCond       = Wire(Vec(RobConfig.Depth, Bool()))
-  val pendingCond      = Wire(Vec(RobConfig.Depth, Bool()))
-  val loadCond         = Wire(Vec(RobConfig.Depth, Bool()))
-  val laneBase         = Wire(Vec(RobConfig.Depth, Bool()))
-  val laneFast         = Wire(Vec(RobConfig.Depth, Bool()))
-  val laneCtrl         = Wire(Vec(RobConfig.Depth, Bool()))
-  val laneLoad         = Wire(Vec(RobConfig.Depth, Bool()))
-  val laneLsu          = Wire(Vec(RobConfig.Depth, Bool()))
-  val laneMdu          = Wire(Vec(RobConfig.Depth, Bool()))
-  val laneFp           = Wire(Vec(RobConfig.Depth, Bool()))
-  val laneOther        = Wire(Vec(RobConfig.Depth, Bool()))
-
-  for (i <- 0 until RobConfig.Depth) {
-    val idx       = ageIdx(i)
-    val e         = rob(idx)
+  for (j <- 0 until RobConfig.Depth) {
+    val e         = rob(j)
     val cls       = e.info.opClass
     val isLoad    = cls === OpClass.load
     val isStore   = cls === OpClass.store
     val isMdu     = cls === OpClass.mdu
     val isFp      = cls === OpClass.fp
     val isFastCls = isFast(cls)
-    ctrlCond(i)         := e.valid && !e.done && isCtrlClass(cls)
-    storeCond(i)        := e.valid && isStore
-    storePendingCond(i) := e.valid && isStore && !e.done
-    serialCond(i)       := e.valid &&
+    val idx       = j.U(4.W)
+    ctrlCondP(j)         := e.valid && !e.done && isCtrlClass(cls)
+    storeCondP(j)        := e.valid && isStore
+    storePendingCondP(j) := e.valid && isStore && !e.done
+    serialCondP(j)       := e.valid &&
       (e.exc || cls === OpClass.csr ||
         cls === OpClass.system)
-    pendingCond(i) := e.valid && !e.done
-    loadCond(i)    := e.valid && !e.done && isLoad
+    pendingCondP(j) := e.valid && !e.done
+    loadCondP(j)    := e.valid && !e.done && isLoad
 
     val inIssuePipe =
       (issValid0 && idx === issIdx0) ||
         (issValid1 && idx === issIdx1) ||
         (pendValid0 && idx === pendIdx0) ||
         (pendValid1 && idx === pendIdx1)
-    laneBase(i) := e.valid && !e.done && !e.issued && !inIssuePipe &&
+    laneBaseP(j) := e.valid && !e.done && !e.issued && !inIssuePipe &&
       !e.exc && sourcesReady(e)
-    laneFast(i)  := isFastCls
-    laneCtrl(i)  := isCtrlClass(cls)
-    laneLoad(i)  := isLoad
-    laneLsu(i)   := isLoad || isStore
-    laneMdu(i)   := isMdu
-    laneFp(i)    := isFp
-    laneOther(i) := !isFastCls && !isLoad && !isMdu && !isFp &&
+    laneFastP(j)  := isFastCls
+    laneCtrlP(j)  := isCtrlClass(cls)
+    laneLoadP(j)  := isLoad
+    laneLsuP(j)   := isLoad || isStore
+    laneMduP(j)   := isMdu
+    laneFpP(j)    := isFp
+    laneOtherP(j) := !isFastCls && !isLoad && !isMdu && !isFp &&
       cls =/= OpClass.csr && cls =/= OpClass.system
   }
+
+  def rotRightConst(m: UInt, amt: Int): UInt =
+    if (amt == 0) m
+    else Cat(m(amt - 1, 0), m(RobConfig.Depth - 1, amt))
+
+  def ageRotate(m: UInt): UInt = {
+    var x = m
+    for (b <- 0 until 4) {
+      val amt = 1 << b
+      x = Mux(head(b), rotRightConst(x, amt), x)
+    }
+    x
+  }
+
+  def ageVec(p: Vec[Bool]): Vec[Bool] = {
+    val r = ageRotate(p.asUInt)
+    val v = Wire(Vec(RobConfig.Depth, Bool()))
+    for (i <- 0 until RobConfig.Depth) {
+      v(i) := r(i)
+    }
+    v
+  }
+
+  val ctrlCond         = ageVec(ctrlCondP)
+  val storeCond        = ageVec(storeCondP)
+  val storePendingCond = ageVec(storePendingCondP)
+  val serialCond       = ageVec(serialCondP)
+  val pendingCond      = ageVec(pendingCondP)
+  val loadCond         = ageVec(loadCondP)
+  val laneBase         = ageVec(laneBaseP)
+  val laneFast         = ageVec(laneFastP)
+  val laneCtrl         = ageVec(laneCtrlP)
+  val laneLoad         = ageVec(laneLoadP)
+  val laneLsu          = ageVec(laneLsuP)
+  val laneMdu          = ageVec(laneMduP)
+  val laneFp           = ageVec(laneFpP)
+  val laneOther        = ageVec(laneOtherP)
 
   val ctrlPrefix         = prefixBefore(ctrlCond)
   val storePrefix        = prefixBefore(storeCond)
@@ -432,28 +476,29 @@ class Exu(implicit p: HamshotParameter) extends Module {
       otherAllowed
   }
 
-  val eligMask  = elig.asUInt
-  val sel0Valid = issueEnable && eligMask.orR
-  val sel0Off   = PriorityEncoder(eligMask)
-  val sel0Idx   = wrapAdd(head, sel0Off, 4)
-  val sel0Fast  = laneFast(sel0Off)
-  val sel0Ctrl  = laneCtrl(sel0Off)
-  val sel0Lsu   = laneLsu(sel0Off)
-  val sel0Mdu   = laneMdu(sel0Off)
-  val sel0Fp    = laneFp(sel0Off)
-
+  val eligMask = elig.asUInt
   val eligFast = Wire(Vec(RobConfig.Depth, Bool()))
   for (i <- 0 until RobConfig.Depth) {
     eligFast(i) := elig(i) && laneFast(i)
   }
   val eligFastMask = eligFast.asUInt
+  val firstElig    = eligMask & (0.U(RobConfig.Depth.W) - eligMask)
+  val sel0Valid    = issueEnable && eligMask.orR
+  val sel0Off      = PriorityEncoder(eligMask)
+  val sel0Idx      = wrapAdd(head, sel0Off, 4)
+  val sel0Fast     = (firstElig & eligFastMask).orR
+  val sel0Ctrl     = (firstElig & laneCtrl.asUInt).orR
+  val sel0Lsu      = (firstElig & laneLsu.asUInt).orR
+  val sel0Mdu      = (firstElig & laneMdu.asUInt).orR
+  val sel0Fp       = (firstElig & laneFp.asUInt).orR
+
   val restFastMask = eligFastMask & (eligFastMask - 1.U)
   val sel1Valid    = sel0Valid && sel0Fast && !sel0Ctrl && restFastMask.orR
   val sel1Off      = PriorityEncoder(restFastMask)
   val sel1Idx      = wrapAdd(head, sel1Off, 4)
 
-  val pendEntry0 = rob(pendIdx0)
-  val pendEntry1 = rob(pendIdx1)
+  val pendEntry0 = Mux1H(UIntToOH(pendIdx0, RobConfig.Depth), rob)
+  val pendEntry1 = Mux1H(UIntToOH(pendIdx1, RobConfig.Depth), rob)
 
   branchFlush := false.B
   when(!io.trapValid && flushNow) {

@@ -230,7 +230,9 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   earlyRas(1).bits.isCall   := rasCall(fetchIn1.inst)
   earlyRas(1).bits.isReturn := rasReturn(fetchIn1.inst)
   earlyRas(1).bits.retAddr  := fetchIn1.pc + fetchIn1.len
-  bpu.io.rasUpdate          := earlyRas
+  val rasUpdateReg = RegInit(0.U.asTypeOf(Vec(2, Valid(new BpuRasUpdate))))
+  rasUpdateReg     := earlyRas
+  bpu.io.rasUpdate := rasUpdateReg
 
   fetchUnit.io.out(0).ready     := takeFetch
   fetchUnit.io.out(1).ready     := takeFetch
