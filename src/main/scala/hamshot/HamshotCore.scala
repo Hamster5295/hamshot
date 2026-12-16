@@ -12,7 +12,7 @@ import hamshot.core.frontend.Decoder
 import hamshot.core.frontend.FetchUnit
 import hamshot.core.rob.Completion
 import hamshot.core.rob.RatEntry
-import hamshot.core.rob.RegFile
+import hamshot.core.rob.Rob
 import hamshot.core.rob.RobEntry
 import hamshot.core.rob.SourceInfo
 import hamshot.fpu.FpRegFile
@@ -57,27 +57,25 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val fetchUnit = Module(new FetchUnit)
   val bpu       = Module(new BranchPredictor)
-  val regFile   = Module(new RegFile)
+  val robUnit   = Module(new Rob)
   val decoder0  = Module(new Decoder)
   val decoder1  = Module(new Decoder)
   val alu0      = Module(new Alu)
   val alu1      = Module(new Alu)
   val mdu       = Module(new Mdu)
   val csr       = Module(new CsrFile)
-  val fpRegFile = Module(new FpRegFile)
   val fpu       = Module(new Fpu)
 
-  val rob  = RegInit(VecInit(Seq.fill(robDepth)(0.U.asTypeOf(new RobEntry))))
-  val rat  = RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
-  val frat = RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
+  val rob  = robUnit.io.entries
+  val rat  = robUnit.io.ratView
+  val frat = robUnit.io.fratView
 
-  val head   = RegInit(0.U(4.W))
-  val tail   = RegInit(0.U(4.W))
-  val count  = RegInit(0.U(5.W))
-  val archPc = RegInit(p.ResetValue.U(32.W))
+  val head   = robUnit.io.head
+  val tail   = robUnit.io.tail
+  val count  = robUnit.io.count
+  val archPc = robUnit.io.archPc
 
-  val serializeActive = RegInit(false.B)
-  val serializeId     = RegInit(0.U(4.W))
+  val serializeActive = robUnit.io.serializeActive
 
   val memIdle    = 0.U(3.W)
   val memLoadReq = 1.U(3.W)
@@ -645,15 +643,10 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   csr.io.trap.bits.tval      := trapTval
   csr.io.trap.bits.pc        := trapEpc
 
-  val normalCommitBase =
-    headValid && headEntry.done && !headEntry.exc &&
-      headEntry.info.opClass =/= OpClass.store &&
-      !trapValid && !branchFlush
-  val canCommit0 = normalCommitBase
-  val eHead1     = rob(headNext)
-  val canCommit1 =
-    canCommit0 && count > 1.U && eHead1.valid && eHead1.done && !eHead1.exc &&
-      eHead1.info.opClass =/= OpClass.store
+  val canCommit0  = robUnit.io.canCommit0
+  val canCommit1  = robUnit.io.canCommit1
+  val commitCount = robUnit.io.commitCount
+  val eHead1      = rob(headNext)
 
   val storeCommitStart =
     headStoreReady && memState === memIdle && !trapValid && !branchFlush
@@ -661,10 +654,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val storeRetire =
     memState === memStoRsp && io.dmem.resp.valid && !io.dmem.resp.bits.fault &&
       !trapValid
-
-  val normalCommitCount =
-    Cat(0.U(1.W), canCommit0.asUInt) + Cat(0.U(1.W), canCommit1.asUInt)
-  val commitCount = normalCommitCount + Cat(0.U(1.W), storeRetire.asUInt)
 
   csr.io.instRetire := commitCount
 
@@ -687,17 +676,17 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val di0 = decoder0.io.info
   val di1 = decoder1.io.info
 
-  regFile.io.readAddr(0) := di0.rs1
-  regFile.io.readAddr(1) := di0.rs2
-  regFile.io.readAddr(2) := di1.rs1
-  regFile.io.readAddr(3) := di1.rs2
+  robUnit.io.intReadAddr(0) := di0.rs1
+  robUnit.io.intReadAddr(1) := di0.rs2
+  robUnit.io.intReadAddr(2) := di1.rs1
+  robUnit.io.intReadAddr(3) := di1.rs2
 
-  fpRegFile.io.readAddr(0) := di0.rs1
-  fpRegFile.io.readAddr(1) := di0.rs2
-  fpRegFile.io.readAddr(2) := di0.rs3
-  fpRegFile.io.readAddr(3) := di1.rs1
-  fpRegFile.io.readAddr(4) := di1.rs2
-  fpRegFile.io.readAddr(5) := di1.rs3
+  robUnit.io.fpReadAddr(0) := di0.rs1
+  robUnit.io.fpReadAddr(1) := di0.rs2
+  robUnit.io.fpReadAddr(2) := di0.rs3
+  robUnit.io.fpReadAddr(3) := di1.rs1
+  robUnit.io.fpReadAddr(4) := di1.rs2
+  robUnit.io.fpReadAddr(5) := di1.rs3
 
   def resolveSource(use: Bool, addr: UInt, regData: UInt): SourceInfo = {
     val src = Wire(new SourceInfo)
@@ -757,23 +746,23 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     src
   }
 
-  val src1_0 = resolveSource(di0.useRs1, di0.rs1, regFile.io.readData(0))
-  val src2_0 = resolveSource(di0.useRs2, di0.rs2, regFile.io.readData(1))
-  val src1_1 = resolveSource(di1.useRs1, di1.rs1, regFile.io.readData(2))
-  val src2_1 = resolveSource(di1.useRs2, di1.rs2, regFile.io.readData(3))
+  val src1_0 = resolveSource(di0.useRs1, di0.rs1, robUnit.io.intReadData(0))
+  val src2_0 = resolveSource(di0.useRs2, di0.rs2, robUnit.io.intReadData(1))
+  val src1_1 = resolveSource(di1.useRs1, di1.rs1, robUnit.io.intReadData(2))
+  val src2_1 = resolveSource(di1.useRs2, di1.rs2, robUnit.io.intReadData(3))
 
   val fpSrc1_0 =
-    resolveFpSource(di0.useFpRs1, di0.rs1, fpRegFile.io.readData(0))
+    resolveFpSource(di0.useFpRs1, di0.rs1, robUnit.io.fpReadData(0))
   val fpSrc2_0 =
-    resolveFpSource(di0.useFpRs2, di0.rs2, fpRegFile.io.readData(1))
+    resolveFpSource(di0.useFpRs2, di0.rs2, robUnit.io.fpReadData(1))
   val fpSrc3_0 =
-    resolveFpSource(di0.useFpRs3, di0.rs3, fpRegFile.io.readData(2))
+    resolveFpSource(di0.useFpRs3, di0.rs3, robUnit.io.fpReadData(2))
   val fpSrc1_1 =
-    resolveFpSource(di1.useFpRs1, di1.rs1, fpRegFile.io.readData(3))
+    resolveFpSource(di1.useFpRs1, di1.rs1, robUnit.io.fpReadData(3))
   val fpSrc2_1 =
-    resolveFpSource(di1.useFpRs2, di1.rs2, fpRegFile.io.readData(4))
+    resolveFpSource(di1.useFpRs2, di1.rs2, robUnit.io.fpReadData(4))
   val fpSrc3_1 =
-    resolveFpSource(di1.useFpRs3, di1.rs3, fpRegFile.io.readData(5))
+    resolveFpSource(di1.useFpRs3, di1.rs3, robUnit.io.fpReadData(5))
 
   val out0Valid = fetchUnit.io.out(0).valid
   val out1Valid = fetchUnit.io.out(1).valid
@@ -901,24 +890,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   entry1.predTarget   := f1.predTarget
   entry1.predBhtIndex := f1.predBhtIndex
 
-  regFile.io.write(
-    0,
-  ).valid := canCommit0 && headEntry.info.writeRd && headEntry.info.rd =/= 0.U
-  regFile.io.write(0).bits.addr := headEntry.info.rd
-  regFile.io.write(0).bits.data := headEntry.result
-  regFile.io.write(
-    1,
-  ).valid := canCommit1 && eHead1.info.writeRd && eHead1.info.rd =/= 0.U
-  regFile.io.write(1).bits.addr := eHead1.info.rd
-  regFile.io.write(1).bits.data := eHead1.result
-
-  fpRegFile.io.write(0).valid     := canCommit0 && headEntry.info.writeFpRd
-  fpRegFile.io.write(0).bits.addr := headEntry.info.rd
-  fpRegFile.io.write(0).bits.data := headEntry.result
-  fpRegFile.io.write(1).valid     := canCommit1 && eHead1.info.writeFpRd
-  fpRegFile.io.write(1).bits.addr := eHead1.info.rd
-  fpRegFile.io.write(1).bits.data := eHead1.result
-
   // Sim trace output.
   val trace = WireDefault(0.U.asTypeOf(new CommitTrace))
   when(trapValid) {
@@ -970,8 +941,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   if (p.Sim) {
     io.sim.get.trace                 := trace
     io.sim.get.state.pc              := archPc
-    io.sim.get.state.regs            := regFile.io.regs
-    io.sim.get.state.fregs           := fpRegFile.io.regs
+    io.sim.get.state.regs            := robUnit.io.intRegs
+    io.sim.get.state.fregs           := robUnit.io.fpRegs
     io.sim.get.state.csrs            := csr.io.state
     io.sim.get.stats.branch          := branchResolved
     io.sim.get.stats.branchMiss      := branchFlush
@@ -987,207 +958,11 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   }
   io.imem <> fetchUnit.io.imem
 
-  // --- ROB RAT rebuild for branch flush ---
-  val branchDist = (branchFlushIdx - head)(3, 0)
-  val survivors  = Cat(0.U(1.W), branchDist) + 1.U
-
-  val ratFlushed =
-    WireDefault(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
-  val fratFlushed =
-    WireDefault(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
-  for (r <- 0 until 32) {
-    ratFlushed(r).valid  := false.B
-    ratFlushed(r).id     := 0.U
-    fratFlushed(r).valid := false.B
-    fratFlushed(r).id    := 0.U
-  }
-  for (i <- 0 until robDepth) {
-    val idx  = (head + i.U)(3, 0)
-    val dist = (idx - head)(3, 0)
-    when(i.U < survivors && rob(idx).valid && rob(idx).info.writeRd &&
-      rob(idx).info.rd =/= 0.U) {
-      ratFlushed(rob(idx).info.rd).valid := true.B
-      ratFlushed(rob(idx).info.rd).id    := idx
-    }
-    when(i.U < survivors && rob(idx).valid && rob(idx).info.writeFpRd) {
-      fratFlushed(rob(idx).info.rd).valid := true.B
-      fratFlushed(rob(idx).info.rd).id    := idx
-    }
-  }
-
-  // --- ROB entry updates ---
-  when(!trapValid) {
-    for (k <- 0 until 3) {
-      when(comp(k).valid) {
-        rob(comp(k).idx).done   := true.B
-        rob(comp(k).idx).issued := true.B
-        rob(comp(k).idx).result := comp(k).result
-        rob(comp(k).idx).fflags := comp(k).fflags
-        rob(comp(k).idx).nextPc := comp(k).nextPc
-        when(comp(k).exc) {
-          rob(comp(k).idx).exc   := true.B
-          rob(comp(k).idx).cause := comp(k).cause
-          rob(comp(k).idx).tval  := comp(k).tval
-        }
-        when(comp(k).store) {
-          rob(comp(k).idx).store     := true.B
-          rob(comp(k).idx).stAddr    := comp(k).stAddr
-          rob(comp(k).idx).stData    := comp(k).stData
-          rob(comp(k).idx).stStrb    := comp(k).stStrb
-          rob(comp(k).idx).stEffAddr := comp(k).stEff
-        }
-      }
-    }
-
-    for (i <- 0 until robDepth) {
-      for (k <- 0 until 3) {
-        when(comp(k).valid && !comp(k).exc) {
-          when(!rob(i).src1Ready && rob(i).src1Tag === comp(k).idx) {
-            rob(i).src1Ready := true.B
-            rob(i).src1Val   := comp(k).result
-          }
-          when(!rob(i).src2Ready && rob(i).src2Tag === comp(k).idx) {
-            rob(i).src2Ready := true.B
-            rob(i).src2Val   := comp(k).result
-          }
-          when(!rob(i).fpSrc1Ready && rob(i).fpSrc1Tag === comp(k).idx) {
-            rob(i).fpSrc1Ready := true.B
-            rob(i).fpSrc1Val   := comp(k).result
-          }
-          when(!rob(i).fpSrc2Ready && rob(i).fpSrc2Tag === comp(k).idx) {
-            rob(i).fpSrc2Ready := true.B
-            rob(i).fpSrc2Val   := comp(k).result
-          }
-          when(!rob(i).fpSrc3Ready && rob(i).fpSrc3Tag === comp(k).idx) {
-            rob(i).fpSrc3Ready := true.B
-            rob(i).fpSrc3Val   := comp(k).result
-          }
-        }
-      }
-    }
-
-    when(disp1) {
-      rob(tail) := entry0
-    }
-    when(disp2) {
-      rob(tailNext) := entry1
-    }
-    when(loadStart) {
-      rob(sel0Idx).issued  := true.B
-      rob(sel0Idx).fwdData := fwdData
-      rob(sel0Idx).fwdMask := fwdMask
-    }
-    when(mduStart) {
-      rob(sel0Idx).issued := true.B
-    }
-    when(fpuReqFire) {
-      rob(sel0Idx).issued := true.B
-    }
-
-    when(branchFlush) {
-      for (i <- 0 until robDepth) {
-        val dist = (i.U(4.W) - head)(3, 0)
-        when(rob(i).valid && dist > branchDist) {
-          rob(i).valid := false.B
-        }
-      }
-    }.otherwise {
-      when(canCommit0) {
-        rob(head).valid := false.B
-      }
-      when(canCommit1) {
-        rob(headNext).valid := false.B
-      }
-      when(storeRetire) {
-        rob(memIdx).valid := false.B
-      }
-    }
-  }
-
-  // --- RAT updates ---
+  // --- memory/MDU/FPU state resets on trap ---
   when(trapValid) {
-    for (r <- 0 until 32) {
-      rat(r).valid  := false.B
-      frat(r).valid := false.B
-    }
-  }.elsewhen(branchFlush) {
-    rat  := ratFlushed
-    frat := fratFlushed
-  }.otherwise {
-    when(canCommit0 && headEntry.info.writeRd && headEntry.info.rd =/= 0.U &&
-      rat(headEntry.info.rd).valid && rat(headEntry.info.rd).id === head) {
-      rat(headEntry.info.rd).valid := false.B
-    }
-    when(canCommit1 && eHead1.info.writeRd && eHead1.info.rd =/= 0.U &&
-      rat(eHead1.info.rd).valid && rat(eHead1.info.rd).id === headNext) {
-      rat(eHead1.info.rd).valid := false.B
-    }
-    when(disp1 && di0.writeRd && di0.rd =/= 0.U) {
-      rat(di0.rd).valid := true.B
-      rat(di0.rd).id    := tail
-    }
-    when(disp2 && di1.writeRd && di1.rd =/= 0.U) {
-      rat(di1.rd).valid := true.B
-      rat(di1.rd).id    := tailNext
-    }
-    when(canCommit0 && headEntry.info.writeFpRd &&
-      frat(headEntry.info.rd).valid && frat(headEntry.info.rd).id === head) {
-      frat(headEntry.info.rd).valid := false.B
-    }
-    when(canCommit1 && eHead1.info.writeFpRd &&
-      frat(eHead1.info.rd).valid && frat(eHead1.info.rd).id === headNext) {
-      frat(eHead1.info.rd).valid := false.B
-    }
-    when(disp1 && di0.writeFpRd) {
-      frat(di0.rd).valid := true.B
-      frat(di0.rd).id    := tail
-    }
-    when(disp2 && di1.writeFpRd) {
-      frat(di1.rd).valid := true.B
-      frat(di1.rd).id    := tailNext
-    }
-  }
-
-  // --- pointers, state, and memories ---
-  when(trapValid) {
-    head            := 0.U
-    tail            := 0.U
-    count           := 0.U
-    archPc          := csr.io.trapPc
-    serializeActive := false.B
-    memState        := memIdle
-    mduState        := mduIdle
-    fpuState        := fpuIdle
-    for (i <- 0 until robDepth) {
-      rob(i).valid := false.B
-    }
-  }.elsewhen(branchFlush) {
-    val newTail = (branchFlushIdx + 1.U)(3, 0)
-    tail            := newTail
-    count           := survivors
-    serializeActive := false.B
-  }.otherwise {
-    head  := (head + commitCount)(3, 0)
-    tail  := (tail + allocCount)(3, 0)
-    count := (count - commitCount + allocCount)(4, 0)
-
-    when(disp1 && firstSerial) {
-      serializeActive := true.B
-      serializeId     := tail
-    }
-    when((canCommit0 && head === serializeId) ||
-      (canCommit1 && headNext === serializeId)) {
-      serializeActive := false.B
-    }
-
-    when(storeRetire) {
-      archPc := rob(memIdx).nextPc
-    }.elsewhen(canCommit1) {
-      archPc := eHead1.nextPc
-    }.elsewhen(canCommit0) {
-      archPc := headEntry.nextPc
-    }
-
+    memState := memIdle
+    mduState := mduIdle
+    fpuState := fpuIdle
   }
 
   when(!trapValid) {
@@ -1247,5 +1022,23 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       }
     }
   }
+
+  // --- ROB module wiring ---
+  robUnit.io.disp1          := disp1
+  robUnit.io.disp2          := disp2
+  robUnit.io.firstSerial    := firstSerial
+  robUnit.io.allocEntry0    := entry0
+  robUnit.io.allocEntry1    := entry1
+  robUnit.io.comp           := comp
+  robUnit.io.startValid     := loadStart || mduStart || fpuReqFire
+  robUnit.io.startIdx       := sel0Idx
+  robUnit.io.startFwdData   := Mux(loadStart, fwdData, 0.U)
+  robUnit.io.startFwdMask   := Mux(loadStart, fwdMask, 0.U)
+  robUnit.io.trapValid      := trapValid
+  robUnit.io.trapPc         := csr.io.trapPc
+  robUnit.io.branchFlush    := branchFlush
+  robUnit.io.branchFlushIdx := branchFlushIdx
+  robUnit.io.storeRetire    := storeRetire
+  robUnit.io.storeRetireIdx := memIdx
 
 }

@@ -5,6 +5,11 @@ import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.isa.DecodeInfo
 
+object RobConfig {
+  val Depth    = 16
+  val PtrWidth = 4
+}
+
 /** Resolved source operand: `value` is valid when `ready` is high or `tag` names a pending producer. */
 class SourceInfo extends Bundle {
   val ready = Bool()

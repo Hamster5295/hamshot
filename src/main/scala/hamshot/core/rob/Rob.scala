@@ -1,0 +1,337 @@
+package hamshot.core.rob
+
+import chisel3._
+import chisel3.util._
+import hamshot.HamshotParameter
+import hamshot.core.CsrFile
+import hamshot.isa.OpClass
+import hamshot.utils.CoreUtils.wrapAdd
+
+class RobIO(implicit p: HamshotParameter) extends Bundle {
+  // Allocation from the frontend.
+  val disp1       = Input(Bool())
+  val disp2       = Input(Bool())
+  val firstSerial = Input(Bool())
+  val allocEntry0 = Input(new RobEntry)
+  val allocEntry1 = Input(new RobEntry)
+
+  // Completion and issue-start updates from the execution/load-store units.
+  val comp         = Input(Vec(3, new Completion))
+  val startValid   = Input(Bool())
+  val startIdx     = Input(UInt(4.W))
+  val startFwdData = Input(UInt(32.W))
+  val startFwdMask = Input(UInt(4.W))
+
+  // Commit, trap and flush controls.
+  val trapValid      = Input(Bool())
+  val trapPc         = Input(UInt(32.W))
+  val branchFlush    = Input(Bool())
+  val branchFlushIdx = Input(UInt(4.W))
+  val storeRetire    = Input(Bool())
+  val storeRetireIdx = Input(UInt(4.W))
+
+  // Register-file read ports for dispatch.
+  val intReadAddr = Input(Vec(4, UInt(5.W)))
+  val fpReadAddr  = Input(Vec(6, UInt(5.W)))
+  val intReadData = Output(Vec(4, UInt(32.W)))
+  val fpReadData  = Output(Vec(6, UInt(32.W)))
+
+  // Architectural state and ROB views.
+  val entries         = Output(Vec(RobConfig.Depth, new RobEntry))
+  val ratView         = Output(Vec(32, new RatEntry))
+  val fratView        = Output(Vec(32, new RatEntry))
+  val head            = Output(UInt(4.W))
+  val tail            = Output(UInt(4.W))
+  val count           = Output(UInt(5.W))
+  val archPc          = Output(UInt(32.W))
+  val serializeActive = Output(Bool())
+  val intRegs         = Output(Vec(32, UInt(32.W)))
+  val fpRegs          = Output(Vec(32, UInt(32.W)))
+
+  val canCommit0  = Output(Bool())
+  val canCommit1  = Output(Bool())
+  val commitCount = Output(UInt(2.W))
+}
+
+/**
+  * Reorder buffer, rename tables and architectural register files.
+  *
+  * The module owns allocation, completion/wakeup, branch-flush RAT rebuild,
+  * trap clearing, in-order commit and register-file writeback. Combinational
+  * ROB/RAT/register-file views are exported for the frontend, execution and
+  * load-store modules; those modules only read the returned views.
+  */
+class Rob(implicit p: HamshotParameter) extends Module {
+  val io = IO(new RobIO)
+
+  val robDepth = RobConfig.Depth
+
+  val rob  = RegInit(VecInit(Seq.fill(robDepth)(0.U.asTypeOf(new RobEntry))))
+  val rat  = RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
+  val frat = RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
+
+  val regFile   = Module(new RegFile)
+  val fpRegFile = Module(new hamshot.fpu.FpRegFile)
+
+  val head   = RegInit(0.U(4.W))
+  val tail   = RegInit(0.U(4.W))
+  val count  = RegInit(0.U(5.W))
+  val archPc = RegInit(p.ResetValue.U(32.W))
+
+  val serializeActive = RegInit(false.B)
+  val serializeId     = RegInit(0.U(4.W))
+
+  val headEntry = rob(head)
+  val headNext  = (head + 1.U)(3, 0)
+  val tailNext  = (tail + 1.U)(3, 0)
+
+  val headValid = headEntry.valid
+  val headExc   = headValid && headEntry.exc
+
+  val normalCommitBase =
+    headValid && headEntry.done && !headEntry.exc &&
+      headEntry.info.opClass =/= OpClass.store &&
+      !io.trapValid && !io.branchFlush
+  val canCommit0 = normalCommitBase
+  val eHead1     = rob(headNext)
+  val canCommit1 =
+    canCommit0 && count > 1.U && eHead1.valid && eHead1.done && !eHead1.exc &&
+      eHead1.info.opClass =/= OpClass.store
+  val normalCommitCount =
+    Cat(0.U(1.W), canCommit0.asUInt) + Cat(0.U(1.W), canCommit1.asUInt)
+  val commitCount = normalCommitCount + Cat(0.U(1.W), io.storeRetire.asUInt)
+
+  io.canCommit0  := canCommit0
+  io.canCommit1  := canCommit1
+  io.commitCount := commitCount
+
+  regFile.io.readAddr   := io.intReadAddr
+  fpRegFile.io.readAddr := io.fpReadAddr
+  io.intReadData        := regFile.io.readData
+  io.fpReadData         := fpRegFile.io.readData
+  io.intRegs            := regFile.io.regs
+  io.fpRegs             := fpRegFile.io.regs
+  io.entries            := rob
+  io.ratView            := rat
+  io.fratView           := frat
+  io.head               := head
+  io.tail               := tail
+  io.count              := count
+  io.archPc             := archPc
+  io.serializeActive    := serializeActive
+
+  regFile.io.write(0).valid :=
+    canCommit0 && headEntry.info.writeRd && headEntry.info.rd =/= 0.U
+  regFile.io.write(0).bits.addr := headEntry.info.rd
+  regFile.io.write(0).bits.data := headEntry.result
+  regFile.io.write(1).valid     :=
+    canCommit1 && eHead1.info.writeRd && eHead1.info.rd =/= 0.U
+  regFile.io.write(1).bits.addr := eHead1.info.rd
+  regFile.io.write(1).bits.data := eHead1.result
+
+  fpRegFile.io.write(0).valid     := canCommit0 && headEntry.info.writeFpRd
+  fpRegFile.io.write(0).bits.addr := headEntry.info.rd
+  fpRegFile.io.write(0).bits.data := headEntry.result
+  fpRegFile.io.write(1).valid     := canCommit1 && eHead1.info.writeFpRd
+  fpRegFile.io.write(1).bits.addr := eHead1.info.rd
+  fpRegFile.io.write(1).bits.data := eHead1.result
+
+  // RAT rebuild for branch flush.
+  val branchDist = (io.branchFlushIdx - head)(3, 0)
+  val survivors  = Cat(0.U(1.W), branchDist) + 1.U
+
+  val ratFlushed =
+    WireDefault(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
+  val fratFlushed =
+    WireDefault(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
+  for (r <- 0 until 32) {
+    ratFlushed(r).valid  := false.B
+    ratFlushed(r).id     := 0.U
+    fratFlushed(r).valid := false.B
+    fratFlushed(r).id    := 0.U
+  }
+  for (i <- 0 until robDepth) {
+    val idx  = (head + i.U)(3, 0)
+    val dist = (idx - head)(3, 0)
+    when(i.U < survivors && rob(idx).valid && rob(idx).info.writeRd &&
+      rob(idx).info.rd =/= 0.U) {
+      ratFlushed(rob(idx).info.rd).valid := true.B
+      ratFlushed(rob(idx).info.rd).id    := idx
+    }
+    when(i.U < survivors && rob(idx).valid && rob(idx).info.writeFpRd) {
+      fratFlushed(rob(idx).info.rd).valid := true.B
+      fratFlushed(rob(idx).info.rd).id    := idx
+    }
+  }
+
+  // Completion, wakeup and allocation updates.
+  when(!io.trapValid) {
+    for (k <- 0 until 3) {
+      when(io.comp(k).valid) {
+        rob(io.comp(k).idx).done   := true.B
+        rob(io.comp(k).idx).issued := true.B
+        rob(io.comp(k).idx).result := io.comp(k).result
+        rob(io.comp(k).idx).fflags := io.comp(k).fflags
+        rob(io.comp(k).idx).nextPc := io.comp(k).nextPc
+        when(io.comp(k).exc) {
+          rob(io.comp(k).idx).exc   := true.B
+          rob(io.comp(k).idx).cause := io.comp(k).cause
+          rob(io.comp(k).idx).tval  := io.comp(k).tval
+        }
+        when(io.comp(k).store) {
+          rob(io.comp(k).idx).store     := true.B
+          rob(io.comp(k).idx).stAddr    := io.comp(k).stAddr
+          rob(io.comp(k).idx).stData    := io.comp(k).stData
+          rob(io.comp(k).idx).stStrb    := io.comp(k).stStrb
+          rob(io.comp(k).idx).stEffAddr := io.comp(k).stEff
+        }
+      }
+    }
+
+    for (i <- 0 until robDepth) {
+      for (k <- 0 until 3) {
+        when(io.comp(k).valid && !io.comp(k).exc) {
+          when(!rob(i).src1Ready && rob(i).src1Tag === io.comp(k).idx) {
+            rob(i).src1Ready := true.B
+            rob(i).src1Val   := io.comp(k).result
+          }
+          when(!rob(i).src2Ready && rob(i).src2Tag === io.comp(k).idx) {
+            rob(i).src2Ready := true.B
+            rob(i).src2Val   := io.comp(k).result
+          }
+          when(!rob(i).fpSrc1Ready && rob(i).fpSrc1Tag === io.comp(k).idx) {
+            rob(i).fpSrc1Ready := true.B
+            rob(i).fpSrc1Val   := io.comp(k).result
+          }
+          when(!rob(i).fpSrc2Ready && rob(i).fpSrc2Tag === io.comp(k).idx) {
+            rob(i).fpSrc2Ready := true.B
+            rob(i).fpSrc2Val   := io.comp(k).result
+          }
+          when(!rob(i).fpSrc3Ready && rob(i).fpSrc3Tag === io.comp(k).idx) {
+            rob(i).fpSrc3Ready := true.B
+            rob(i).fpSrc3Val   := io.comp(k).result
+          }
+        }
+      }
+    }
+
+    when(io.disp1) {
+      rob(tail) := io.allocEntry0
+    }
+    when(io.disp2) {
+      rob(tailNext) := io.allocEntry1
+    }
+    when(io.startValid) {
+      rob(io.startIdx).issued  := true.B
+      rob(io.startIdx).fwdData := io.startFwdData
+      rob(io.startIdx).fwdMask := io.startFwdMask
+    }
+
+    when(io.branchFlush) {
+      for (i <- 0 until robDepth) {
+        val dist = (i.U(4.W) - head)(3, 0)
+        when(rob(i).valid && dist > branchDist) {
+          rob(i).valid := false.B
+        }
+      }
+    }.otherwise {
+      when(canCommit0) {
+        rob(head).valid := false.B
+      }
+      when(canCommit1) {
+        rob(headNext).valid := false.B
+      }
+      when(io.storeRetire) {
+        rob(io.storeRetireIdx).valid := false.B
+      }
+    }
+  }
+
+  // RAT updates.
+  when(io.trapValid) {
+    for (r <- 0 until 32) {
+      rat(r).valid  := false.B
+      frat(r).valid := false.B
+    }
+  }.elsewhen(io.branchFlush) {
+    rat  := ratFlushed
+    frat := fratFlushed
+  }.otherwise {
+    when(canCommit0 && headEntry.info.writeRd && headEntry.info.rd =/= 0.U &&
+      rat(headEntry.info.rd).valid && rat(headEntry.info.rd).id === head) {
+      rat(headEntry.info.rd).valid := false.B
+    }
+    when(canCommit1 && eHead1.info.writeRd && eHead1.info.rd =/= 0.U &&
+      rat(eHead1.info.rd).valid && rat(eHead1.info.rd).id === headNext) {
+      rat(eHead1.info.rd).valid := false.B
+    }
+    when(io.disp1 && io.allocEntry0.info.writeRd &&
+      io.allocEntry0.info.rd =/= 0.U) {
+      rat(io.allocEntry0.info.rd).valid := true.B
+      rat(io.allocEntry0.info.rd).id    := tail
+    }
+    when(io.disp2 && io.allocEntry1.info.writeRd &&
+      io.allocEntry1.info.rd =/= 0.U) {
+      rat(io.allocEntry1.info.rd).valid := true.B
+      rat(io.allocEntry1.info.rd).id    := tailNext
+    }
+    when(canCommit0 && headEntry.info.writeFpRd &&
+      frat(headEntry.info.rd).valid && frat(headEntry.info.rd).id === head) {
+      frat(headEntry.info.rd).valid := false.B
+    }
+    when(canCommit1 && eHead1.info.writeFpRd &&
+      frat(eHead1.info.rd).valid && frat(eHead1.info.rd).id === headNext) {
+      frat(eHead1.info.rd).valid := false.B
+    }
+    when(io.disp1 && io.allocEntry0.info.writeFpRd) {
+      frat(io.allocEntry0.info.rd).valid := true.B
+      frat(io.allocEntry0.info.rd).id    := tail
+    }
+    when(io.disp2 && io.allocEntry1.info.writeFpRd) {
+      frat(io.allocEntry1.info.rd).valid := true.B
+      frat(io.allocEntry1.info.rd).id    := tailNext
+    }
+  }
+
+  // Pointers and architectural state.
+  when(io.trapValid) {
+    head            := 0.U
+    tail            := 0.U
+    count           := 0.U
+    archPc          := io.trapPc
+    serializeActive := false.B
+    for (i <- 0 until robDepth) {
+      rob(i).valid := false.B
+    }
+  }.elsewhen(io.branchFlush) {
+    val newTail = (io.branchFlushIdx + 1.U)(3, 0)
+    tail            := newTail
+    count           := survivors
+    serializeActive := false.B
+  }.otherwise {
+    head := (head + commitCount)(3, 0)
+    tail :=
+      (tail + Cat(0.U(1.W), io.disp1.asUInt) +
+        Cat(0.U(1.W), io.disp2.asUInt))(3, 0)
+    count :=
+      (count - commitCount + Cat(0.U(1.W), io.disp1.asUInt) +
+        Cat(0.U(1.W), io.disp2.asUInt))(4, 0)
+
+    when(io.disp1 && io.firstSerial) {
+      serializeActive := true.B
+      serializeId     := tail
+    }
+    when((canCommit0 && head === serializeId) ||
+      (canCommit1 && headNext === serializeId)) {
+      serializeActive := false.B
+    }
+
+    when(io.storeRetire) {
+      archPc := rob(io.storeRetireIdx).nextPc
+    }.elsewhen(canCommit1) {
+      archPc := eHead1.nextPc
+    }.elsewhen(canCommit0) {
+      archPc := headEntry.nextPc
+    }
+  }
+}
