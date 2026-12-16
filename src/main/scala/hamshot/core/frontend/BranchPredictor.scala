@@ -31,6 +31,24 @@ class BpuRasUpdate(implicit p: HamshotParameter) extends Bundle {
   val retAddr  = UInt(32.W)
 }
 
+class BpuBhtUpdate(implicit p: HamshotParameter) extends Bundle {
+  val isBranch = Bool()
+  val taken    = Bool()
+  val bhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
+}
+
+class BpuFetchUpdate extends Bundle {
+  val isBranch = Bool()
+  val taken    = Bool()
+}
+
+class BpuRecover(implicit p: HamshotParameter) extends Bundle {
+  val pc       = UInt(32.W)
+  val bhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
+  val taken    = Bool()
+  val isBranch = Bool()
+}
+
 class BtbEntry(implicit p: HamshotParameter) extends Bundle {
   val tag      = UInt(p.Branch.TargetBuf.TagWidth.W)
   val target   = UInt(32.W)
@@ -54,10 +72,13 @@ class BtbEntry(implicit p: HamshotParameter) extends Bundle {
   *   this affects accuracy only, not architectural correctness.
   */
 class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
-  val query      = Input(Vec(2, new BpuQuery))
-  val prediction = Output(Vec(2, new BpuPrediction))
-  val update     = Input(Valid(new BpuUpdate))
-  val rasUpdate  = Input(Vec(2, Valid(new BpuRasUpdate)))
+  val query       = Input(Vec(2, new BpuQuery))
+  val prediction  = Output(Vec(2, new BpuPrediction))
+  val update      = Input(Valid(new BpuUpdate))
+  val bhtUpdate   = Input(Vec(2, Valid(new BpuBhtUpdate)))
+  val fetchUpdate = Input(Vec(2, Valid(new BpuFetchUpdate)))
+  val recover     = Input(Valid(new BpuRecover))
+  val rasUpdate   = Input(Vec(2, Valid(new BpuRasUpdate)))
 }
 
 /**
@@ -154,23 +175,11 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     }
     rasPtr := rasPtr2
 
+    // BTB tags/targets are updated when a control-flow instruction resolves.
+    // Direction history is trained in commit order so that out-of-order
+    // resolution cannot scramble the global history or train wrong-path
+    // branches.
     when(io.update.valid) {
-      when(io.update.bits.isBranch) {
-        val idx    = io.update.bits.bhtIndex
-        val oldCnt = bht(idx)
-        val maxCnt = ((BigInt(1) << gshareParam.RecordWidth) - 1)
-          .U(gshareParam.RecordWidth.W)
-        val nextCnt = Mux(
-          io.update.bits.taken,
-          Mux(oldCnt === maxCnt, maxCnt, oldCnt + 1.U),
-          Mux(oldCnt === 0.U, 0.U, oldCnt - 1.U),
-        )
-        bht(idx) := nextCnt
-        val nextGhr =
-          Cat(ghr, io.update.bits.taken.asUInt)(gshareParam.GhrWidth - 1, 0)
-        ghr := nextGhr
-      }
-
       val writeIdx  = btbIndex(io.update.bits.pc)
       val writeData = Wire(new BtbEntry)
       writeData.tag      := btbTag(io.update.bits.pc)
@@ -181,6 +190,63 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       btb.write(writeIdx, writeData)
       btbValid(writeIdx) := true.B
     }
+
+    val maxCnt = ((BigInt(1) << gshareParam.RecordWidth) - 1)
+      .U(gshareParam.RecordWidth.W)
+    val bht0Valid = io.bhtUpdate(0).valid && io.bhtUpdate(0).bits.isBranch
+    val bht1Valid = io.bhtUpdate(1).valid && io.bhtUpdate(1).bits.isBranch
+    when(bht0Valid) {
+      val idx     = io.bhtUpdate(0).bits.bhtIndex
+      val oldCnt  = bht(idx)
+      val nextCnt = Mux(
+        io.bhtUpdate(0).bits.taken,
+        Mux(oldCnt === maxCnt, maxCnt, oldCnt + 1.U),
+        Mux(oldCnt === 0.U, 0.U, oldCnt - 1.U),
+      )
+      bht(idx) := nextCnt
+    }
+    when(bht1Valid) {
+      val idx     = io.bhtUpdate(1).bits.bhtIndex
+      val oldCnt  = bht(idx)
+      val nextCnt = Mux(
+        io.bhtUpdate(1).bits.taken,
+        Mux(oldCnt === maxCnt, maxCnt, oldCnt + 1.U),
+        Mux(oldCnt === 0.U, 0.U, oldCnt - 1.U),
+      )
+      bht(idx) := nextCnt
+    }
+    val fetch0Valid =
+      io.fetchUpdate(0).valid && io.fetchUpdate(0).bits.isBranch
+    val fetch1Valid =
+      io.fetchUpdate(1).valid && io.fetchUpdate(1).bits.isBranch
+    val ghrAfter0 = Mux(
+      fetch0Valid,
+      Cat(ghr, io.fetchUpdate(0).bits.taken.asUInt)(
+        gshareParam.GhrWidth - 1,
+        0,
+      ),
+      ghr,
+    )
+    val ghrAfter1 = Mux(
+      fetch1Valid,
+      Cat(ghrAfter0, io.fetchUpdate(1).bits.taken.asUInt)(
+        gshareParam.GhrWidth - 1,
+        0,
+      ),
+      ghrAfter0,
+    )
+    val ghrBeforeRecover =
+      io.recover.bits.pc(gshareParam.GhrWidth + 1, 2) ^
+        io.recover.bits.bhtIndex
+    val ghrRecovered = Mux(
+      io.recover.bits.isBranch,
+      Cat(ghrBeforeRecover, io.recover.bits.taken.asUInt)(
+        gshareParam.GhrWidth - 1,
+        0,
+      ),
+      ghrBeforeRecover,
+    )
+    ghr := Mux(io.recover.valid, ghrRecovered, ghrAfter1)
   } else {
     for (i <- 0 until 2) {
       io.prediction(i).taken    := false.B

@@ -109,12 +109,20 @@ class SimStats extends Bundle {
   val issue    = UInt(2.W)
   val dispatch = UInt(2.W)
 
-  val stallFetchEmpty = Bool()
-  val stallRobFull    = Bool()
-  val stallDependency = Bool()
-  val stallSerial     = Bool()
-  val stallMem        = Bool()
-  val stallMdu        = Bool()
+  val stallFetchEmpty  = Bool()
+  val stallRobFull     = Bool()
+  val stallDependency  = Bool()
+  val stallSerial      = Bool()
+  val stallMem         = Bool()
+  val stallMdu         = Bool()
+  val issue0           = Bool()
+  val issue1           = Bool()
+  val stallStageLoad   = Bool()
+  val stallStageAsync  = Bool()
+  val stallStageStore  = Bool()
+  val branchMissBranch = Bool()
+  val branchMissJal    = Bool()
+  val branchMissJalr   = Bool()
 }
 
 /**

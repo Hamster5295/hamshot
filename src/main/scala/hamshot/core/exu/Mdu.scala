@@ -42,12 +42,8 @@ class Mdu(implicit p: HamshotParameter) extends Module {
   val negRReg      = RegInit(false.B)
   val respValid    = RegInit(false.B)
   val respData     = RegInit(0.U(xlen.W))
-  val mulPending   = RegInit(false.B)
-  val mulAReg      = RegInit(0.U(xlen.W))
-  val mulBReg      = RegInit(0.U(xlen.W))
-  val mulOpReg     = RegInit(0.U(3.W))
 
-  io.req.ready        := !busy && !respValid && !mulPending
+  io.req.ready        := !busy && !respValid
   io.resp.valid       := respValid
   io.resp.bits.result := respData
 
@@ -55,12 +51,12 @@ class Mdu(implicit p: HamshotParameter) extends Module {
   val b  = io.req.bits.b
   val op = io.req.bits.op
 
-  val prodUU = Cat(0.U(1.W), mulAReg) * Cat(0.U(1.W), mulBReg)
-  val prodSS = mulAReg.asSInt * mulBReg.asSInt
-  val prodSU = Cat(mulAReg(31), mulAReg).asSInt * Cat(0.U(1.W), mulBReg).asSInt
+  val prodUU = Cat(0.U(1.W), a) * Cat(0.U(1.W), b)
+  val prodSS = a.asSInt * b.asSInt
+  val prodSU = Cat(a(31), a).asSInt * Cat(0.U(1.W), b).asSInt
 
   val mulResult = WireDefault(0.U(xlen.W))
-  switch(mulOpReg) {
+  switch(op) {
     is(0.U)(mulResult := prodUU(xlen - 1, 0))
     is(1.U)(mulResult := prodSS(2 * xlen - 1, xlen).asUInt)
     is(2.U)(mulResult := prodSU(2 * xlen - 1, xlen).asUInt)
@@ -82,18 +78,10 @@ class Mdu(implicit p: HamshotParameter) extends Module {
     respValid := false.B
   }
 
-  when(mulPending) {
-    respData   := mulResult
-    respValid  := true.B
-    mulPending := false.B
-  }
-
   when(io.req.valid && io.req.ready) {
     when(op < 4.U) {
-      mulPending := true.B
-      mulAReg    := a
-      mulBReg    := b
-      mulOpReg   := op
+      respData  := mulResult
+      respValid := true.B
     }.elsewhen(divZero) {
       respData  := Mux(isRem, a, allOnes)
       respValid := true.B

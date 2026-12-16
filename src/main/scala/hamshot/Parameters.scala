@@ -40,7 +40,7 @@ case class HamshotParameter(
 }
 
 case class TargetBufferParameters(
-    val Depth: Int = 64,
+    val Depth: Int = 512,
 ) {
   require(
     Depth >= 2 && (Depth & (Depth - 1)) == 0,
@@ -53,7 +53,7 @@ case class TargetBufferParameters(
 }
 
 case class GshareParameters(
-    val Depth:       Int = 256,
+    val Depth:       Int = 2048,
     val RecordWidth: Int = 2,
 ) {
   require(
@@ -67,7 +67,7 @@ case class GshareParameters(
 }
 
 case class RetAddrStackParameters(
-    val Depth: Int = 8,
+    val Depth: Int = 32,
 ) {
   require(
     Depth >= 2 && (Depth & (Depth - 1)) == 0,

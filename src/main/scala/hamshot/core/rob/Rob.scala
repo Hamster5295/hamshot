@@ -16,9 +16,9 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val allocEntry1 = Input(new RobEntry)
 
   // Completion and issue-start updates from the execution/load-store units.
-  val comp         = Input(Vec(3, new Completion))
+  val comp         = Input(Vec(5, new Completion))
   val startValid   = Input(Bool())
-  val startIdx     = Input(UInt(4.W))
+  val startIdx     = Input(UInt(RobConfig.IdxWidth.W))
   val startFwdData = Input(UInt(32.W))
   val startFwdMask = Input(UInt(4.W))
 
@@ -26,9 +26,9 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val trapValid      = Input(Bool())
   val trapPc         = Input(UInt(32.W))
   val branchFlush    = Input(Bool())
-  val branchFlushIdx = Input(UInt(4.W))
+  val branchFlushIdx = Input(UInt(RobConfig.IdxWidth.W))
   val storeRetire    = Input(Bool())
-  val storeRetireIdx = Input(UInt(4.W))
+  val storeRetireIdx = Input(UInt(RobConfig.IdxWidth.W))
 
   // Register-file read ports for dispatch.
   val intReadAddr = Input(Vec(4, UInt(5.W)))
@@ -40,9 +40,9 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val entries         = Output(Vec(RobConfig.Depth, new RobEntry))
   val ratView         = Output(Vec(32, new RatEntry))
   val fratView        = Output(Vec(32, new RatEntry))
-  val head            = Output(UInt(4.W))
-  val tail            = Output(UInt(4.W))
-  val count           = Output(UInt(5.W))
+  val head            = Output(UInt(RobConfig.IdxWidth.W))
+  val tail            = Output(UInt(RobConfig.IdxWidth.W))
+  val count           = Output(UInt(RobConfig.CountWidth.W))
   val archPc          = Output(UInt(32.W))
   val serializeActive = Output(Bool())
   val intRegs         = Output(Vec(32, UInt(32.W)))
@@ -73,17 +73,17 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val regFile   = Module(new RegFile)
   val fpRegFile = Module(new FpRegFile)
 
-  val head   = RegInit(0.U(4.W))
-  val tail   = RegInit(0.U(4.W))
-  val count  = RegInit(0.U(5.W))
+  val head   = RegInit(0.U(RobConfig.IdxWidth.W))
+  val tail   = RegInit(0.U(RobConfig.IdxWidth.W))
+  val count  = RegInit(0.U(RobConfig.CountWidth.W))
   val archPc = RegInit(p.ResetValue.U(32.W))
 
   val serializeActive = RegInit(false.B)
-  val serializeId     = RegInit(0.U(4.W))
+  val serializeId     = RegInit(0.U(RobConfig.IdxWidth.W))
 
   val headEntry = rob(head)
-  val headNext  = (head + 1.U)(3, 0)
-  val tailNext  = (tail + 1.U)(3, 0)
+  val headNext  = (head + 1.U)(RobConfig.IdxWidth - 1, 0)
+  val tailNext  = (tail + 1.U)(RobConfig.IdxWidth - 1, 0)
 
   val headValid = headEntry.valid
   val headExc   = headValid && headEntry.exc
@@ -137,9 +137,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
   fpRegFile.io.write(1).bits.data := eHead1.result
 
   // RAT rebuild for branch flush.
-  val branchDist        = (io.branchFlushIdx - head)(3, 0)
+  val branchDist        = (io.branchFlushIdx - head)(RobConfig.IdxWidth - 1, 0)
   val survivors         = Cat(0.U(1.W), branchDist) + 1.U
-  val serializeDist     = (serializeId - head)(3, 0)
+  val serializeDist     = (serializeId - head)(RobConfig.IdxWidth - 1, 0)
   val serializeSurvives =
     serializeActive && serializeDist <= branchDist
 
@@ -154,8 +154,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
     fratFlushed(r).id    := 0.U
   }
   for (i <- 0 until robDepth) {
-    val idx  = (head + i.U)(3, 0)
-    val dist = (idx - head)(3, 0)
+    val idx  = (head + i.U)(RobConfig.IdxWidth - 1, 0)
+    val dist = (idx - head)(RobConfig.IdxWidth - 1, 0)
     when(i.U < survivors && rob(idx).valid && rob(idx).info.writeRd &&
       rob(idx).info.rd =/= 0.U) {
       ratFlushed(rob(idx).info.rd).valid := true.B
@@ -169,13 +169,14 @@ class Rob(implicit p: HamshotParameter) extends Module {
 
   // Completion, wakeup and allocation updates.
   when(!io.trapValid) {
-    for (k <- 0 until 3) {
+    for (k <- 0 until 5) {
       when(io.comp(k).valid) {
         rob(io.comp(k).idx).done   := true.B
         rob(io.comp(k).idx).issued := true.B
         rob(io.comp(k).idx).result := io.comp(k).result
         rob(io.comp(k).idx).fflags := io.comp(k).fflags
         rob(io.comp(k).idx).nextPc := io.comp(k).nextPc
+        rob(io.comp(k).idx).taken  := io.comp(k).taken
         when(io.comp(k).exc) {
           rob(io.comp(k).idx).exc   := true.B
           rob(io.comp(k).idx).cause := io.comp(k).cause
@@ -192,7 +193,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     }
 
     for (i <- 0 until robDepth) {
-      for (k <- 0 until 3) {
+      for (k <- 0 until 5) {
         when(io.comp(k).valid && !io.comp(k).exc) {
           when(!rob(i).src1Ready && rob(i).src1Tag === io.comp(k).idx) {
             rob(i).src1Ready := true.B
@@ -220,7 +221,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
 
     def wakeupEntry(in: RobEntry): RobEntry = {
       val out = WireDefault(in)
-      for (k <- 0 until 3) {
+      for (k <- 0 until 5) {
         when(io.comp(k).valid && !io.comp(k).exc) {
           when(!in.src1Ready && in.src1Tag === io.comp(k).idx) {
             out.src1Ready := true.B
@@ -261,7 +262,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
 
     when(io.branchFlush) {
       for (i <- 0 until robDepth) {
-        val dist = (i.U(4.W) - head)(3, 0)
+        val dist = (i.U(RobConfig.IdxWidth.W) - head)(RobConfig.IdxWidth - 1, 0)
         when(rob(i).valid && dist > branchDist) {
           rob(i).valid := false.B
         }
@@ -336,20 +337,20 @@ class Rob(implicit p: HamshotParameter) extends Module {
       rob(i).valid := false.B
     }
   }.elsewhen(io.branchFlush) {
-    val newTail = (io.branchFlushIdx + 1.U)(3, 0)
+    val newTail = (io.branchFlushIdx + 1.U)(RobConfig.IdxWidth - 1, 0)
     tail  := newTail
     count := survivors
     when(!serializeSurvives) {
       serializeActive := false.B
     }
   }.otherwise {
-    head := (head + commitCount)(3, 0)
+    head := (head + commitCount)(RobConfig.IdxWidth - 1, 0)
     tail :=
       (tail + Cat(0.U(1.W), io.disp1.asUInt) +
-        Cat(0.U(1.W), io.disp2.asUInt))(3, 0)
+        Cat(0.U(1.W), io.disp2.asUInt))(RobConfig.IdxWidth - 1, 0)
     count :=
       (count - commitCount + Cat(0.U(1.W), io.disp1.asUInt) +
-        Cat(0.U(1.W), io.disp2.asUInt))(4, 0)
+        Cat(0.U(1.W), io.disp2.asUInt))(RobConfig.CountWidth - 1, 0)
 
     when(io.disp1 && io.firstSerial) {
       serializeActive := true.B

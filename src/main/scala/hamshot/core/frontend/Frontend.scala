@@ -20,10 +20,10 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val robEntries      = Input(Vec(RobConfig.Depth, new RobEntry))
   val ratView         = Input(Vec(32, new RatEntry))
   val fratView        = Input(Vec(32, new RatEntry))
-  val head            = Input(UInt(4.W))
-  val count           = Input(UInt(5.W))
+  val head            = Input(UInt(RobConfig.IdxWidth.W))
+  val count           = Input(UInt(RobConfig.CountWidth.W))
   val serializeActive = Input(Bool())
-  val comp            = Input(Vec(3, new Completion))
+  val comp            = Input(Vec(5, new Completion))
 
   val intReadAddr = Output(Vec(4, UInt(5.W)))
   val fpReadAddr  = Output(Vec(6, UInt(5.W)))
@@ -45,6 +45,8 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val lsuMemIdle = Input(Bool())
   val mduIdle    = Input(Bool())
   val bpuUpdate  = Input(Valid(new BpuUpdate))
+  val bhtUpdate  = Input(Vec(2, Valid(new BpuBhtUpdate)))
+  val bpuRecover = Input(Valid(new BpuRecover))
 
   val disp1       = Output(Bool())
   val disp2       = Output(Bool())
@@ -83,6 +85,9 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   bpu.io.query               := fetchUnit.io.bpuQuery
   fetchUnit.io.bpuPrediction := bpu.io.prediction
   bpu.io.update              := io.bpuUpdate
+  bpu.io.bhtUpdate           := io.bhtUpdate
+  bpu.io.fetchUpdate         := fetchUnit.io.bpuFetchUpdate
+  bpu.io.recover             := io.bpuRecover
   io.imem <> fetchUnit.io.imem
 
   val headEntry = io.robEntries(io.head)
@@ -198,8 +203,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     io.mretExec || io.fenceiExec
   val robSpace     = RobConfig.Depth.U - io.count
   val dispatchBase =
-    out0Valid && !io.serializeActive && !redirectValid &&
-      !io.irqValid && io.lsuMemIdle && io.mduIdle
+    out0Valid && !io.serializeActive && !redirectValid && !io.irqValid
   val disp1      = dispatchBase && robSpace >= 1.U
   val disp2      = disp1 && !firstSerial && secondEligible && robSpace >= 2.U
   val allocCount = Cat(0.U(1.W), disp1.asUInt) + Cat(0.U(1.W), disp2.asUInt)
@@ -230,9 +234,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   earlyRas(1).bits.isCall   := rasCall(fetchIn1.inst)
   earlyRas(1).bits.isReturn := rasReturn(fetchIn1.inst)
   earlyRas(1).bits.retAddr  := fetchIn1.pc + fetchIn1.len
-  val rasUpdateReg = RegInit(0.U.asTypeOf(Vec(2, Valid(new BpuRasUpdate))))
-  rasUpdateReg     := earlyRas
-  bpu.io.rasUpdate := rasUpdateReg
+  bpu.io.rasUpdate          := earlyRas
 
   fetchUnit.io.out(0).ready     := takeFetch
   fetchUnit.io.out(1).ready     := takeFetch

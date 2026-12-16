@@ -82,13 +82,18 @@ void printStats(bool detailed) {
   INFO("  Dispatch: %llu instructions (%.3f/cycle)",
        static_cast<unsigned long long>(stats.dispatches),
        perCycle(stats.dispatches));
-  INFO("  Issue:    %llu instructions (%.3f/cycle)",
+  INFO("  Issue:    %llu instructions (%.3f/cycle) [v0=%llu v1=%llu]",
        static_cast<unsigned long long>(stats.issues),
-       perCycle(stats.issues));
-  INFO("  Branch:   %llu resolved, %llu misses, %llu redirects",
+       perCycle(stats.issues),
+       static_cast<unsigned long long>(stats.issue0),
+       static_cast<unsigned long long>(stats.issue1));
+  INFO("  Branch:   %llu resolved, %llu misses, %llu redirects [br=%llu jal=%llu jalr=%llu]",
        static_cast<unsigned long long>(stats.branches),
        static_cast<unsigned long long>(stats.branch_misses),
-       static_cast<unsigned long long>(stats.redirects));
+       static_cast<unsigned long long>(stats.redirects),
+       static_cast<unsigned long long>(stats.branch_miss_branch),
+       static_cast<unsigned long long>(stats.branch_miss_jal),
+       static_cast<unsigned long long>(stats.branch_miss_jalr));
   INFO("  Fetch:    %llu requests, %llu responses",
        static_cast<unsigned long long>(stats.imem_reqs),
        static_cast<unsigned long long>(stats.imem_resps));
@@ -110,6 +115,13 @@ void printStats(bool detailed) {
        pct(stats.stall_mem),
        static_cast<unsigned long long>(stats.stall_mdu),
        pct(stats.stall_mdu));
+  INFO("            stage-load=%llu (%.1f%%), stage-async=%llu (%.1f%%), stage-store=%llu (%.1f%%)",
+       static_cast<unsigned long long>(stats.stall_stage_load),
+       pct(stats.stall_stage_load),
+       static_cast<unsigned long long>(stats.stall_stage_async),
+       pct(stats.stall_stage_async),
+       static_cast<unsigned long long>(stats.stall_stage_store),
+       pct(stats.stall_stage_store));
 }
 } // namespace
 

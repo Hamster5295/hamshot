@@ -46,6 +46,14 @@ struct Emulator {
   uint64_t stall_serial = 0;
   uint64_t stall_mem = 0;
   uint64_t stall_mdu = 0;
+  uint64_t issue0 = 0;
+  uint64_t issue1 = 0;
+  uint64_t stall_stage_load = 0;
+  uint64_t stall_stage_async = 0;
+  uint64_t stall_stage_store = 0;
+  uint64_t branch_miss_branch = 0;
+  uint64_t branch_miss_jal = 0;
+  uint64_t branch_miss_jalr = 0;
   uint64_t imem_reqs = 0;
   uint64_t imem_resps = 0;
   uint64_t dmem_reqs = 0;
@@ -207,6 +215,22 @@ struct Emulator {
       stall_mem++;
     if (top->io_sim_stats_stallMdu)
       stall_mdu++;
+    if (top->io_sim_stats_issue0)
+      issue0++;
+    if (top->io_sim_stats_issue1)
+      issue1++;
+    if (top->io_sim_stats_stallStageLoad)
+      stall_stage_load++;
+    if (top->io_sim_stats_stallStageAsync)
+      stall_stage_async++;
+    if (top->io_sim_stats_stallStageStore)
+      stall_stage_store++;
+    if (top->io_sim_stats_branchMissBranch)
+      branch_miss_branch++;
+    if (top->io_sim_stats_branchMissJal)
+      branch_miss_jal++;
+    if (top->io_sim_stats_branchMissJalr)
+      branch_miss_jalr++;
 
     const bool imem_req_fire =
         top->io_imem_req_valid && top->io_imem_req_ready;
@@ -508,6 +532,14 @@ EmuStats emu_stats() {
   stats.stall_serial       = emu->stall_serial;
   stats.stall_mem          = emu->stall_mem;
   stats.stall_mdu          = emu->stall_mdu;
+  stats.issue0             = emu->issue0;
+  stats.issue1             = emu->issue1;
+  stats.stall_stage_load   = emu->stall_stage_load;
+  stats.stall_stage_async  = emu->stall_stage_async;
+  stats.stall_stage_store  = emu->stall_stage_store;
+  stats.branch_miss_branch = emu->branch_miss_branch;
+  stats.branch_miss_jal    = emu->branch_miss_jal;
+  stats.branch_miss_jalr   = emu->branch_miss_jalr;
   stats.imem_reqs          = emu->imem_reqs;
   stats.imem_resps         = emu->imem_resps;
   stats.dmem_reqs          = emu->dmem_reqs;

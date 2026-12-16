@@ -23,6 +23,14 @@ struct EmuStats {
   uint64_t stall_serial      = 0;
   uint64_t stall_mem         = 0;
   uint64_t stall_mdu         = 0;
+  uint64_t issue0            = 0;
+  uint64_t issue1            = 0;
+  uint64_t stall_stage_load  = 0;
+  uint64_t stall_stage_async = 0;
+  uint64_t stall_stage_store = 0;
+  uint64_t branch_miss_branch = 0;
+  uint64_t branch_miss_jal    = 0;
+  uint64_t branch_miss_jalr   = 0;
   uint64_t imem_reqs         = 0;
   uint64_t imem_resps        = 0;
   uint64_t dmem_reqs         = 0;
