@@ -200,36 +200,41 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     io.tail,
   )
 
-  val fpSrc1_0 =
-    resolveFpSource(di0.useFpRs1, di0.rs1, io.fpReadData(0))
-  val fpSrc2_0 =
-    resolveFpSource(di0.useFpRs2, di0.rs2, io.fpReadData(1))
-  val fpSrc3_0 =
-    resolveFpSource(di0.useFpRs3, di0.rs3, io.fpReadData(2))
-  val fpSrc1_1 = resolveFpSource(
-    di1.useFpRs1,
-    di1.rs1,
-    io.fpReadData(3),
-    slot0FpBypass,
-    di0.rd,
-    io.tail,
-  )
-  val fpSrc2_1 = resolveFpSource(
-    di1.useFpRs2,
-    di1.rs2,
-    io.fpReadData(4),
-    slot0FpBypass,
-    di0.rd,
-    io.tail,
-  )
-  val fpSrc3_1 = resolveFpSource(
-    di1.useFpRs3,
-    di1.rs3,
-    io.fpReadData(5),
-    slot0FpBypass,
-    di0.rd,
-    io.tail,
-  )
+  val fpSrc1_0 = WireDefault(0.U.asTypeOf(new SourceInfo))
+  val fpSrc2_0 = WireDefault(0.U.asTypeOf(new SourceInfo))
+  val fpSrc3_0 = WireDefault(0.U.asTypeOf(new SourceInfo))
+  val fpSrc1_1 = WireDefault(0.U.asTypeOf(new SourceInfo))
+  val fpSrc2_1 = WireDefault(0.U.asTypeOf(new SourceInfo))
+  val fpSrc3_1 = WireDefault(0.U.asTypeOf(new SourceInfo))
+  if (p.ExtF) {
+    fpSrc1_0 := resolveFpSource(di0.useFpRs1, di0.rs1, io.fpReadData(0))
+    fpSrc2_0 := resolveFpSource(di0.useFpRs2, di0.rs2, io.fpReadData(1))
+    fpSrc3_0 := resolveFpSource(di0.useFpRs3, di0.rs3, io.fpReadData(2))
+    fpSrc1_1 := resolveFpSource(
+      di1.useFpRs1,
+      di1.rs1,
+      io.fpReadData(3),
+      slot0FpBypass,
+      di0.rd,
+      io.tail,
+    )
+    fpSrc2_1 := resolveFpSource(
+      di1.useFpRs2,
+      di1.rs2,
+      io.fpReadData(4),
+      slot0FpBypass,
+      di0.rd,
+      io.tail,
+    )
+    fpSrc3_1 := resolveFpSource(
+      di1.useFpRs3,
+      di1.rs3,
+      io.fpReadData(5),
+      slot0FpBypass,
+      di0.rd,
+      io.tail,
+    )
+  }
 
   val out0Valid = slot0.valid
   val out1Valid = slot1.valid
@@ -342,12 +347,16 @@ class Frontend(implicit p: HamshotParameter) extends Module {
 
   // Floating-point register file reads remain combinational and track the
   // current dispatch slots.
-  io.fpReadAddr(0) := di0.rs1
-  io.fpReadAddr(1) := di0.rs2
-  io.fpReadAddr(2) := di0.rs3
-  io.fpReadAddr(3) := di1.rs1
-  io.fpReadAddr(4) := di1.rs2
-  io.fpReadAddr(5) := di1.rs3
+  if (p.ExtF) {
+    io.fpReadAddr(0) := di0.rs1
+    io.fpReadAddr(1) := di0.rs2
+    io.fpReadAddr(2) := di0.rs3
+    io.fpReadAddr(3) := di1.rs1
+    io.fpReadAddr(4) := di1.rs2
+    io.fpReadAddr(5) := di1.rs3
+  } else {
+    io.fpReadAddr := 0.U.asTypeOf(Vec(6, UInt(5.W)))
+  }
 
   val entry0 = WireDefault(0.U.asTypeOf(new RobEntry))
   entry0.valid        := true.B

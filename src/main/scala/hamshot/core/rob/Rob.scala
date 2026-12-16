@@ -68,10 +68,12 @@ class Rob(implicit p: HamshotParameter) extends Module {
 
   val rob  = RegInit(VecInit(Seq.fill(robDepth)(0.U.asTypeOf(new RobEntry))))
   val rat  = RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
-  val frat = RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
+  val frat =
+    if (p.ExtF) RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
+    else WireDefault(0.U.asTypeOf(Vec(32, new RatEntry)))
 
   val regFile   = Module(new RegFile)
-  val fpRegFile = Module(new FpRegFile)
+  val fpRegFile = if (p.ExtF) Some(Module(new FpRegFile)) else None
 
   val head   = RegInit(0.U(RobConfig.IdxWidth.W))
   val tail   = RegInit(0.U(RobConfig.IdxWidth.W))
@@ -104,20 +106,26 @@ class Rob(implicit p: HamshotParameter) extends Module {
   io.canCommit1  := canCommit1
   io.commitCount := commitCount
 
-  regFile.io.readAddr   := io.intReadAddr
-  fpRegFile.io.readAddr := io.fpReadAddr
-  io.intReadData        := regFile.io.readData
-  io.fpReadData         := fpRegFile.io.readData
-  io.intRegs            := regFile.io.regs
-  io.fpRegs             := fpRegFile.io.regs
-  io.entries            := rob
-  io.ratView            := rat
-  io.fratView           := frat
-  io.head               := head
-  io.tail               := tail
-  io.count              := count
-  io.archPc             := archPc
-  io.serializeActive    := serializeActive
+  regFile.io.readAddr := io.intReadAddr
+  io.intReadData      := regFile.io.readData
+  io.intRegs          := regFile.io.regs
+  if (p.ExtF) {
+    val fp = fpRegFile.get
+    fp.io.readAddr := io.fpReadAddr
+    io.fpReadData  := fp.io.readData
+    io.fpRegs      := fp.io.regs
+  } else {
+    io.fpReadData := 0.U.asTypeOf(Vec(6, UInt(32.W)))
+    io.fpRegs     := 0.U.asTypeOf(Vec(32, UInt(32.W)))
+  }
+  io.entries         := rob
+  io.ratView         := rat
+  io.fratView        := frat
+  io.head            := head
+  io.tail            := tail
+  io.count           := count
+  io.archPc          := archPc
+  io.serializeActive := serializeActive
 
   regFile.io.write(0).valid :=
     canCommit0 && headEntry.info.writeRd && headEntry.info.rd =/= 0.U
@@ -128,12 +136,15 @@ class Rob(implicit p: HamshotParameter) extends Module {
   regFile.io.write(1).bits.addr := eHead1.info.rd
   regFile.io.write(1).bits.data := eHead1.result
 
-  fpRegFile.io.write(0).valid     := canCommit0 && headEntry.info.writeFpRd
-  fpRegFile.io.write(0).bits.addr := headEntry.info.rd
-  fpRegFile.io.write(0).bits.data := headEntry.result
-  fpRegFile.io.write(1).valid     := canCommit1 && eHead1.info.writeFpRd
-  fpRegFile.io.write(1).bits.addr := eHead1.info.rd
-  fpRegFile.io.write(1).bits.data := eHead1.result
+  if (p.ExtF) {
+    val fp = fpRegFile.get
+    fp.io.write(0).valid     := canCommit0 && headEntry.info.writeFpRd
+    fp.io.write(0).bits.addr := headEntry.info.rd
+    fp.io.write(0).bits.data := headEntry.result
+    fp.io.write(1).valid     := canCommit1 && eHead1.info.writeFpRd
+    fp.io.write(1).bits.addr := eHead1.info.rd
+    fp.io.write(1).bits.data := eHead1.result
+  }
 
   // RAT rebuild for branch flush.
   val branchDist        = (io.branchFlushIdx - head)(RobConfig.IdxWidth - 1, 0)
@@ -160,9 +171,11 @@ class Rob(implicit p: HamshotParameter) extends Module {
       ratFlushed(rob(idx).info.rd).valid := true.B
       ratFlushed(rob(idx).info.rd).id    := idx
     }
-    when(i.U < survivors && rob(idx).valid && rob(idx).info.writeFpRd) {
-      fratFlushed(rob(idx).info.rd).valid := true.B
-      fratFlushed(rob(idx).info.rd).id    := idx
+    if (p.ExtF) {
+      when(i.U < survivors && rob(idx).valid && rob(idx).info.writeFpRd) {
+        fratFlushed(rob(idx).info.rd).valid := true.B
+        fratFlushed(rob(idx).info.rd).id    := idx
+      }
     }
   }
 
@@ -173,7 +186,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
         rob(io.comp(k).idx).done   := true.B
         rob(io.comp(k).idx).issued := true.B
         rob(io.comp(k).idx).result := io.comp(k).result
-        rob(io.comp(k).idx).fflags := io.comp(k).fflags
+        if (p.ExtF) {
+          rob(io.comp(k).idx).fflags := io.comp(k).fflags
+        }
         rob(io.comp(k).idx).nextPc := io.comp(k).nextPc
         rob(io.comp(k).idx).taken  := io.comp(k).taken
         when(io.comp(k).exc) {
@@ -202,17 +217,19 @@ class Rob(implicit p: HamshotParameter) extends Module {
             rob(i).src2Ready := true.B
             rob(i).src2Val   := io.comp(k).result
           }
-          when(!rob(i).fpSrc1Ready && rob(i).fpSrc1Tag === io.comp(k).idx) {
-            rob(i).fpSrc1Ready := true.B
-            rob(i).fpSrc1Val   := io.comp(k).result
-          }
-          when(!rob(i).fpSrc2Ready && rob(i).fpSrc2Tag === io.comp(k).idx) {
-            rob(i).fpSrc2Ready := true.B
-            rob(i).fpSrc2Val   := io.comp(k).result
-          }
-          when(!rob(i).fpSrc3Ready && rob(i).fpSrc3Tag === io.comp(k).idx) {
-            rob(i).fpSrc3Ready := true.B
-            rob(i).fpSrc3Val   := io.comp(k).result
+          if (p.ExtF) {
+            when(!rob(i).fpSrc1Ready && rob(i).fpSrc1Tag === io.comp(k).idx) {
+              rob(i).fpSrc1Ready := true.B
+              rob(i).fpSrc1Val   := io.comp(k).result
+            }
+            when(!rob(i).fpSrc2Ready && rob(i).fpSrc2Tag === io.comp(k).idx) {
+              rob(i).fpSrc2Ready := true.B
+              rob(i).fpSrc2Val   := io.comp(k).result
+            }
+            when(!rob(i).fpSrc3Ready && rob(i).fpSrc3Tag === io.comp(k).idx) {
+              rob(i).fpSrc3Ready := true.B
+              rob(i).fpSrc3Val   := io.comp(k).result
+            }
           }
         }
       }
@@ -230,17 +247,19 @@ class Rob(implicit p: HamshotParameter) extends Module {
             out.src2Ready := true.B
             out.src2Val   := io.comp(k).result
           }
-          when(!in.fpSrc1Ready && in.fpSrc1Tag === io.comp(k).idx) {
-            out.fpSrc1Ready := true.B
-            out.fpSrc1Val   := io.comp(k).result
-          }
-          when(!in.fpSrc2Ready && in.fpSrc2Tag === io.comp(k).idx) {
-            out.fpSrc2Ready := true.B
-            out.fpSrc2Val   := io.comp(k).result
-          }
-          when(!in.fpSrc3Ready && in.fpSrc3Tag === io.comp(k).idx) {
-            out.fpSrc3Ready := true.B
-            out.fpSrc3Val   := io.comp(k).result
+          if (p.ExtF) {
+            when(!in.fpSrc1Ready && in.fpSrc1Tag === io.comp(k).idx) {
+              out.fpSrc1Ready := true.B
+              out.fpSrc1Val   := io.comp(k).result
+            }
+            when(!in.fpSrc2Ready && in.fpSrc2Tag === io.comp(k).idx) {
+              out.fpSrc2Ready := true.B
+              out.fpSrc2Val   := io.comp(k).result
+            }
+            when(!in.fpSrc3Ready && in.fpSrc3Tag === io.comp(k).idx) {
+              out.fpSrc3Ready := true.B
+              out.fpSrc3Val   := io.comp(k).result
+            }
           }
         }
       }
@@ -279,12 +298,16 @@ class Rob(implicit p: HamshotParameter) extends Module {
   // RAT updates.
   when(io.trapValid) {
     for (r <- 0 until 32) {
-      rat(r).valid  := false.B
-      frat(r).valid := false.B
+      rat(r).valid := false.B
+      if (p.ExtF) {
+        frat(r).valid := false.B
+      }
     }
   }.elsewhen(io.branchFlush) {
-    rat  := ratFlushed
-    frat := fratFlushed
+    rat := ratFlushed
+    if (p.ExtF) {
+      frat := fratFlushed
+    }
   }.otherwise {
     when(canCommit0 && headEntry.info.writeRd && headEntry.info.rd =/= 0.U &&
       rat(headEntry.info.rd).valid && rat(headEntry.info.rd).id === head) {
@@ -304,21 +327,23 @@ class Rob(implicit p: HamshotParameter) extends Module {
       rat(io.allocEntry1.info.rd).valid := true.B
       rat(io.allocEntry1.info.rd).id    := tailNext
     }
-    when(canCommit0 && headEntry.info.writeFpRd &&
-      frat(headEntry.info.rd).valid && frat(headEntry.info.rd).id === head) {
-      frat(headEntry.info.rd).valid := false.B
-    }
-    when(canCommit1 && eHead1.info.writeFpRd &&
-      frat(eHead1.info.rd).valid && frat(eHead1.info.rd).id === headNext) {
-      frat(eHead1.info.rd).valid := false.B
-    }
-    when(io.disp1 && io.allocEntry0.info.writeFpRd) {
-      frat(io.allocEntry0.info.rd).valid := true.B
-      frat(io.allocEntry0.info.rd).id    := tail
-    }
-    when(io.disp2 && io.allocEntry1.info.writeFpRd) {
-      frat(io.allocEntry1.info.rd).valid := true.B
-      frat(io.allocEntry1.info.rd).id    := tailNext
+    if (p.ExtF) {
+      when(canCommit0 && headEntry.info.writeFpRd &&
+        frat(headEntry.info.rd).valid && frat(headEntry.info.rd).id === head) {
+        frat(headEntry.info.rd).valid := false.B
+      }
+      when(canCommit1 && eHead1.info.writeFpRd &&
+        frat(eHead1.info.rd).valid && frat(eHead1.info.rd).id === headNext) {
+        frat(eHead1.info.rd).valid := false.B
+      }
+      when(io.disp1 && io.allocEntry0.info.writeFpRd) {
+        frat(io.allocEntry0.info.rd).valid := true.B
+        frat(io.allocEntry0.info.rd).id    := tail
+      }
+      when(io.disp2 && io.allocEntry1.info.writeFpRd) {
+        frat(io.allocEntry1.info.rd).valid := true.B
+        frat(io.allocEntry1.info.rd).id    := tailNext
+      }
     }
   }
 

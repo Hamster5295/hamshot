@@ -129,7 +129,9 @@ class Lsu(implicit p: HamshotParameter) extends Module {
       storeStrb    := "b1111".U
     }
   }
-  val storeDataRaw     = Mux(e0.info.useFpRs2, e0.fpSrc2Val, e0.src2Val)
+  val storeDataRaw =
+    if (p.ExtF) Mux(e0.info.useFpRs2, e0.fpSrc2Val, e0.src2Val)
+    else e0.src2Val
   val storeDataShifted = storeDataRaw << Cat(storeAddr(1, 0), 0.U(3.W))
   val storeData        = storeDataShifted(31, 0)
 

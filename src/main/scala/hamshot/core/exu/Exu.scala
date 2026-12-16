@@ -82,10 +82,14 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val rob  = io.robEntries
   val head = io.head
 
-  val alu0 = Module(new Alu)
-  val alu1 = Module(new Alu)
-  val mdu  = Module(new Mdu)
-  val fpu  = Module(new Fpu)
+  val alu0          = Module(new Alu)
+  val alu1          = Module(new Alu)
+  val mdu           = Module(new Mdu)
+  val fpu           = if (p.ExtF) Some(Module(new Fpu)) else None
+  val fpuRespValid  = WireDefault(false.B)
+  val fpuRespResult = WireDefault(0.U(32.W))
+  val fpuRespFflags = WireDefault(0.U(5.W))
+  val fpuReqReady   = WireDefault(false.B)
 
   val mduIdle  = 0.U(1.W)
   val mduRsp   = 1.U(1.W)
@@ -206,14 +210,20 @@ class Exu(implicit p: HamshotParameter) extends Module {
       bpuUpdate.bits.retAddr := e.pc + e.len
     }
 
-  def sourcesReady(e: RobEntry): Bool = (!e.info.useRs1 || e.src1Ready) &&
-    (!e.info.useRs2 || e.src2Ready) &&
-    (!e.info.useFpRs1 || e.fpSrc1Ready) &&
-    (!e.info.useFpRs2 || e.fpSrc2Ready) &&
-    (!e.info.useFpRs3 || e.fpSrc3Ready)
+  def sourcesReady(e: RobEntry): Bool = {
+    val intReady = (!e.info.useRs1 || e.src1Ready) &&
+      (!e.info.useRs2 || e.src2Ready)
+    if (p.ExtF) {
+      intReady && (!e.info.useFpRs1 || e.fpSrc1Ready) &&
+      (!e.info.useFpRs2 || e.fpSrc2Ready) &&
+      (!e.info.useFpRs3 || e.fpSrc3Ready)
+    } else {
+      intReady
+    }
+  }
 
   val mduRespTake  = mduState === mduRsp && mdu.io.resp.valid
-  val fpuRespTake  = fpuState === fpuBusy && fpu.io.resp.valid
+  val fpuRespTake  = fpuState === fpuBusy && fpuRespValid
   val asyncResp    = mduRespTake || fpuRespTake
   val mduAvailable = mduState === mduIdle || mduRespTake
 
@@ -247,17 +257,19 @@ class Exu(implicit p: HamshotParameter) extends Module {
           out.src2Ready := true.B
           out.src2Val   := cRes(k)
         }
-        when(!in.fpSrc1Ready && in.fpSrc1Tag === cIdx(k)) {
-          out.fpSrc1Ready := true.B
-          out.fpSrc1Val   := cRes(k)
-        }
-        when(!in.fpSrc2Ready && in.fpSrc2Tag === cIdx(k)) {
-          out.fpSrc2Ready := true.B
-          out.fpSrc2Val   := cRes(k)
-        }
-        when(!in.fpSrc3Ready && in.fpSrc3Tag === cIdx(k)) {
-          out.fpSrc3Ready := true.B
-          out.fpSrc3Val   := cRes(k)
+        if (p.ExtF) {
+          when(!in.fpSrc1Ready && in.fpSrc1Tag === cIdx(k)) {
+            out.fpSrc1Ready := true.B
+            out.fpSrc1Val   := cRes(k)
+          }
+          when(!in.fpSrc2Ready && in.fpSrc2Tag === cIdx(k)) {
+            out.fpSrc2Ready := true.B
+            out.fpSrc2Val   := cRes(k)
+          }
+          when(!in.fpSrc3Ready && in.fpSrc3Tag === cIdx(k)) {
+            out.fpSrc3Ready := true.B
+            out.fpSrc3Val   := cRes(k)
+          }
         }
       }
     }
@@ -332,16 +344,24 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mduReqFire = s0Mdu && mduState === mduIdle && mdu.io.req.ready
 
   val fpRmResolved = Mux(e0.info.rm === 7.U, io.csrFrm, e0.info.rm)
-  val fpStart      = s0Fp && fpuState === fpuIdle
-  fpu.io.req.valid     := fpStart
-  fpu.io.req.bits.op   := e0.info.fpOp
-  fpu.io.req.bits.src1 := Mux(e0.info.useRs1, e0.src1Val, e0.fpSrc1Val)
-  fpu.io.req.bits.src2 := e0.fpSrc2Val
-  fpu.io.req.bits.src3 := e0.fpSrc3Val
-  fpu.io.req.bits.rm   := fpRmResolved
-  fpu.io.resp.ready    := fpuState === fpuBusy
-  fpu.io.flush         := io.trapValid
-  val fpuReqFire = fpu.io.req.valid && fpu.io.req.ready
+  val fpStart      =
+    if (p.ExtF) s0Fp && fpuState === fpuIdle else false.B
+  if (p.ExtF) {
+    val fp = fpu.get
+    fp.io.req.valid     := fpStart
+    fp.io.req.bits.op   := e0.info.fpOp
+    fp.io.req.bits.src1 := Mux(e0.info.useRs1, e0.src1Val, e0.fpSrc1Val)
+    fp.io.req.bits.src2 := e0.fpSrc2Val
+    fp.io.req.bits.src3 := e0.fpSrc3Val
+    fp.io.req.bits.rm   := fpRmResolved
+    fp.io.resp.ready    := fpuState === fpuBusy
+    fp.io.flush         := io.trapValid
+    fpuReqReady         := fp.io.req.ready
+    fpuRespValid        := fp.io.resp.valid
+    fpuRespResult       := fp.io.resp.bits.result
+    fpuRespFflags       := fp.io.resp.bits.fflags
+  }
+  val fpuReqFire = fpStart && fpuReqReady
 
   io.lsuReqValid := s0Load || s0Store || lsuOnSlot1
   io.lsuReqIdx   := Mux(lsuOnSlot1, issIdx1, issIdx0)
@@ -426,13 +446,15 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(3).nextPc := reqEntry.pc + reqEntry.len
   }
 
-  when(fpuRespTake) {
-    val reqEntry = rob(fpuIdx)
-    comp(2).valid  := true.B
-    comp(2).idx    := fpuIdx
-    comp(2).result := fpu.io.resp.bits.result
-    comp(2).nextPc := reqEntry.pc + reqEntry.len
-    comp(2).fflags := fpu.io.resp.bits.fflags
+  if (p.ExtF) {
+    when(fpuRespTake) {
+      val reqEntry = rob(fpuIdx)
+      comp(2).valid  := true.B
+      comp(2).idx    := fpuIdx
+      comp(2).result := fpuRespResult
+      comp(2).nextPc := reqEntry.pc + reqEntry.len
+      comp(2).fflags := fpuRespFflags
+    }
   }
 
   mdu.io.req.valid   := s0Mdu && mduState === mduIdle
@@ -535,17 +557,23 @@ class Exu(implicit p: HamshotParameter) extends Module {
     pendingCondP(j) := e.valid && !e.done
     loadCondP(j)    := e.valid && !e.done && isLoad
 
-    val srcReadyBypass =
+    val intSrcBypass =
       (!e.info.useRs1 || e.src1Ready || completing(e.src1Tag) ||
         loadNext(e.src1Tag)) &&
         (!e.info.useRs2 || e.src2Ready || completing(e.src2Tag) ||
-          loadNext(e.src2Tag)) &&
+          loadNext(e.src2Tag))
+    val srcReadyBypass =
+      if (p.ExtF) {
+        intSrcBypass &&
         (!e.info.useFpRs1 || e.fpSrc1Ready || completing(e.fpSrc1Tag) ||
           loadNext(e.fpSrc1Tag)) &&
         (!e.info.useFpRs2 || e.fpSrc2Ready || completing(e.fpSrc2Tag) ||
           loadNext(e.fpSrc2Tag)) &&
         (!e.info.useFpRs3 || e.fpSrc3Ready || completing(e.fpSrc3Tag) ||
           loadNext(e.fpSrc3Tag))
+      } else {
+        intSrcBypass
+      }
     laneBaseP(j) := e.valid && !e.done && !e.issued && !inIssuePipe &&
       !e.exc && srcReadyBypass
     laneFastP(j)  := isFastCls
@@ -610,8 +638,13 @@ class Exu(implicit p: HamshotParameter) extends Module {
       !ctrlPrefix(i) && !storePendingPrefix(i) && !io.lsuLoadFull
     val mduAllowed = base && laneMdu(i) && !serialPrefix(i) &&
       !ctrlPrefix(i) && mduAvailable && !pipeMduBusy
-    val fpAllowed = base && laneFp(i) && !serialPrefix(i) &&
-      !ctrlPrefix(i) && fpuState === fpuIdle && !pipeFpBusy
+    val fpAllowed =
+      if (p.ExtF) {
+        base && laneFp(i) && !serialPrefix(i) &&
+        !ctrlPrefix(i) && fpuState === fpuIdle && !pipeFpBusy
+      } else {
+        false.B
+      }
     val otherAllowed = base && laneOther(i) && !serialPrefix(i)
     elig(i) := fastAllowed || loadAllowed || mduAllowed || fpAllowed ||
       otherAllowed
