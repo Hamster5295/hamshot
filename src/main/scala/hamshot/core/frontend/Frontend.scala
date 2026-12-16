@@ -235,6 +235,27 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     !out0Valid || (consume0 && (!out1Valid || consume1))
   val takeFetch = !redirectValid && stageEmptyAfter
 
+  val earlyRas = WireDefault(0.U.asTypeOf(Vec(2, Valid(new BpuRasUpdate))))
+  def rasCall(inst: UInt): Bool =
+    (inst(6, 0) === "b1101111".U || inst(6, 0) === "b1100111".U) &&
+      inst(11, 7) === 1.U
+  def rasReturn(inst: UInt): Bool =
+    inst(6, 0) === "b1100111".U &&
+      (inst(19, 15) === 1.U || inst(19, 15) === 5.U)
+  val rasPop0 = fetchUnit.io.out(0).valid && takeFetch &&
+    !fetchIn0.fault && fetchIn0.legal
+  val rasPop1 = rasPop0 && fetchUnit.io.out(1).valid &&
+    !fetchIn1.fault && fetchIn1.legal
+  earlyRas(0).valid         := rasPop0
+  earlyRas(0).bits.isCall   := rasCall(fetchIn0.inst)
+  earlyRas(0).bits.isReturn := rasReturn(fetchIn0.inst)
+  earlyRas(0).bits.retAddr  := fetchIn0.pc + fetchIn0.len
+  earlyRas(1).valid         := rasPop1
+  earlyRas(1).bits.isCall   := rasCall(fetchIn1.inst)
+  earlyRas(1).bits.isReturn := rasReturn(fetchIn1.inst)
+  earlyRas(1).bits.retAddr  := fetchIn1.pc + fetchIn1.len
+  bpu.io.rasUpdate          := earlyRas
+
   fetchUnit.io.out(0).ready     := takeFetch
   fetchUnit.io.out(1).ready     := takeFetch
   fetchUnit.io.redirect.valid   := redirectValid

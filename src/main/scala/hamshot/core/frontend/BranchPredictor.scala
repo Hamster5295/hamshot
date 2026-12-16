@@ -25,6 +25,12 @@ class BpuUpdate(implicit p: HamshotParameter) extends Bundle {
   val bhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
 }
 
+class BpuRasUpdate(implicit p: HamshotParameter) extends Bundle {
+  val isCall   = Bool()
+  val isReturn = Bool()
+  val retAddr  = UInt(32.W)
+}
+
 class BtbEntry(implicit p: HamshotParameter) extends Bundle {
   val tag      = UInt(p.Branch.TargetBuf.TagWidth.W)
   val target   = UInt(32.W)
@@ -51,6 +57,7 @@ class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
   val query      = Input(Vec(2, new BpuQuery))
   val prediction = Output(Vec(2, new BpuPrediction))
   val update     = Input(Valid(new BpuUpdate))
+  val rasUpdate  = Input(Vec(2, Valid(new BpuRasUpdate)))
 }
 
 /**
@@ -114,14 +121,40 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       io.prediction(i).bhtIndex := bhtIdx
     }
 
-    when(io.update.valid) {
-      when(io.update.bits.isCall && !rasFull) {
-        ras.write(rasPtr(rasParam.IndexWidth - 1, 0), io.update.bits.retAddr)
-        rasPtr := rasPtr + 1.U
-      }.elsewhen(io.update.bits.isReturn && !rasEmpty) {
-        rasPtr := rasPtr - 1.U
-      }
+    val push0 = io.rasUpdate(0).valid && io.rasUpdate(0).bits.isCall &&
+      !rasFull
+    val pop0 = io.rasUpdate(0).valid && io.rasUpdate(0).bits.isReturn &&
+      !rasEmpty && !push0
+    val rasPtr1 = Mux(
+      push0,
+      (rasPtr + 1.U)(rasParam.PtrWidth - 1, 0),
+      Mux(pop0, (rasPtr - 1.U)(rasParam.PtrWidth - 1, 0), rasPtr),
+    )
+    when(push0) {
+      ras.write(
+        rasPtr(rasParam.IndexWidth - 1, 0),
+        io.rasUpdate(0).bits.retAddr,
+      )
+    }
+    val empty1 = rasPtr1 === 0.U
+    val full1  = rasPtr1(rasParam.PtrWidth - 1)
+    val push1  = io.rasUpdate(1).valid && io.rasUpdate(1).bits.isCall && !full1
+    val pop1   = io.rasUpdate(1).valid && io.rasUpdate(1).bits.isReturn &&
+      !empty1 && !push1
+    val rasPtr2 = Mux(
+      push1,
+      (rasPtr1 + 1.U)(rasParam.PtrWidth - 1, 0),
+      Mux(pop1, (rasPtr1 - 1.U)(rasParam.PtrWidth - 1, 0), rasPtr1),
+    )
+    when(push1) {
+      ras.write(
+        rasPtr1(rasParam.IndexWidth - 1, 0),
+        io.rasUpdate(1).bits.retAddr,
+      )
+    }
+    rasPtr := rasPtr2
 
+    when(io.update.valid) {
       when(io.update.bits.isBranch) {
         val idx    = io.update.bits.bhtIndex
         val oldCnt = bht(idx)
