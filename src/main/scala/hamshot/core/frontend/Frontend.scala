@@ -361,12 +361,12 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   dispSlots(0) := nextSlot0
   dispSlots(1) := nextSlot1
 
-  // Integer register file reads are combinational and track the current
-  // dispatch slots.
-  io.intReadAddr(0) := di0.rs1
-  io.intReadAddr(1) := di0.rs2
-  io.intReadAddr(2) := di1.rs1
-  io.intReadAddr(3) := di1.rs2
+  // Integer register file reads take one cycle: issue the addresses for the
+  // slots that will be at the dispatch head next cycle.
+  io.intReadAddr(0) := nextSlot0.fetch.inst(19, 15)
+  io.intReadAddr(1) := nextSlot0.fetch.inst(24, 20)
+  io.intReadAddr(2) := nextSlot1.fetch.inst(19, 15)
+  io.intReadAddr(3) := nextSlot1.fetch.inst(24, 20)
 
   // Floating-point register file reads remain combinational and track the
   // current dispatch slots.

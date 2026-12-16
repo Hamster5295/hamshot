@@ -17,28 +17,79 @@ class RegFileIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /**
-  * Dual-commit register file with combinational read ports.
+  * Dual-write register file using a live-value table over two single-write
+  * distributed-RAM banks.
   *
-  * `readData(i)` reflects `regs(readAddr(i))` in the same cycle. Writes occur
-  * on the rising clock edge. When both write ports target the same non-zero
-  * register, port 1 (the younger committed instruction) takes priority. x0 is
-  * hard-wired to zero and all registers reset to zero.
+  * Reads are asynchronous with the addresses registered internally, matching
+  * the one-cycle read timing expected by the frontend. Port 0 writes bank 0
+  * and port 1 writes bank 1; a per-register live-value bit selects the most
+  * recent bank on each read. Writes occur on the rising clock edge and port 1
+  * wins when both ports target the same non-zero register. `written` provides
+  * the reset value of zero without resetting the RAM arrays. x0 is hard-wired
+  * to zero.
   *
   * `regs` is the architectural view used by simulation and debug.
   */
 class RegFile(implicit p: HamshotParameter) extends Module {
   val io = IO(new RegFileIO)
 
-  val regs = RegInit(VecInit(Seq.fill(1 << p.XRegAddrWidth)(0.U(p.XLEN.W))))
+  val regCount  = 1 << p.XRegAddrWidth
+  val bank0     = Mem(regCount, UInt(p.XLEN.W))
+  val bank1     = Mem(regCount, UInt(p.XLEN.W))
+  val written   = RegInit(VecInit(Seq.fill(regCount)(false.B)))
+  val latest1   = RegInit(VecInit(Seq.fill(regCount)(false.B)))
+  val readAddrQ =
+    RegInit(VecInit(Seq.fill(4)(0.U(p.XRegAddrWidth.W))))
+
+  readAddrQ := io.readAddr
 
   for (i <- 0 until 4) {
-    io.readData(i) := Mux(io.readAddr(i) === 0.U, 0.U, regs(io.readAddr(i)))
+    val addr = readAddrQ(i)
+    val d0   = bank0.read(addr)
+    val d1   = bank1.read(addr)
+    io.readData(i) := Mux(
+      addr === 0.U,
+      0.U,
+      Mux(
+        !written(addr),
+        0.U,
+        Mux(latest1(addr), d1, d0),
+      ),
+    )
   }
-  io.regs := regs
 
-  for (i <- 0 until 2) {
-    when(io.write(i).valid && io.write(i).bits.addr =/= 0.U) {
-      regs(io.write(i).bits.addr) := io.write(i).bits.data
+  when(io.write(0).valid && io.write(0).bits.addr =/= 0.U) {
+    bank0.write(io.write(0).bits.addr, io.write(0).bits.data)
+  }
+  when(io.write(1).valid && io.write(1).bits.addr =/= 0.U) {
+    bank1.write(io.write(1).bits.addr, io.write(1).bits.data)
+  }
+  for (r <- 0 until regCount) {
+    val addr = r.U(p.XRegAddrWidth.W)
+    when(io.write(0).valid && io.write(0).bits.addr === addr &&
+      addr =/= 0.U) {
+      written(r) := true.B
+      latest1(r) := false.B
     }
+    when(io.write(1).valid && io.write(1).bits.addr === addr &&
+      addr =/= 0.U) {
+      written(r) := true.B
+      latest1(r) := true.B
+    }
+  }
+
+  if (p.Sim) {
+    val simRegs = RegInit(
+      VecInit(Seq.fill(regCount)(0.U(p.XLEN.W))),
+    )
+    for (i <- 0 until 2) {
+      when(io.write(i).valid && io.write(i).bits.addr =/= 0.U) {
+        simRegs(io.write(i).bits.addr) := io.write(i).bits.data
+      }
+    }
+    simRegs(0) := 0.U
+    io.regs    := simRegs
+  } else {
+    io.regs := 0.U.asTypeOf(Vec(regCount, UInt(p.XLEN.W)))
   }
 }
