@@ -23,6 +23,8 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val lsuStoreRespHandshake = Input(Bool())
   val lsuLoadFull           = Input(Bool())
   val lsuComp               = Input(new Completion)
+  val lsuBypassHit          = Input(Bool())
+  val lsuBypassData         = Input(UInt(32.W))
 
   val comp = Output(Vec(4, new Completion))
 
@@ -350,6 +352,20 @@ class Exu(implicit p: HamshotParameter) extends Module {
       flushBhtNow    := e1.predBhtIndex
     }
     updatePredictor(e1, ctrl1, nextPc1)
+  }
+
+  // Fully store-forwarded loads complete on their slot's normal result port.
+  when(s0Load && io.lsuBypassHit) {
+    comp(0).valid  := true.B
+    comp(0).idx    := issIdx0
+    comp(0).result := io.lsuBypassData
+    comp(0).nextPc := e0.pc + e0.len
+  }
+  when(s1Load && io.lsuBypassHit) {
+    comp(1).valid  := true.B
+    comp(1).idx    := issIdx1
+    comp(1).result := io.lsuBypassData
+    comp(1).nextPc := e1.pc + e1.len
   }
 
   when(mduRespTake) {

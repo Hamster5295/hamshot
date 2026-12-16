@@ -30,7 +30,9 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val trapValid   = Input(Bool())
   val branchFlush = Input(Bool())
 
-  val comp = Output(new Completion)
+  val comp       = Output(new Completion)
+  val bypassHit  = Output(Bool())
+  val bypassData = Output(UInt(32.W))
 
   val startValid   = Output(Bool())
   val startIdx     = Output(UInt(RobConfig.IdxWidth.W))
@@ -149,12 +151,35 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val fwdData = Cat(fwdBytes(3), fwdBytes(2), fwdBytes(1), fwdBytes(0))
   val fwdMask = Cat(fwdBits(3), fwdBits(2), fwdBits(1), fwdBits(0))
 
-  val isLoad         = e0.info.opClass === OpClass.load
-  val isStore        = e0.info.opClass === OpClass.store
-  val loadStart      = io.reqValid && isLoad && loadAligned
-  val loadMisal      = io.reqValid && isLoad && !loadAligned
-  val storeExecStart = io.reqValid && isStore && storeAligned
-  val storeMisal     = io.reqValid && isStore && !storeAligned
+  val isLoad    = e0.info.opClass === OpClass.load
+  val isStore   = e0.info.opClass === OpClass.store
+  val loadStart = io.reqValid && isLoad && loadAligned
+  val loadMisal = io.reqValid && isLoad && !loadAligned
+
+  val loadNeedMask = WireDefault("b1111".U(4.W))
+  switch(e0.info.funct3) {
+    is("b000".U)(loadNeedMask := ("b0001".U(4.W) << loadAddr(1, 0)))
+    is("b001".U)(loadNeedMask := ("b0011".U(4.W) << loadAddr(1, 0)))
+  }
+  val loadFwdCovered = (fwdMask & loadNeedMask) === loadNeedMask
+
+  def extractLoad(merged: UInt, eff: UInt, funct3: UInt): UInt = {
+    val shifted = merged >> Cat(eff(1, 0), 0.U(3.W))
+    val loaded  = WireDefault(shifted)
+    switch(funct3) {
+      is("b000".U)(loaded := Cat(Fill(24, shifted(7)), shifted(7, 0)))
+      is("b001".U)(loaded := Cat(Fill(16, shifted(15)), shifted(15, 0)))
+      is("b010".U)(loaded := shifted)
+      is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
+      is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
+    }
+    loaded
+  }
+
+  val loadBypassStart = loadStart && loadFwdCovered
+  val loadMissStart   = loadStart && !loadFwdCovered
+  val storeExecStart  = io.reqValid && isStore && storeAligned
+  val storeMisal      = io.reqValid && isStore && !storeAligned
 
   val loadRespTake =
     memState === memLoadRsp && io.dmem.resp.valid && !io.branchFlush
@@ -177,7 +202,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val idleQueuedLoadReq = memState === memIdle && !storeCommitStart &&
     !lqEmpty && !io.trapValid
   val idleDirectLoadReq = memState === memIdle && !storeCommitStart &&
-    lqEmpty && !io.trapValid && loadStart
+    lqEmpty && !io.trapValid && loadMissStart
   val directReq =
     idleStoreReq || idleQueuedLoadReq || idleDirectLoadReq
   val directAddr = Mux(
@@ -186,7 +211,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     Mux(idleQueuedLoadReq, qHead.addr, Cat(loadAddr(31, 2), 0.U(2.W))),
   )
 
-  val lqPush = loadStart && !idleDirectLoadReq && !io.trapValid
+  val lqPush = loadMissStart && !idleDirectLoadReq && !io.trapValid
   val lqPop  = idleQueuedLoadReq
 
   val lqPushEntry = Wire(new LoadQueueEntry)
@@ -233,15 +258,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     }
     val merged =
       Cat(mergedBytes(3), mergedBytes(2), mergedBytes(1), mergedBytes(0))
-    val shifted = merged >> Cat(memEffAddr(1, 0), 0.U(3.W))
-    val loaded  = WireDefault(shifted)
-    switch(reqEntry.info.funct3) {
-      is("b000".U)(loaded := Cat(Fill(24, shifted(7)), shifted(7, 0)))
-      is("b001".U)(loaded := Cat(Fill(16, shifted(15)), shifted(15, 0)))
-      is("b010".U)(loaded := shifted)
-      is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
-      is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
-    }
+    val loaded = extractLoad(merged, memEffAddr, reqEntry.info.funct3)
     comp.valid  := true.B
     comp.idx    := memIdx
     comp.nextPc := reqEntry.pc + reqEntry.len
@@ -254,11 +271,16 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  val bypassValue =
+    extractLoad(fwdData, loadAddr, e0.info.funct3)
+
   io.comp         := comp
-  io.startValid   := loadStart
+  io.bypassHit    := loadBypassStart
+  io.bypassData   := bypassValue
+  io.startValid   := loadMissStart
   io.startIdx     := io.reqIdx
-  io.startFwdData := Mux(loadStart, fwdData, 0.U)
-  io.startFwdMask := Mux(loadStart, fwdMask, 0.U)
+  io.startFwdData := Mux(loadMissStart, fwdData, 0.U)
+  io.startFwdMask := Mux(loadMissStart, fwdMask, 0.U)
 
   io.memIdle            := memState === memIdle
   io.memBusy            := memState =/= memIdle
@@ -297,7 +319,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
         memEffAddr   := qHead.eff
         reqAddrReg   := qHead.addr
         nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
-      }.elsewhen(loadStart) {
+      }.elsewhen(loadMissStart) {
         memIdx       := io.reqIdx
         memEffAddr   := loadAddr
         reqAddrReg   := Cat(loadAddr(31, 2), 0.U(2.W))

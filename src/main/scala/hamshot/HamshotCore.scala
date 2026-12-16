@@ -412,6 +412,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.lsuStoreRespHandshake := lsu.io.storeRespHandshake
   exu.io.lsuLoadFull           := lsu.io.loadFull
   exu.io.lsuComp               := lsu.io.comp
+  exu.io.lsuBypassHit          := lsu.io.bypassHit
+  exu.io.lsuBypassData         := lsu.io.bypassData
   // --- ROB module wiring ---
   robUnit.io.disp1       := frontend.io.disp1
   robUnit.io.disp2       := frontend.io.disp2
