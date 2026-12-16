@@ -97,6 +97,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val memLoadRsp  = 2.U(3.W)
   val memStoReq   = 3.U(3.W)
   val memStoRsp   = 4.U(3.W)
+  val memDrain    = 5.U(3.W)
   val memState    = RegInit(memIdle)
   val memIdx      = RegInit(0.U(RobConfig.IdxWidth.W))
   val memEffAddr  = RegInit(0.U(32.W))
@@ -364,12 +365,20 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     Mux(directReq, io.headStore.result, reqDataReg)
   io.dmem.req.bits.wstrb :=
     Mux(directReq, io.headStore.stStrb, reqStrbReg)
-  io.dmem.resp.ready := (memState === memLoadRsp || memState === memStoRsp) &&
-    !io.branchFlush
+  io.dmem.resp.ready := memState === memDrain ||
+    ((memState === memLoadRsp || memState === memStoRsp) && !io.branchFlush)
 
   val nextMemState = WireDefault(memState)
-  when(io.trapValid) {
-    nextMemState := memIdle
+  // Responses are untagged. A killed load, even one accepted on the trap
+  // edge, must drain before a new load or head store can use the port.
+  when(memState === memDrain) {
+    when(io.dmem.resp.fire) {
+      nextMemState := memIdle
+    }
+  }.elsewhen(io.trapValid) {
+    val pendingLoad = (memState === memLoadReq && io.dmem.req.fire) ||
+      (memState === memLoadRsp && !io.dmem.resp.fire)
+    nextMemState := Mux(pendingLoad, memDrain, memIdle)
   }.otherwise {
     when(memState === memIdle) {
       when(storeCommitStart) {
