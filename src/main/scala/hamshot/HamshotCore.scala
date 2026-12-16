@@ -145,14 +145,15 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   )
   csr.io.readAddr := csrReadAddr
 
-  val csrOld = csr.io.readData
-  val csrSrc = Mux(
+  val csrOld     = csr.io.readData
+  val headCsrRs1 = headEntry.targetAddr(19, 15)
+  val csrSrc     = Mux(
     headEntry.info.funct3(2),
-    Cat(0.U(27.W), headEntry.info.rs1),
+    Cat(0.U(27.W), headCsrRs1),
     headEntry.src1Val,
   )
   val csrOp      = headEntry.info.funct3(1, 0)
-  val csrDoWrite = (csrOp === 1.U) || (headEntry.info.rs1 =/= 0.U)
+  val csrDoWrite = (csrOp === 1.U) || (headCsrRs1 =/= 0.U)
   val csrNew     = MuxLookup(csrOp, csrOld)(
     Seq(
       1.U -> csrSrc,

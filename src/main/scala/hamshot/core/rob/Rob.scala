@@ -98,6 +98,12 @@ class Rob(implicit p: HamshotParameter) extends Module {
   def entryNextPc(e: RobEntry): UInt =
     Mux(e.info.opClass === OpClass.store, e.pc + e.len, e.targetAddr)
 
+  def encode3(a: Bool, b: Bool, c: Bool): UInt =
+    Mux(c, 3.U(2.W), Mux(b, 2.U(2.W), Mux(a, 1.U(2.W), 0.U(2.W))))
+
+  def select4(old: UInt, d0: UInt, d1: UInt, d2: UInt, sel: UInt): UInt =
+    Mux(sel(1), Mux(sel(0), d2, d1), Mux(sel(0), d0, old))
+
   val headIsStore  = headEntry.info.opClass === OpClass.store
   val headCommitOk = headValid && headEntry.done && !headEntry.exc &&
     (!headIsStore ||
@@ -184,15 +190,33 @@ class Rob(implicit p: HamshotParameter) extends Module {
     fratFlushed(r).valid := false.B
     fratFlushed(r).id    := 0.U
   }
-  for (i <- 0 until robDepth) {
-    val idx  = (head + i.U)(RobConfig.IdxWidth - 1, 0)
-    val dist = (idx - head)(RobConfig.IdxWidth - 1, 0)
-    when(i.U < survivors && rob(idx).valid && rob(idx).info.writeRd &&
-      rob(idx).info.rd =/= 0.U) {
-      ratFlushed(rob(idx).info.rd).valid := true.B
-      ratFlushed(rob(idx).info.rd).id    := idx
+  if (!p.ExtF) {
+    val surv = Wire(Vec(robDepth, Bool()))
+    val rdOh = Wire(Vec(robDepth, UInt(32.W)))
+    for (i <- 0 until robDepth) {
+      val idx = (head + i.U)(RobConfig.IdxWidth - 1, 0)
+      val e   = rob(idx)
+      surv(i) := i.U < survivors && e.valid && e.info.writeRd &&
+        e.info.rd =/= 0.U
+      rdOh(i) := UIntToOH(e.info.rd, 32)
     }
-    if (p.ExtF) {
+    val base = (head + (robDepth - 1).U)(RobConfig.IdxWidth - 1, 0)
+    for (r <- 1 until 32) {
+      val hits = VecInit(Seq.tabulate(robDepth)(i => surv(i) && rdOh(i)(r)))
+      val rev  = VecInit(hits.reverse).asUInt
+      val any  = rev.orR
+      val off  = PriorityEncoder(rev)
+      ratFlushed(r).valid := any
+      ratFlushed(r).id    := Mux(any, base - off, 0.U)
+    }
+  } else {
+    for (i <- 0 until robDepth) {
+      val idx = (head + i.U)(RobConfig.IdxWidth - 1, 0)
+      when(i.U < survivors && rob(idx).valid && rob(idx).info.writeRd &&
+        rob(idx).info.rd =/= 0.U) {
+        ratFlushed(rob(idx).info.rd).valid := true.B
+        ratFlushed(rob(idx).info.rd).id    := idx
+      }
       when(i.U < survivors && rob(idx).valid && rob(idx).info.writeFpRd) {
         fratFlushed(rob(idx).info.rd).valid := true.B
         fratFlushed(rob(idx).info.rd).id    := idx
@@ -202,77 +226,183 @@ class Rob(implicit p: HamshotParameter) extends Module {
 
   // Completion, wakeup and allocation updates.
   when(!io.trapValid) {
-    // Wake up existing consumers before completion writes, so a completing
-    // entry's result always wins over its own source update in the same cycle.
-    for (i <- 0 until robDepth) {
-      for (k <- 0 until io.compPorts) {
-        when(io.comp(k).valid && !io.comp(k).exc) {
-          when(!rob(i).src1Ready && rob(i).src1Tag === io.comp(k).idx) {
-            rob(i).src1Ready := true.B
-            rob(i).src1Val   := io.comp(k).result
-          }
-          when(!rob(i).src2Ready && rob(i).src2Tag === io.comp(k).idx) {
-            rob(i).src2Ready := true.B
-            rob(i).src2Val   := io.comp(k).result
-          }
-          if (p.ExtF) {
-            when(!rob(i).fpSrc1Ready && rob(i).fpSrc1Tag === io.comp(k).idx) {
-              rob(i).fpSrc1Ready := true.B
-              rob(i).fpSrc1Val   := io.comp(k).result
-            }
-            when(!rob(i).fpSrc2Ready && rob(i).fpSrc2Tag === io.comp(k).idx) {
-              rob(i).fpSrc2Ready := true.B
-              rob(i).fpSrc2Val   := io.comp(k).result
-            }
-            when(!rob(i).fpSrc3Ready && rob(i).fpSrc3Tag === io.comp(k).idx) {
-              rob(i).fpSrc3Ready := true.B
-              rob(i).fpSrc3Val   := io.comp(k).result
-            }
-          }
-        }
-      }
-    }
-
-    for (k <- 0 until io.compPorts) {
-      when(io.comp(k).valid) {
-        rob(io.comp(k).idx).done   := true.B
-        rob(io.comp(k).idx).issued := true.B
-        rob(io.comp(k).idx).result :=
-          Mux(
-            io.comp(k).exc,
-            io.comp(k).tval,
-            Mux(io.comp(k).store, io.comp(k).stData, io.comp(k).result),
-          )
-        rob(io.comp(k).idx).targetAddr :=
+    if (!p.ExtF) {
+      val vValid  = WireDefault(VecInit(Seq.fill(3)(false.B)))
+      val vResult = WireDefault(VecInit(Seq.fill(3)(0.U(32.W))))
+      val vTarget = WireDefault(VecInit(Seq.fill(3)(0.U(32.W))))
+      val vCause  = WireDefault(VecInit(Seq.fill(3)(0.U(6.W))))
+      val vStStrb = WireDefault(VecInit(Seq.fill(3)(0.U(4.W))))
+      for (k <- 0 until 3) {
+        vValid(k)  := io.comp(k).valid && !io.comp(k).exc
+        vResult(k) := Mux(
+          io.comp(k).exc,
+          io.comp(k).tval,
+          Mux(io.comp(k).store, io.comp(k).stData, io.comp(k).result),
+        )
+        vTarget(k) :=
           Mux(io.comp(k).store, io.comp(k).stAddr, io.comp(k).nextPc)
-        if (p.ExtF) {
-          rob(io.comp(k).idx).fflags := io.comp(k).fflags
-        }
-        rob(io.comp(k).idx).taken := io.comp(k).taken
-        when(io.comp(k).exc) {
-          rob(io.comp(k).idx).exc   := true.B
-          rob(io.comp(k).idx).cause := io.comp(k).cause
-        }
-        when(io.comp(k).store) {
-          rob(io.comp(k).idx).store  := true.B
-          rob(io.comp(k).idx).stStrb := io.comp(k).stStrb
+        vCause(k)  := io.comp(k).cause
+        vStStrb(k) := io.comp(k).stStrb
+      }
+      for (i <- 0 until robDepth) {
+        val e  = rob(i)
+        val h1 = VecInit(Seq.tabulate(3)(k =>
+          vValid(k) && !e.src1Ready && e.src1Tag === io.comp(k).idx,
+        ))
+        val s1 = encode3(h1(0), h1(1), h1(2))
+        val h2 = VecInit(Seq.tabulate(3)(k =>
+          vValid(k) && !e.src2Ready && e.src2Tag === io.comp(k).idx,
+        ))
+        val s2 = encode3(h2(0), h2(1), h2(2))
+        rob(i).src1Ready := e.src1Ready || (s1 =/= 0.U)
+        rob(i).src2Ready := e.src2Ready || (s2 =/= 0.U)
+        rob(i).src1Val   := select4(
+          e.src1Val,
+          io.comp(0).result,
+          io.comp(1).result,
+          io.comp(2).result,
+          s1,
+        )
+        rob(i).src2Val := select4(
+          e.src2Val,
+          io.comp(0).result,
+          io.comp(1).result,
+          io.comp(2).result,
+          s2,
+        )
+        val hit = VecInit(Seq.tabulate(3)(k =>
+          io.comp(k).valid && io.comp(k).idx === i.U,
+        ))
+        val sel = encode3(hit(0), hit(1), hit(2))
+        rob(i).done   := e.done || (sel =/= 0.U)
+        rob(i).result :=
+          select4(e.result, vResult(0), vResult(1), vResult(2), sel)
+        rob(i).targetAddr :=
+          select4(e.targetAddr, vTarget(0), vTarget(1), vTarget(2), sel)
+        rob(i).taken := select4(
+          e.taken.asUInt,
+          io.comp(0).taken.asUInt,
+          io.comp(1).taken.asUInt,
+          io.comp(2).taken.asUInt,
+          sel,
+        ).asBool
+        val storeHit = VecInit(Seq.tabulate(3)(k =>
+          hit(k) && io.comp(k).store,
+        ))
+        val storeSel = encode3(storeHit(0), storeHit(1), storeHit(2))
+        rob(i).stStrb :=
+          select4(e.stStrb, vStStrb(0), vStStrb(1), vStStrb(2), storeSel)
+        val excHit = VecInit(Seq.tabulate(3)(k =>
+          hit(k) && io.comp(k).exc,
+        ))
+        val excSel = encode3(excHit(0), excHit(1), excHit(2))
+        rob(i).exc   := e.exc || (excSel =/= 0.U)
+        rob(i).cause :=
+          select4(e.cause, vCause(0), vCause(1), vCause(2), excSel)
+      }
+    } else {
+      // Wake up existing consumers before completion writes, so a completing
+      // entry's result always wins over its own source update in the same cycle.
+      for (i <- 0 until robDepth) {
+        for (k <- 0 until io.compPorts) {
+          when(io.comp(k).valid && !io.comp(k).exc) {
+            when(!rob(i).src1Ready && rob(i).src1Tag === io.comp(k).idx) {
+              rob(i).src1Ready := true.B
+              rob(i).src1Val   := io.comp(k).result
+            }
+            when(!rob(i).src2Ready && rob(i).src2Tag === io.comp(k).idx) {
+              rob(i).src2Ready := true.B
+              rob(i).src2Val   := io.comp(k).result
+            }
+            if (p.ExtF) {
+              when(!rob(i).fpSrc1Ready && rob(i).fpSrc1Tag === io.comp(k).idx) {
+                rob(i).fpSrc1Ready := true.B
+                rob(i).fpSrc1Val   := io.comp(k).result
+              }
+              when(!rob(i).fpSrc2Ready && rob(i).fpSrc2Tag === io.comp(k).idx) {
+                rob(i).fpSrc2Ready := true.B
+                rob(i).fpSrc2Val   := io.comp(k).result
+              }
+              when(!rob(i).fpSrc3Ready && rob(i).fpSrc3Tag === io.comp(k).idx) {
+                rob(i).fpSrc3Ready := true.B
+                rob(i).fpSrc3Val   := io.comp(k).result
+              }
+            }
+          }
         }
       }
+
+      for (k <- 0 until io.compPorts) {
+        when(io.comp(k).valid) {
+          rob(io.comp(k).idx).done   := true.B
+          rob(io.comp(k).idx).issued := true.B
+          rob(io.comp(k).idx).result :=
+            Mux(
+              io.comp(k).exc,
+              io.comp(k).tval,
+              Mux(io.comp(k).store, io.comp(k).stData, io.comp(k).result),
+            )
+          rob(io.comp(k).idx).targetAddr :=
+            Mux(io.comp(k).store, io.comp(k).stAddr, io.comp(k).nextPc)
+          if (p.ExtF) {
+            rob(io.comp(k).idx).fflags := io.comp(k).fflags
+          }
+          rob(io.comp(k).idx).taken := io.comp(k).taken
+          when(io.comp(k).exc) {
+            rob(io.comp(k).idx).exc   := true.B
+            rob(io.comp(k).idx).cause := io.comp(k).cause
+          }
+          when(io.comp(k).store) {
+            rob(io.comp(k).idx).store  := true.B
+            rob(io.comp(k).idx).stStrb := io.comp(k).stStrb
+          }
+        }
+      }
+
     }
 
     def wakeupEntry(in: RobEntry): RobEntry = {
       val out = WireDefault(in)
-      for (k <- 0 until io.compPorts) {
-        when(io.comp(k).valid && !io.comp(k).exc) {
-          when(!in.src1Ready && in.src1Tag === io.comp(k).idx) {
-            out.src1Ready := true.B
-            out.src1Val   := io.comp(k).result
-          }
-          when(!in.src2Ready && in.src2Tag === io.comp(k).idx) {
-            out.src2Ready := true.B
-            out.src2Val   := io.comp(k).result
-          }
-          if (p.ExtF) {
+      if (!p.ExtF) {
+        val vv = WireDefault(VecInit(Seq.fill(3)(false.B)))
+        for (k <- 0 until 3) {
+          vv(k) := io.comp(k).valid && !io.comp(k).exc
+        }
+        val h1 = VecInit(Seq.tabulate(3)(k =>
+          vv(k) && !in.src1Ready && in.src1Tag === io.comp(k).idx,
+        ))
+        val s1 = encode3(h1(0), h1(1), h1(2))
+        out.src1Ready := in.src1Ready || (s1 =/= 0.U)
+        out.src1Val   := select4(
+          in.src1Val,
+          io.comp(0).result,
+          io.comp(1).result,
+          io.comp(2).result,
+          s1,
+        )
+        val h2 = VecInit(Seq.tabulate(3)(k =>
+          vv(k) && !in.src2Ready && in.src2Tag === io.comp(k).idx,
+        ))
+        val s2 = encode3(h2(0), h2(1), h2(2))
+        out.src2Ready := in.src2Ready || (s2 =/= 0.U)
+        out.src2Val   := select4(
+          in.src2Val,
+          io.comp(0).result,
+          io.comp(1).result,
+          io.comp(2).result,
+          s2,
+        )
+      } else {
+        for (k <- 0 until io.compPorts) {
+          when(io.comp(k).valid && !io.comp(k).exc) {
+            when(!in.src1Ready && in.src1Tag === io.comp(k).idx) {
+              out.src1Ready := true.B
+              out.src1Val   := io.comp(k).result
+            }
+            when(!in.src2Ready && in.src2Tag === io.comp(k).idx) {
+              out.src2Ready := true.B
+              out.src2Val   := io.comp(k).result
+            }
             when(!in.fpSrc1Ready && in.fpSrc1Tag === io.comp(k).idx) {
               out.fpSrc1Ready := true.B
               out.fpSrc1Val   := io.comp(k).result
