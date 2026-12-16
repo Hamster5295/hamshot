@@ -91,12 +91,14 @@ class RatEntry extends Bundle {
   *   response valid may depend combinationally on ready in this core.
   * - `io.interrupts` are level-sensitive pending bits, sampled only at an
   *   instruction boundary when the ROB is empty.
-  * - `io.sim` is combinational from the current-cycle commit decision and is
-  *   sampled before the active clock edge. `valid`/`valid1` are single-cycle
+  * - When `HamshotParameter.Sim` is true, `io.sim` exposes a single [[SimPort]].
+  *   `io.sim.get.trace` is combinational from the current-cycle commit decision
+  *   and sampled before the active clock edge. `valid`/`valid1` are single-cycle
   *   pulses; slot 1 never carries a trap.
-  * - `io.state` reflects architectural state after the most recent edge.
-  * - `io.stats.branch` and `io.stats.branchMiss` are single-cycle combinational
-  *   pulses aligned with control instruction resolution.
+  * - `io.sim.get.state` reflects architectural state after the most recent edge.
+  * - `io.sim.get.stats.branch` and `branchMiss` are single-cycle combinational
+  *   pulses aligned with control instruction resolution. When `Sim` is false,
+  *   no observation port is generated.
   */
 class HamshotCore(implicit p: HamshotParameter) extends Module {
   val io = IO(new HamshotCoreIO)
@@ -119,7 +121,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val head   = RegInit(0.U(4.W))
   val tail   = RegInit(0.U(4.W))
   val count  = RegInit(0.U(5.W))
-  val archPc = RegInit(p.resetVector.U(32.W))
+  val archPc = RegInit(p.ResetVector.U(32.W))
 
   val serializeActive = RegInit(false.B)
   val serializeId     = RegInit(0.U(4.W))
@@ -809,48 +811,51 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   regFile.io.write(1).bits.data := eHead1.result
 
   // Sim trace output.
-  io.sim := 0.U.asTypeOf(new CommitTrace)
+  val trace = WireDefault(0.U.asTypeOf(new CommitTrace))
   when(trapValid) {
-    io.sim.valid     := true.B
-    io.sim.pc        := trapEpc
-    io.sim.inst      := trapInst
-    io.sim.trap      := true.B
-    io.sim.interrupt := trapInterrupt
+    trace.valid     := true.B
+    trace.pc        := trapEpc
+    trace.inst      := trapInst
+    trace.trap      := true.B
+    trace.interrupt := trapInterrupt
   }.elsewhen(storeRetire) {
     val st = rob(memIdx)
-    io.sim.valid     := true.B
-    io.sim.pc        := st.pc
-    io.sim.inst      := st.inst
-    io.sim.store     := true.B
-    io.sim.storeAddr := st.stAddr
-    io.sim.storeData := st.stData
-    io.sim.storeStrb := st.stStrb
+    trace.valid     := true.B
+    trace.pc        := st.pc
+    trace.inst      := st.inst
+    trace.store     := true.B
+    trace.storeAddr := st.stAddr
+    trace.storeData := st.stData
+    trace.storeStrb := st.stStrb
   }.otherwise {
     when(canCommit0) {
-      io.sim.valid    := true.B
-      io.sim.pc       := headEntry.pc
-      io.sim.inst     := headEntry.inst
-      io.sim.regWrite := headEntry.info.writeRd && headEntry.info.rd =/= 0.U
-      io.sim.rd       := headEntry.info.rd
-      io.sim.wdata    := headEntry.result
+      trace.valid    := true.B
+      trace.pc       := headEntry.pc
+      trace.inst     := headEntry.inst
+      trace.regWrite := headEntry.info.writeRd && headEntry.info.rd =/= 0.U
+      trace.rd       := headEntry.info.rd
+      trace.wdata    := headEntry.result
     }
     when(canCommit1) {
-      io.sim.valid1    := true.B
-      io.sim.pc1       := eHead1.pc
-      io.sim.inst1     := eHead1.inst
-      io.sim.regWrite1 := eHead1.info.writeRd && eHead1.info.rd =/= 0.U
-      io.sim.rd1       := eHead1.info.rd
-      io.sim.wdata1    := eHead1.result
+      trace.valid1    := true.B
+      trace.pc1       := eHead1.pc
+      trace.inst1     := eHead1.inst
+      trace.regWrite1 := eHead1.info.writeRd && eHead1.info.rd =/= 0.U
+      trace.rd1       := eHead1.info.rd
+      trace.wdata1    := eHead1.result
     }
   }
 
-  io.state.pc   := archPc
-  io.state.regs := regFile.io.regs
-  io.state.csrs := csr.io.state
   val branchResolved = (fast0Valid && isCtrlClass(e0.info.opClass)) ||
     (fast1Valid && isCtrlClass(e1.info.opClass))
-  io.stats.branch     := branchResolved
-  io.stats.branchMiss := branchFlush
+  if (p.Sim) {
+    io.sim.get.trace            := trace
+    io.sim.get.state.pc         := archPc
+    io.sim.get.state.regs       := regFile.io.regs
+    io.sim.get.state.csrs       := csr.io.state
+    io.sim.get.stats.branch     := branchResolved
+    io.sim.get.stats.branchMiss := branchFlush
+  }
   io.imem <> fetchUnit.io.imem
 
   // --- ROB RAT rebuild for branch flush ---

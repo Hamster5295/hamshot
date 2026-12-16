@@ -97,22 +97,30 @@ class SimStats extends Bundle {
   val branchMiss = Bool()
 }
 
+/**
+  * Simulation-only observation port. Present only when `HamshotParameter.Sim`
+  * is enabled. `trace` is combinational from the current-cycle commit decision,
+  * `state` is registered architectural state, and `stats` are single-cycle
+  * event pulses for the current cycle.
+  */
+class SimPort extends Bundle {
+  val trace = new CommitTrace
+  val state = new SimState
+  val stats = new SimStats
+}
+
 /** Core top-level interface. All memory and interrupt inputs are sampled in the cycle they are high. */
-class HamshotCoreIO extends Bundle {
+class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
   val imem       = new FetchPort
   val dmem       = new DataPort
   val interrupts = Input(new InterruptInputs)
-  val sim        = Output(new CommitTrace)
-  val state      = Output(new SimState)
-  val stats      = Output(new SimStats)
+  val sim        = if (p.Sim) Some(Output(new SimPort)) else None
 }
 
 /** Chip-level core interface with the same port contracts as [[HamshotCoreIO]]. */
-class HamshotIO extends Bundle {
+class HamshotIO(implicit p: HamshotParameter) extends Bundle {
   val imem       = new FetchPort
   val dmem       = new DataPort
   val interrupts = Input(new InterruptInputs)
-  val sim        = Output(new CommitTrace)
-  val state      = Output(new SimState)
-  val stats      = Output(new SimStats)
+  val sim        = if (p.Sim) Some(Output(new SimPort)) else None
 }

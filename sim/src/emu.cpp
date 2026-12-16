@@ -71,8 +71,8 @@ struct Emulator {
 
   DutState readState() {
     DutState state{};
-    state.pc = top->io_state_pc;
-#define READ_REG(n) state.regs[n] = top->io_state_regs_##n
+    state.pc = top->io_sim_state_pc;
+#define READ_REG(n) state.regs[n] = top->io_sim_state_regs_##n
     READ_REG(0);
     READ_REG(1);
     READ_REG(2);
@@ -106,15 +106,15 @@ struct Emulator {
     READ_REG(30);
     READ_REG(31);
 #undef READ_REG
-    state.mstatus  = top->io_state_csrs_mstatus;
-    state.misa     = top->io_state_csrs_misa;
-    state.mie      = top->io_state_csrs_mie;
-    state.mtvec    = top->io_state_csrs_mtvec;
-    state.mscratch = top->io_state_csrs_mscratch;
-    state.mepc     = top->io_state_csrs_mepc;
-    state.mcause   = top->io_state_csrs_mcause;
-    state.mtval    = top->io_state_csrs_mtval;
-    state.mip      = top->io_state_csrs_mip;
+    state.mstatus  = top->io_sim_state_csrs_mstatus;
+    state.misa     = top->io_sim_state_csrs_misa;
+    state.mie      = top->io_sim_state_csrs_mie;
+    state.mtvec    = top->io_sim_state_csrs_mtvec;
+    state.mscratch = top->io_sim_state_csrs_mscratch;
+    state.mepc     = top->io_sim_state_csrs_mepc;
+    state.mcause   = top->io_sim_state_csrs_mcause;
+    state.mtval    = top->io_sim_state_csrs_mtval;
+    state.mip      = top->io_sim_state_csrs_mip;
     return state;
   }
 
@@ -137,9 +137,9 @@ struct Emulator {
 
     top->eval();
 
-    if (top->io_stats_branch)
+    if (top->io_sim_stats_branch)
       branches++;
-    if (top->io_stats_branchMiss)
+    if (top->io_sim_stats_branchMiss)
       branch_misses++;
 
     const bool imem_req_fire =
@@ -152,33 +152,33 @@ struct Emulator {
 
     CommitRecord records[2];
     int num_records = 0;
-    if (top->io_sim_valid) {
+    if (top->io_sim_trace_valid) {
       CommitRecord &record = records[num_records++];
-      record.pc          = top->io_sim_pc;
-      record.inst        = top->io_sim_inst;
-      record.reg_write   = top->io_sim_regWrite;
-      record.rd          = top->io_sim_rd;
-      record.wdata       = top->io_sim_wdata;
-      record.trap        = top->io_sim_trap;
-      record.interrupt   = top->io_sim_interrupt;
-      record.store       = top->io_sim_store;
-      record.store_addr  = top->io_sim_storeAddr;
-      record.store_data  = top->io_sim_storeData;
-      record.store_strb  = static_cast<uint8_t>(top->io_sim_storeStrb);
+      record.pc          = top->io_sim_trace_pc;
+      record.inst        = top->io_sim_trace_inst;
+      record.reg_write   = top->io_sim_trace_regWrite;
+      record.rd          = top->io_sim_trace_rd;
+      record.wdata       = top->io_sim_trace_wdata;
+      record.trap        = top->io_sim_trace_trap;
+      record.interrupt   = top->io_sim_trace_interrupt;
+      record.store       = top->io_sim_trace_store;
+      record.store_addr  = top->io_sim_trace_storeAddr;
+      record.store_data  = top->io_sim_trace_storeData;
+      record.store_strb  = static_cast<uint8_t>(top->io_sim_trace_storeStrb);
     }
-    if (top->io_sim_valid1) {
+    if (top->io_sim_trace_valid1) {
       CommitRecord &record = records[num_records++];
-      record.pc          = top->io_sim_pc1;
-      record.inst        = top->io_sim_inst1;
-      record.reg_write   = top->io_sim_regWrite1;
-      record.rd          = top->io_sim_rd1;
-      record.wdata       = top->io_sim_wdata1;
+      record.pc          = top->io_sim_trace_pc1;
+      record.inst        = top->io_sim_trace_inst1;
+      record.reg_write   = top->io_sim_trace_regWrite1;
+      record.rd          = top->io_sim_trace_rd1;
+      record.wdata       = top->io_sim_trace_wdata1;
       record.trap        = false;
       record.interrupt   = false;
-      record.store       = top->io_sim_store1;
-      record.store_addr  = top->io_sim_storeAddr1;
-      record.store_data  = top->io_sim_storeData1;
-      record.store_strb  = static_cast<uint8_t>(top->io_sim_storeStrb1);
+      record.store       = top->io_sim_trace_store1;
+      record.store_addr  = top->io_sim_trace_storeAddr1;
+      record.store_data  = top->io_sim_trace_storeData1;
+      record.store_strb  = static_cast<uint8_t>(top->io_sim_trace_storeStrb1);
     }
 
     for (int r = 0; r < num_records; r++) {
@@ -368,14 +368,14 @@ bool emu_is_halted() { return emu && (emu->halted || emu->stop || emu->failed); 
 bool emu_should_stop() { return emu_is_halted(); }
 bool emu_failed() { return emu && emu->failed; }
 const std::string &emu_error() { return emu->error; }
-uint32_t emu_pc() { return emu->top->io_state_pc; }
+uint32_t emu_pc() { return emu->top->io_sim_state_pc; }
 uint32_t emu_reg(int regno) {
   if (regno <= 0)
     return 0;
   switch (regno) {
 #define REG(n)                                                                 \
   case n:                                                                      \
-    return emu->top->io_state_regs_##n
+    return emu->top->io_sim_state_regs_##n
     REG(1);
     REG(2);
     REG(3);
