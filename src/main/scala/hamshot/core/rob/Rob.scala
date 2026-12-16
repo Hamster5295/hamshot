@@ -5,6 +5,7 @@ import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.core.exu.FpRegFile
 import hamshot.isa.OpClass
+import hamshot.isa.SystemOp
 import hamshot.utils.CoreUtils.wrapAdd
 
 class RobIO(implicit p: HamshotParameter) extends Bundle {
@@ -16,11 +17,11 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val allocEntry1 = Input(new RobEntry)
 
   // Completion and issue-start updates from the execution/load-store units.
-  val comp         = Input(Vec(5, new Completion))
-  val startValid   = Input(Bool())
-  val startIdx     = Input(UInt(RobConfig.IdxWidth.W))
-  val startFwdData = Input(UInt(32.W))
-  val startFwdMask = Input(UInt(4.W))
+  val comp          = Input(Vec(5, new Completion))
+  val startValid    = Input(Bool())
+  val startIdx      = Input(UInt(RobConfig.IdxWidth.W))
+  val startValidExu = Input(Bool())
+  val startIdxExu   = Input(UInt(RobConfig.IdxWidth.W))
 
   // Commit, trap and flush controls.
   val trapValid      = Input(Bool())
@@ -29,6 +30,7 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val branchFlushIdx = Input(UInt(RobConfig.IdxWidth.W))
   val storeRetire    = Input(Bool())
   val storeRetireIdx = Input(UInt(RobConfig.IdxWidth.W))
+  val mretPc         = Input(UInt(32.W))
 
   // Register-file read ports for dispatch.
   val intReadAddr = Input(Vec(4, UInt(5.W)))
@@ -89,6 +91,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
 
   val headValid = headEntry.valid
   val headExc   = headValid && headEntry.exc
+
+  def entryNextPc(e: RobEntry): UInt =
+    Mux(e.info.opClass === OpClass.store, e.pc + e.len, e.targetAddr)
 
   val headIsStore  = headEntry.info.opClass === OpClass.store
   val headCommitOk = headValid && headEntry.done && !headEntry.exc &&
@@ -181,31 +186,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
 
   // Completion, wakeup and allocation updates.
   when(!io.trapValid) {
-    for (k <- 0 until 5) {
-      when(io.comp(k).valid) {
-        rob(io.comp(k).idx).done   := true.B
-        rob(io.comp(k).idx).issued := true.B
-        rob(io.comp(k).idx).result := io.comp(k).result
-        if (p.ExtF) {
-          rob(io.comp(k).idx).fflags := io.comp(k).fflags
-        }
-        rob(io.comp(k).idx).nextPc := io.comp(k).nextPc
-        rob(io.comp(k).idx).taken  := io.comp(k).taken
-        when(io.comp(k).exc) {
-          rob(io.comp(k).idx).exc   := true.B
-          rob(io.comp(k).idx).cause := io.comp(k).cause
-          rob(io.comp(k).idx).tval  := io.comp(k).tval
-        }
-        when(io.comp(k).store) {
-          rob(io.comp(k).idx).store     := true.B
-          rob(io.comp(k).idx).stAddr    := io.comp(k).stAddr
-          rob(io.comp(k).idx).stData    := io.comp(k).stData
-          rob(io.comp(k).idx).stStrb    := io.comp(k).stStrb
-          rob(io.comp(k).idx).stEffAddr := io.comp(k).stEff
-        }
-      }
-    }
-
+    // Wake up existing consumers before completion writes, so a completing
+    // entry's result always wins over its own source update in the same cycle.
     for (i <- 0 until robDepth) {
       for (k <- 0 until 5) {
         when(io.comp(k).valid && !io.comp(k).exc) {
@@ -231,6 +213,33 @@ class Rob(implicit p: HamshotParameter) extends Module {
               rob(i).fpSrc3Val   := io.comp(k).result
             }
           }
+        }
+      }
+    }
+
+    for (k <- 0 until 5) {
+      when(io.comp(k).valid) {
+        rob(io.comp(k).idx).done   := true.B
+        rob(io.comp(k).idx).issued := true.B
+        rob(io.comp(k).idx).result :=
+          Mux(
+            io.comp(k).exc,
+            io.comp(k).tval,
+            Mux(io.comp(k).store, io.comp(k).stData, io.comp(k).result),
+          )
+        rob(io.comp(k).idx).targetAddr :=
+          Mux(io.comp(k).store, io.comp(k).stAddr, io.comp(k).nextPc)
+        if (p.ExtF) {
+          rob(io.comp(k).idx).fflags := io.comp(k).fflags
+        }
+        rob(io.comp(k).idx).taken := io.comp(k).taken
+        when(io.comp(k).exc) {
+          rob(io.comp(k).idx).exc   := true.B
+          rob(io.comp(k).idx).cause := io.comp(k).cause
+        }
+        when(io.comp(k).store) {
+          rob(io.comp(k).idx).store  := true.B
+          rob(io.comp(k).idx).stStrb := io.comp(k).stStrb
         }
       }
     }
@@ -273,9 +282,10 @@ class Rob(implicit p: HamshotParameter) extends Module {
       rob(tailNext) := wakeupEntry(io.allocEntry1)
     }
     when(io.startValid) {
-      rob(io.startIdx).issued  := true.B
-      rob(io.startIdx).fwdData := io.startFwdData
-      rob(io.startIdx).fwdMask := io.startFwdMask
+      rob(io.startIdx).issued := true.B
+    }
+    when(io.startValidExu) {
+      rob(io.startIdxExu).issued := true.B
     }
 
     when(io.branchFlush) {
@@ -382,9 +392,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
     }
 
     when(canCommit1) {
-      archPc := eHead1.nextPc
+      archPc := entryNextPc(eHead1)
     }.elsewhen(canCommit0) {
-      archPc := headEntry.nextPc
+      archPc := entryNextPc(headEntry)
     }
   }
 }

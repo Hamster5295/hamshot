@@ -201,7 +201,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     out0.faultCause := TrapCause.InstructionAccessFault.U
     out0.faultTval  := streamPc
   }
-  io.out(0).bits := out0
+  io.out(0).bits      := out0
+  io.bpuQuery(0).inst := out0.inst
 
   val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
   out1.pc := streamPc + firstLen
@@ -227,7 +228,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     out1.faultCause := TrapCause.InstructionAccessFault.U
     out1.faultTval  := streamPc + firstLen
   }
-  io.out(1).bits := out1
+  io.out(1).bits      := out1
+  io.bpuQuery(1).inst := out1.inst
 
   val outValid0  = !io.redirect.valid && haveFirst
   val firstCtrl  = outValid0 && !faultFirst && isCtrlInst(out0.inst)

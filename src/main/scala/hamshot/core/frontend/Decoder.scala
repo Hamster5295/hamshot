@@ -43,12 +43,11 @@ class Decoder(implicit p: HamshotParameter) extends Module {
   )
 
   val info = WireDefault(0.U.asTypeOf(new DecodeInfo))
-  info.rd      := rd
-  info.rs1     := rs1
-  info.rs2     := rs2
-  info.funct3  := funct3
-  info.csrAddr := inst(31, 20)
-  info.legal   := false.B
+  info.rd     := rd
+  info.rs1    := rs1
+  info.rs2    := rs2
+  info.funct3 := funct3
+  info.legal  := false.B
 
   def setAlu(op: AluOp.Type): Unit = {
     info.opClass := OpClass.alu

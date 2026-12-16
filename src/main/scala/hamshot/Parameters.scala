@@ -40,20 +40,20 @@ case class HamshotParameter(
 }
 
 case class TargetBufferParameters(
-    val Depth: Int = 512,
+    val Depth: Int = 64,
 ) {
   require(
     Depth >= 2 && (Depth & (Depth - 1)) == 0,
     "BTB depth must be a power of 2",
   )
-  require(log2Ceil(Depth) + 2 < 32, "BTB depth is too large")
+  require(log2Ceil(Depth) + 1 < 32, "BTB depth is too large")
 
   val IndexWidth: Int = log2Ceil(Depth)
-  val TagWidth:   Int = 32 - IndexWidth - 2
+  val TagWidth:   Int = 32 - IndexWidth - 1
 }
 
 case class GshareParameters(
-    val Depth:       Int = 2048,
+    val Depth:       Int = 512,
     val RecordWidth: Int = 2,
     val GhrWidth:    Int = 18,
 ) {

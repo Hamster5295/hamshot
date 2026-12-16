@@ -5,7 +5,8 @@ import chisel3.util._
 import hamshot.HamshotParameter
 
 class BpuQuery extends Bundle {
-  val pc = UInt(32.W)
+  val pc   = UInt(32.W)
+  val inst = UInt(32.W)
 }
 
 class BpuPrediction(implicit p: HamshotParameter) extends Bundle {
@@ -15,14 +16,15 @@ class BpuPrediction(implicit p: HamshotParameter) extends Bundle {
 }
 
 class BpuUpdate(implicit p: HamshotParameter) extends Bundle {
-  val pc       = UInt(32.W)
-  val target   = UInt(32.W)
-  val taken    = Bool()
-  val isBranch = Bool()
-  val isCall   = Bool()
-  val isReturn = Bool()
-  val retAddr  = UInt(32.W)
-  val bhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
+  val pc         = UInt(32.W)
+  val target     = UInt(32.W)
+  val taken      = Bool()
+  val isBranch   = Bool()
+  val isCall     = Bool()
+  val isReturn   = Bool()
+  val isIndirect = Bool()
+  val retAddr    = UInt(32.W)
+  val bhtIndex   = UInt(p.Branch.Gshare.GhrWidth.W)
 }
 
 class BpuRasUpdate(implicit p: HamshotParameter) extends Bundle {
@@ -51,11 +53,8 @@ class BpuRecover(implicit p: HamshotParameter) extends Bundle {
 }
 
 class BtbEntry(implicit p: HamshotParameter) extends Bundle {
-  val tag      = UInt(p.Branch.TargetBuf.TagWidth.W)
-  val target   = UInt(32.W)
-  val isBranch = Bool()
-  val isCall   = Bool()
-  val isReturn = Bool()
+  val tag    = UInt(p.Branch.TargetBuf.TagWidth.W)
+  val target = UInt(32.W)
 }
 
 /**
@@ -125,8 +124,8 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     val rasTopIdx = (rasPtr - 1.U)(rasParam.IndexWidth - 1, 0)
     val rasTop    = ras.read(rasTopIdx)
 
-    def btbIndex(pc: UInt): UInt = pc(btbParam.IndexWidth + 1, 2)
-    def btbTag(pc:   UInt): UInt = pc(31, btbParam.IndexWidth + 2)
+    def btbIndex(pc: UInt): UInt = pc(btbParam.IndexWidth, 1)
+    def btbTag(pc:   UInt): UInt = pc(31, btbParam.IndexWidth + 1)
 
     // Two tagged TAGE tables (512 entries each) over a 2048-entry bimodal base.
     // History lengths are 10 and 18 bits; the 18-bit GHR is stored per branch
@@ -180,11 +179,40 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
         Mux(c === 3.U, 3.U, c + 1.U),
       )
 
+    def branchImm(inst: UInt): UInt =
+      Cat(
+        Fill(20, inst(31)),
+        inst(7),
+        inst(30, 25),
+        inst(11, 8),
+        0.U(1.W),
+      )
+    def jalImm(inst: UInt): UInt =
+      Cat(
+        Fill(12, inst(31)),
+        inst(19, 12),
+        inst(20),
+        inst(30, 21),
+        0.U(1.W),
+      )
+
     for (i <- 0 until 2) {
-      val pc      = io.query(i).pc
-      val btbIdx  = btbIndex(pc)
-      val btEntry = btb.read(btbIdx)
-      val hit     = btbValid(btbIdx) && btEntry.tag === btbTag(pc)
+      val pc       = io.query(i).pc
+      val inst     = io.query(i).inst
+      val btbIdx   = btbIndex(pc)
+      val btEntry  = btb.read(btbIdx)
+      val hit      = btbValid(btbIdx) && btEntry.tag === btbTag(pc)
+      val isCondBr = inst(6, 0) === "b1100011".U
+      val isJal    = inst(6, 0) === "b1101111".U
+      val isJalr   = inst(6, 0) === "b1100111".U
+      val isReturn = isJalr &&
+        (inst(19, 15) === 1.U || inst(19, 15) === 5.U)
+      val returnOk     = isReturn && !rasEmpty
+      val directTarget = Mux(
+        isCondBr,
+        pc + branchImm(inst),
+        pc + jalImm(inst),
+      )
 
       val baseIdx  = pc(baseBits + 1, 2)
       val basePred = baseBht(baseIdx)(gshareParam.RecordWidth - 1)
@@ -205,16 +233,18 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
         ),
       )
 
-      val normalTarget = Mux(hit, btEntry.target, pc)
-      val returnTarget = hit && btEntry.isReturn && !rasEmpty
-      io.prediction(i).taken :=
-        hit && (!btEntry.isBranch || dirPred)
-      io.prediction(i).target := Mux(
-        returnTarget,
-        rasTop,
-        normalTarget,
+      val btbTarget = Mux(hit, btEntry.target, pc)
+      io.prediction(i).taken := Mux(
+        isCondBr,
+        dirPred,
+        Mux(isJal, true.B, Mux(isJalr, returnOk || hit, false.B)),
       )
-      io.prediction(i).bhtIndex := pc(gshareParam.GhrWidth + 1, 2) ^ ghr
+      io.prediction(i).target := Mux(
+        isCondBr || isJal,
+        directTarget,
+        Mux(returnOk, rasTop, btbTarget),
+      )
+      io.prediction(i).bhtIndex := pc(gshareParam.GhrWidth, 1) ^ ghr
     }
 
     // Return-address stack update from early fetch classification.
@@ -252,14 +282,11 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     rasPtr := rasPtr2
 
     // BTB tags/targets are updated when a control-flow instruction resolves.
-    when(io.update.valid) {
+    when(io.update.valid && io.update.bits.isIndirect) {
       val writeIdx  = btbIndex(io.update.bits.pc)
       val writeData = Wire(new BtbEntry)
-      writeData.tag      := btbTag(io.update.bits.pc)
-      writeData.target   := io.update.bits.target
-      writeData.isBranch := io.update.bits.isBranch
-      writeData.isCall   := io.update.bits.isCall
-      writeData.isReturn := io.update.bits.isReturn
+      writeData.tag    := btbTag(io.update.bits.pc)
+      writeData.target := io.update.bits.target
       btb.write(writeIdx, writeData)
       btbValid(writeIdx) := true.B
     }
@@ -274,7 +301,7 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     val updPc     = Mux(use0, upd0.bits.pc, upd1.bits.pc)
     val updTaken  = Mux(use0, upd0.bits.taken, upd1.bits.taken)
     val updBhtIdx = Mux(use0, upd0.bits.bhtIndex, upd1.bits.bhtIndex)
-    val updGhr    = updPc(gshareParam.GhrWidth + 1, 2) ^ updBhtIdx
+    val updGhr    = updPc(gshareParam.GhrWidth, 1) ^ updBhtIdx
 
     val updBaseIdx = updPc(baseBits + 1, 2)
     val updBaseOld = baseBht(updBaseIdx)
@@ -366,7 +393,7 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       ghrAfter0,
     )
     val ghrBeforeRecover =
-      io.recover.bits.pc(gshareParam.GhrWidth + 1, 2) ^
+      io.recover.bits.pc(gshareParam.GhrWidth, 1) ^
         io.recover.bits.bhtIndex
     val ghrRecovered = Mux(
       io.recover.bits.isBranch,

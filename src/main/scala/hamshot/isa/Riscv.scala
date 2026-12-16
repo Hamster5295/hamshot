@@ -47,7 +47,6 @@ class DecodeInfo(implicit p: HamshotParameter) extends Bundle {
   val rd       = UInt(5.W)
   val rs1      = UInt(5.W)
   val rs2      = UInt(5.W)
-  val csrAddr  = UInt(12.W)
   val funct3   = UInt(3.W)
   val imm      = UInt(p.XLEN.W)
   val useRs1   = Bool()

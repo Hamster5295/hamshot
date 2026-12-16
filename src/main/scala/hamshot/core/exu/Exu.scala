@@ -207,7 +207,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
           e.info.rd === 1.U
       bpuUpdate.bits.isReturn := e.info.opClass === OpClass.jalr &&
         (e.info.rs1 === 1.U || e.info.rs1 === 5.U)
-      bpuUpdate.bits.retAddr := e.pc + e.len
+      bpuUpdate.bits.isIndirect := e.info.opClass === OpClass.jalr
+      bpuUpdate.bits.retAddr    := e.pc + e.len
     }
 
   def sourcesReady(e: RobEntry): Bool = {
@@ -225,7 +226,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mduRespTake  = mduState === mduRsp && mdu.io.resp.valid
   val fpuRespTake  = fpuState === fpuBusy && fpuRespValid
   val asyncResp    = mduRespTake || fpuRespTake
-  val mduAvailable = mduState === mduIdle || mduRespTake
+  val mduAvailable = mduState === mduIdle
 
   val serialAtHead = headEntry.valid && !headEntry.done &&
     !headEntry.exc &&
@@ -294,9 +295,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
     out
   }
 
-  val e0 = applyLsuResp(issEntry0)
-  val e1 = applyLsuResp(issEntry1)
-
+  val e0               = applyLsuResp(issEntry0)
+  val e1               = applyLsuResp(issEntry1)
   val stage0IsLoad     = issValid0 && e0.info.opClass === OpClass.load
   val stage1IsLoad     = issValid1 && e1.info.opClass === OpClass.load
   val stageLoadBlocked = (stage0IsLoad || stage1IsLoad) && io.lsuLoadFull
@@ -339,9 +339,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val ctrlTarget0 = controlTarget(e0)
   val ctrlTarget1 = controlTarget(e1)
   val mispredict0 = fast0Valid && isCtrlClass(e0.info.opClass) &&
-    (ctrl0 =/= e0.predTaken || (ctrl0 && ctrlTarget0 =/= e0.predTarget))
+    (ctrl0 =/= e0.predTaken || (ctrl0 && ctrlTarget0 =/= e0.targetAddr))
   val mispredict1 = fast1Valid && isCtrlClass(e1.info.opClass) &&
-    (ctrl1 =/= e1.predTaken || (ctrl1 && ctrlTarget1 =/= e1.predTarget))
+    (ctrl1 =/= e1.predTaken || (ctrl1 && ctrlTarget1 =/= e1.targetAddr))
 
   val mduReqFire = s0MduSlow && mduState === mduIdle && mdu.io.req.ready
 

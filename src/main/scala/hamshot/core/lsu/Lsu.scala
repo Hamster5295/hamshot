@@ -25,9 +25,11 @@ class LsuSync extends Bundle {
 }
 
 class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
-  val idx  = UInt(RobConfig.IdxWidth.W)
-  val addr = UInt(32.W)
-  val eff  = UInt(32.W)
+  val idx     = UInt(RobConfig.IdxWidth.W)
+  val addr    = UInt(32.W)
+  val eff     = UInt(32.W)
+  val fwdData = UInt(32.W)
+  val fwdMask = UInt(4.W)
 }
 
 class LsuIO(implicit p: HamshotParameter) extends Bundle {
@@ -51,10 +53,8 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val lateIdx    = Output(UInt(RobConfig.IdxWidth.W))
   val lateData   = Output(UInt(32.W))
 
-  val startValid   = Output(Bool())
-  val startIdx     = Output(UInt(RobConfig.IdxWidth.W))
-  val startFwdData = Output(UInt(32.W))
-  val startFwdMask = Output(UInt(4.W))
+  val startValid = Output(Bool())
+  val startIdx   = Output(UInt(RobConfig.IdxWidth.W))
 
   val memIdle            = Output(Bool())
   val memBusy            = Output(Bool())
@@ -88,6 +88,8 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val reqStrbReg  = RegInit(0.U(4.W))
   val reqValidOut = RegInit(false.B)
   val reqWriteOut = RegInit(false.B)
+  val memFwdData  = RegInit(0.U(32.W))
+  val memFwdMask  = RegInit(0.U(4.W))
 
   val lqDepth   = 8
   val lqEntries = RegInit(
@@ -147,7 +149,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     laneSt(i)    := st
     laneOlder(i) := i.U(RobConfig.IdxWidth.W) < loadDist &&
       st.valid && st.done &&
-      st.info.opClass === OpClass.store && st.stAddr === loadWordAddr
+      st.info.opClass === OpClass.store && st.targetAddr === loadWordAddr
   }
   for (bi <- 0 until 4) {
     val cand  = Wire(Vec(RobConfig.Depth, Bool()))
@@ -155,7 +157,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     for (i <- 0 until RobConfig.Depth) {
       val st = laneSt(i)
       cand(i)  := laneOlder(i) && st.stStrb(bi)
-      level(i) := Cat(cand(i), st.stData(8 * bi + 7, 8 * bi))
+      level(i) := Cat(cand(i), st.result(8 * bi + 7, 8 * bi))
     }
     for (step <- 0 until log2Ceil(RobConfig.Depth)) {
       val width = RobConfig.Depth >> (step + 1)
@@ -227,7 +229,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     idleStoreReq || idleQueuedLoadReq || idleDirectLoadReq
   val directAddr = Mux(
     idleStoreReq,
-    headEntry.stAddr,
+    headEntry.targetAddr,
     Mux(idleQueuedLoadReq, qHead.addr, Cat(loadAddr(31, 2), 0.U(2.W))),
   )
 
@@ -236,9 +238,11 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val loadCompleteNext = idleDirectLoadReq && io.dmem.req.ready
 
   val lqPushEntry = Wire(new LoadQueueEntry)
-  lqPushEntry.idx  := io.reqIdx
-  lqPushEntry.addr := Cat(loadAddr(31, 2), 0.U(2.W))
-  lqPushEntry.eff  := loadAddr
+  lqPushEntry.idx     := io.reqIdx
+  lqPushEntry.addr    := Cat(loadAddr(31, 2), 0.U(2.W))
+  lqPushEntry.eff     := loadAddr
+  lqPushEntry.fwdData := fwdData
+  lqPushEntry.fwdMask := fwdMask
 
   val comp = WireDefault(0.U.asTypeOf(new Completion))
   val sync = WireDefault(0.U.asTypeOf(new LsuSync))
@@ -269,8 +273,8 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val respBytes = Wire(Vec(4, UInt(8.W)))
   for (bi <- 0 until 4) {
     respBytes(bi) := Mux(
-      respEntry.fwdMask(bi),
-      respEntry.fwdData(8 * bi + 7, 8 * bi),
+      memFwdMask(bi),
+      memFwdData(8 * bi + 7, 8 * bi),
       io.dmem.resp.bits.rdata(8 * bi + 7, 8 * bi),
     )
   }
@@ -301,12 +305,10 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.lateValid  :=
     memState === memLoadRsp && io.dmem.resp.valid &&
       !io.dmem.resp.bits.fault
-  io.lateIdx      := memIdx
-  io.lateData     := respLoaded
-  io.startValid   := loadMissStart
-  io.startIdx     := io.reqIdx
-  io.startFwdData := Mux(loadMissStart, fwdData, 0.U)
-  io.startFwdMask := Mux(loadMissStart, fwdMask, 0.U)
+  io.lateIdx    := memIdx
+  io.lateData   := respLoaded
+  io.startValid := loadMissStart
+  io.startIdx   := io.reqIdx
 
   io.memIdle            := memState === memIdle
   io.memBusy            := memState =/= memIdle
@@ -324,7 +326,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.dmem.req.bits.addr :=
     Mux(directReq, directAddr, reqAddrReg)
   io.dmem.req.bits.wdata :=
-    Mux(directReq, headEntry.stData, reqDataReg)
+    Mux(directReq, headEntry.result, reqDataReg)
   io.dmem.req.bits.wstrb :=
     Mux(directReq, headEntry.stStrb, reqStrbReg)
   io.dmem.resp.ready := (memState === memLoadRsp || memState === memStoRsp) &&
@@ -337,19 +339,23 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     when(memState === memIdle) {
       when(storeCommitStart) {
         memIdx       := io.head
-        reqAddrReg   := headEntry.stAddr
-        reqDataReg   := headEntry.stData
+        reqAddrReg   := headEntry.targetAddr
+        reqDataReg   := headEntry.result
         reqStrbReg   := headEntry.stStrb
         nextMemState := Mux(io.dmem.req.ready, memStoRsp, memStoReq)
       }.elsewhen(!lqEmpty) {
         memIdx       := qHead.idx
         memEffAddr   := qHead.eff
         reqAddrReg   := qHead.addr
+        memFwdData   := qHead.fwdData
+        memFwdMask   := qHead.fwdMask
         nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
       }.elsewhen(loadMissStart) {
         memIdx       := io.reqIdx
         memEffAddr   := loadAddr
         reqAddrReg   := Cat(loadAddr(31, 2), 0.U(2.W))
+        memFwdData   := fwdData
+        memFwdMask   := fwdMask
         nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
       }
     }.elsewhen(memState === memLoadReq) {

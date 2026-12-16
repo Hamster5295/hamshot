@@ -135,7 +135,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   csrReadAddr := Mux(
     serialAtHead && headEntry.info.opClass === OpClass.csr,
-    headEntry.info.csrAddr,
+    headEntry.inst(31, 20),
     0.U,
   )
   csr.io.readAddr := csrReadAddr
@@ -188,9 +188,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     csrPendingResult := csrOld
     csrPendingNextPc := headEntry.pc + headEntry.len
     csrPendingExc    := !csrLegal
-    csrPendingTval   := headEntry.raw
+    csrPendingTval   := headEntry.inst
     csrPendingWrite  := csrLegal && csrDoWrite
-    csrPendingAddr   := headEntry.info.csrAddr
+    csrPendingAddr   := headEntry.inst(31, 20)
     csrPendingData   := csrNew
   }
   when(mretNow) {
@@ -228,17 +228,24 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     trapValid     := true.B
     trapInterrupt := false.B
     trapCause     := headEntry.cause
-    trapTval      := headEntry.tval
+    trapTval      := headEntry.result
     trapEpc       := headEntry.pc
-    trapInst      := headEntry.raw
+    trapInst      := headEntry.inst
   }.elsewhen(storeFaultTrap) {
     val st = rob(lsu.io.storeIdx)
     trapValid     := true.B
     trapInterrupt := false.B
     trapCause     := TrapCause.StoreAccessFault.U
-    trapTval      := st.stEffAddr
-    trapEpc       := st.pc
-    trapInst      := st.raw
+    trapTval      := Cat(
+      st.targetAddr(31, 2),
+      Mux(
+        st.stStrb(0),
+        0.U(2.W),
+        Mux(st.stStrb(1), 1.U(2.W), Mux(st.stStrb(2), 2.U(2.W), 3.U(2.W))),
+      ),
+    )
+    trapEpc  := st.pc
+    trapInst := st.inst
   }.elsewhen(irqTake) {
     trapValid     := true.B
     trapInterrupt := true.B
@@ -289,8 +296,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       trace.inst  := headEntry.inst
       when(headEntry.info.opClass === OpClass.store) {
         trace.store     := true.B
-        trace.storeAddr := headEntry.stAddr
-        trace.storeData := headEntry.stData
+        trace.storeAddr := headEntry.targetAddr
+        trace.storeData := headEntry.result
         trace.storeStrb := headEntry.stStrb
       }.otherwise {
         trace.regWrite :=
@@ -420,25 +427,25 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.lsuBypassHit          := lsu.io.bypassHit
   exu.io.lsuBypassData         := lsu.io.bypassData
   // --- ROB module wiring ---
-  robUnit.io.disp1       := frontend.io.disp1
-  robUnit.io.disp2       := frontend.io.disp2
-  robUnit.io.firstSerial := frontend.io.firstSerial
-  robUnit.io.allocEntry0 := frontend.io.allocEntry0
-  robUnit.io.allocEntry1 := frontend.io.allocEntry1
-  robUnit.io.intReadAddr := frontend.io.intReadAddr
-  robUnit.io.fpReadAddr  := frontend.io.fpReadAddr
-  robUnit.io.comp        := comp
-  robUnit.io.startValid  := lsu.io.startValid || exu.io.startValid
-  robUnit.io.startIdx    :=
-    Mux(lsu.io.startValid, lsu.io.startIdx, exu.io.startIdx)
-  robUnit.io.startFwdData   := lsu.io.startFwdData
-  robUnit.io.startFwdMask   := lsu.io.startFwdMask
+  robUnit.io.disp1          := frontend.io.disp1
+  robUnit.io.disp2          := frontend.io.disp2
+  robUnit.io.firstSerial    := frontend.io.firstSerial
+  robUnit.io.allocEntry0    := frontend.io.allocEntry0
+  robUnit.io.allocEntry1    := frontend.io.allocEntry1
+  robUnit.io.intReadAddr    := frontend.io.intReadAddr
+  robUnit.io.fpReadAddr     := frontend.io.fpReadAddr
+  robUnit.io.comp           := comp
+  robUnit.io.startValid     := lsu.io.startValid
+  robUnit.io.startIdx       := lsu.io.startIdx
+  robUnit.io.startValidExu  := exu.io.startValid
+  robUnit.io.startIdxExu    := exu.io.startIdx
   robUnit.io.trapValid      := trapValid
   robUnit.io.trapPc         := csr.io.trapPc
   robUnit.io.branchFlush    := branchFlush
   robUnit.io.branchFlushIdx := branchFlushIdx
   robUnit.io.storeRetire    := storeRetire
   robUnit.io.storeRetireIdx := lsu.io.storeIdx
+  robUnit.io.mretPc         := csr.io.mretPc
 
   // --- LSU module wiring ---
   io.dmem <> lsu.io.dmem

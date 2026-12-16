@@ -46,7 +46,6 @@ class RobEntry(implicit p: HamshotParameter) extends Bundle {
 
   val pc   = UInt(32.W)
   val inst = UInt(32.W)
-  val raw  = UInt(32.W)
   val len  = UInt(3.W)
   val info = new DecodeInfo
 
@@ -69,24 +68,16 @@ class RobEntry(implicit p: HamshotParameter) extends Bundle {
 
   val result = UInt(32.W)
   val fflags = UInt(5.W)
-  val nextPc = UInt(32.W)
   val taken  = Bool()
 
   val exc   = Bool()
   val cause = UInt(6.W)
-  val tval  = UInt(32.W)
 
-  val store     = Bool()
-  val stAddr    = UInt(32.W)
-  val stData    = UInt(32.W)
-  val stStrb    = UInt(4.W)
-  val stEffAddr = UInt(32.W)
-
-  val fwdData = UInt(32.W)
-  val fwdMask = UInt(4.W)
+  val store      = Bool()
+  val targetAddr = UInt(32.W)
+  val stStrb     = UInt(4.W)
 
   val predTaken    = Bool()
-  val predTarget   = UInt(32.W)
   val predBhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
 }
 
