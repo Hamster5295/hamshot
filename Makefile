@@ -55,17 +55,24 @@ APP ?= dummy
 APP_DIR = $(SIM_DIR)/app/$(APP)
 APP_ELF = $(SIM_DIR)/app/build/$(APP)/$(APP).elf
 
+# Simulator flags forwarded through the app Makefiles to sim/Makefile.
+DIFF ?= 1
+CYCLES ?=
+VERBOSE ?=
+STATS ?=
+SIM_MAKE_FLAGS = DIFF=$(DIFF) CYCLES=$(CYCLES) VERBOSE=$(VERBOSE) STATS=$(STATS)
+
 sim: verilog-sim
-	@$(MAKE) -C $(APP_DIR) sim
+	@$(MAKE) -C $(APP_DIR) sim $(SIM_MAKE_FLAGS)
 
 wave: verilog-sim
-	@$(MAKE) -C $(APP_DIR) wave
+	@$(MAKE) -C $(APP_DIR) wave $(SIM_MAKE_FLAGS)
 
 header: verilog-sim
-	@$(MAKE) -C $(SIM_DIR) header
+	@$(MAKE) -C $(SIM_DIR) header $(SIM_MAKE_FLAGS)
 
 gdb-server: verilog-sim
-	@$(MAKE) -C $(SIM_DIR) gdb-server
+	@$(MAKE) -C $(SIM_DIR) gdb-server $(SIM_MAKE_FLAGS)
 
 GDB ?= riscv64-unknown-elf-gdb
 

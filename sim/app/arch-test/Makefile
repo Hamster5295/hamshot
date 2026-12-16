@@ -33,11 +33,14 @@ image: act-elfs
 	@mkdir -p $(BUILD_DIR)
 	$(OBJCOPY) -O binary $(ACT_ELF) $(BUILD_DIR)/arch-test.bin
 
+SIM_FLAGS = $(if $(DIFF),DIFF=$(DIFF)) $(if $(CYCLES),CYCLES=$(CYCLES)) \
+            $(if $(VERBOSE),VERBOSE=$(VERBOSE)) $(if $(STATS),STATS=$(STATS))
+
 sim: image
-	@$(MAKE) -C ../.. sim APP_DIR=$(SIM_APP)
+	@$(MAKE) -C ../.. sim APP_DIR=$(SIM_APP) $(SIM_FLAGS)
 
 wave: image
-	@$(MAKE) -C ../.. wave APP_DIR=$(SIM_APP)
+	@$(MAKE) -C ../.. wave APP_DIR=$(SIM_APP) $(SIM_FLAGS)
 
 run-all: act-elfs
 	@$(MAKE) -C ../.. build

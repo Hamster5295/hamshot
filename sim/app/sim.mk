@@ -4,11 +4,14 @@ OBJ_DIR = $(BUILD_DIR)/$(TARGET)
 IMAGE = $(OBJ_DIR)/$(TARGET)
 $(shell mkdir -p $(OBJ_DIR))
 
+SIM_FLAGS = $(if $(DIFF),DIFF=$(DIFF)) $(if $(CYCLES),CYCLES=$(CYCLES)) \
+            $(if $(VERBOSE),VERBOSE=$(VERBOSE)) $(if $(STATS),STATS=$(STATS))
+
 sim: image
-	@$(MAKE) -C ../.. sim APP_DIR=$(abspath $(IMAGE)).bin
+	@$(MAKE) -C ../.. sim APP_DIR=$(abspath $(IMAGE)).bin $(SIM_FLAGS)
 
 wave: image
-	@$(MAKE) -C ../.. wave APP_DIR=$(abspath $(IMAGE)).bin
+	@$(MAKE) -C ../.. wave APP_DIR=$(abspath $(IMAGE)).bin $(SIM_FLAGS)
 
 clean:
 	@echo Removing build directory
