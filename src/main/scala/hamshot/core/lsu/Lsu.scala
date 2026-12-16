@@ -207,28 +207,13 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.storeFault         := storeFault
   io.storeIdx           := memIdx
 
-  io.dmem.req.valid      := false.B
-  io.dmem.req.bits.write := false.B
-  io.dmem.req.bits.addr  := 0.U
-  io.dmem.req.bits.wdata := 0.U
-  io.dmem.req.bits.wstrb := 0.U
-  io.dmem.resp.ready     := false.B
-
-  when(memState === memLoadReq) {
-    io.dmem.req.valid      := true.B
-    io.dmem.req.bits.write := false.B
-    io.dmem.req.bits.addr  := reqAddrReg
-  }.elsewhen(memState === memLoadRsp) {
-    io.dmem.resp.ready := !io.branchFlush
-  }.elsewhen(memState === memStoReq) {
-    io.dmem.req.valid      := true.B
-    io.dmem.req.bits.write := true.B
-    io.dmem.req.bits.addr  := reqAddrReg
-    io.dmem.req.bits.wdata := reqDataReg
-    io.dmem.req.bits.wstrb := reqStrbReg
-  }.elsewhen(memState === memStoRsp) {
-    io.dmem.resp.ready := !io.branchFlush
-  }
+  io.dmem.req.valid      := memState === memLoadReq || memState === memStoReq
+  io.dmem.req.bits.write := memState === memStoReq
+  io.dmem.req.bits.addr  := reqAddrReg
+  io.dmem.req.bits.wdata := reqDataReg
+  io.dmem.req.bits.wstrb := reqStrbReg
+  io.dmem.resp.ready := (memState === memLoadRsp || memState === memStoRsp) &&
+    !io.branchFlush
 
   when(io.trapValid) {
     memState := memIdle

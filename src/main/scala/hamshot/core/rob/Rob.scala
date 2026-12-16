@@ -218,11 +218,40 @@ class Rob(implicit p: HamshotParameter) extends Module {
       }
     }
 
+    def wakeupEntry(in: RobEntry): RobEntry = {
+      val out = WireDefault(in)
+      for (k <- 0 until 3) {
+        when(io.comp(k).valid && !io.comp(k).exc) {
+          when(!in.src1Ready && in.src1Tag === io.comp(k).idx) {
+            out.src1Ready := true.B
+            out.src1Val   := io.comp(k).result
+          }
+          when(!in.src2Ready && in.src2Tag === io.comp(k).idx) {
+            out.src2Ready := true.B
+            out.src2Val   := io.comp(k).result
+          }
+          when(!in.fpSrc1Ready && in.fpSrc1Tag === io.comp(k).idx) {
+            out.fpSrc1Ready := true.B
+            out.fpSrc1Val   := io.comp(k).result
+          }
+          when(!in.fpSrc2Ready && in.fpSrc2Tag === io.comp(k).idx) {
+            out.fpSrc2Ready := true.B
+            out.fpSrc2Val   := io.comp(k).result
+          }
+          when(!in.fpSrc3Ready && in.fpSrc3Tag === io.comp(k).idx) {
+            out.fpSrc3Ready := true.B
+            out.fpSrc3Val   := io.comp(k).result
+          }
+        }
+      }
+      out
+    }
+
     when(io.disp1) {
-      rob(tail) := io.allocEntry0
+      rob(tail) := wakeupEntry(io.allocEntry0)
     }
     when(io.disp2) {
-      rob(tailNext) := io.allocEntry1
+      rob(tailNext) := wakeupEntry(io.allocEntry1)
     }
     when(io.startValid) {
       rob(io.startIdx).issued  := true.B

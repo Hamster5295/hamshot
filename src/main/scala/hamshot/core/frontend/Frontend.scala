@@ -122,18 +122,6 @@ class Frontend(implicit p: HamshotParameter) extends Module {
         when(io.robEntries(map.id).done) {
           src.ready := true.B
           src.value := io.robEntries(map.id).result
-        }.elsewhen(io.comp(0).valid && !io.comp(0).exc &&
-          io.comp(0).idx === map.id) {
-          src.ready := true.B
-          src.value := io.comp(0).result
-        }.elsewhen(io.comp(1).valid && !io.comp(1).exc &&
-          io.comp(1).idx === map.id) {
-          src.ready := true.B
-          src.value := io.comp(1).result
-        }.elsewhen(io.comp(2).valid && !io.comp(2).exc &&
-          io.comp(2).idx === map.id) {
-          src.ready := true.B
-          src.value := io.comp(2).result
         }
       }
     }
@@ -154,18 +142,6 @@ class Frontend(implicit p: HamshotParameter) extends Module {
         when(io.robEntries(map.id).done) {
           src.ready := true.B
           src.value := io.robEntries(map.id).result
-        }.elsewhen(io.comp(0).valid && !io.comp(0).exc &&
-          io.comp(0).idx === map.id) {
-          src.ready := true.B
-          src.value := io.comp(0).result
-        }.elsewhen(io.comp(1).valid && !io.comp(1).exc &&
-          io.comp(1).idx === map.id) {
-          src.ready := true.B
-          src.value := io.comp(1).result
-        }.elsewhen(io.comp(2).valid && !io.comp(2).exc &&
-          io.comp(2).idx === map.id) {
-          src.ready := true.B
-          src.value := io.comp(2).result
         }
       }
     }
