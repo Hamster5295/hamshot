@@ -291,6 +291,20 @@ class Exu(implicit p: HamshotParameter) extends Module {
         out.src2Ready := true.B
         out.src2Val   := io.lsuLateData
       }
+      if (p.ExtF) {
+        when(!in.fpSrc1Ready && in.fpSrc1Tag === io.lsuLateIdx) {
+          out.fpSrc1Ready := true.B
+          out.fpSrc1Val   := io.lsuLateData
+        }
+        when(!in.fpSrc2Ready && in.fpSrc2Tag === io.lsuLateIdx) {
+          out.fpSrc2Ready := true.B
+          out.fpSrc2Val   := io.lsuLateData
+        }
+        when(!in.fpSrc3Ready && in.fpSrc3Tag === io.lsuLateIdx) {
+          out.fpSrc3Ready := true.B
+          out.fpSrc3Val   := io.lsuLateData
+        }
+      }
     }
     out
   }
