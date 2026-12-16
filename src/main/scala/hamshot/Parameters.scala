@@ -45,8 +45,21 @@ case class GshareParameters(
   val GhrWidth: Int = log2Ceil(Depth)
 }
 
+case class RetAddrStackParameters(
+    val Depth: Int = 8,
+) {
+  require(
+    Depth >= 2 && (Depth & (Depth - 1)) == 0,
+    "RAS depth must be a power of 2",
+  )
+
+  val IndexWidth: Int = log2Ceil(Depth)
+  val PtrWidth:   Int = IndexWidth + 1
+}
+
 case class BranchParameters(
-    val Enabled:   Boolean = true,
-    val TargetBuf: TargetBufferParameters = TargetBufferParameters(),
-    val Gshare:    GshareParameters = GshareParameters(),
+    val Enabled:      Boolean = true,
+    val TargetBuf:    TargetBufferParameters = TargetBufferParameters(),
+    val Gshare:       GshareParameters = GshareParameters(),
+    val RetAddrStack: RetAddrStackParameters = RetAddrStackParameters(),
 )

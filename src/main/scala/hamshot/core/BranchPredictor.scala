@@ -21,6 +21,7 @@ class BpuUpdate(implicit p: HamshotParameter) extends Bundle {
   val isBranch = Bool()
   val isCall   = Bool()
   val isReturn = Bool()
+  val retAddr  = UInt(32.W)
   val bhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
 }
 
@@ -40,7 +41,8 @@ class BtbEntry(implicit p: HamshotParameter) extends Bundle {
   *   that query; it must be carried with the instruction and returned in
   *   `update` so the counter is trained at the index that was read.
   * - `update` is sampled on the rising clock edge and reports resolved control
-  *   flow, including not-taken branches and call/return classification.
+  *   flow, including not-taken branches and call/return classification. Calls
+  *   push `retAddr` onto the RAS and returns pop it.
   */
 class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
   val query      = Input(Vec(2, new BpuQuery))
@@ -54,14 +56,16 @@ class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
   * The BTB is a direct-mapped, asynchronous-read Chisel `Mem` so the lookup
   * remains combinational. A separate resettable valid vector initializes the
   * memory entries for simulation and reset. The saturating direction counters
-  * are indexed by PC XOR speculative global branch history (gshare). BTB and
-  * gshare sizes and counter width come from `HamshotParameter.Branch`.
+  * are indexed by PC XOR speculative global branch history (gshare). BTB,
+  * gshare, and return-address-stack parameters come from
+  * `HamshotParameter.Branch`.
   */
 class BranchPredictor(implicit p: HamshotParameter) extends Module {
   val io = IO(new BranchPredictorIO)
 
   val btbParam    = p.Branch.TargetBuf
   val gshareParam = p.Branch.Gshare
+  val rasParam    = p.Branch.RetAddrStack
 
   if (p.Branch.Enabled) {
     val btb      = Mem(btbParam.Depth, new BtbEntry)
@@ -70,6 +74,13 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       .U(gshareParam.RecordWidth.W)
     val bht = RegInit(VecInit(Seq.fill(gshareParam.Depth)(initCnt)))
     val ghr = RegInit(0.U(gshareParam.GhrWidth.W))
+
+    val ras       = Mem(rasParam.Depth, UInt(32.W))
+    val rasPtr    = RegInit(0.U(rasParam.PtrWidth.W))
+    val rasEmpty  = rasPtr === 0.U
+    val rasFull   = rasPtr(rasParam.PtrWidth - 1)
+    val rasTopIdx = (rasPtr - 1.U)(rasParam.IndexWidth - 1, 0)
+    val rasTop    = ras.read(rasTopIdx)
 
     def btbIndex(pc: UInt):    UInt = pc(btbParam.IndexWidth + 1, 2)
     def btbTag(pc:   UInt):    UInt = pc(31, btbParam.IndexWidth + 2)
@@ -83,17 +94,26 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       val bhtIdx  = gshareIndex(io.query(i).pc)
       val counter = bht(bhtIdx)
 
+      val normalTarget = Mux(hit, entry.target, io.query(i).pc)
+      val returnTarget = hit && entry.isReturn && !rasEmpty
       io.prediction(i).taken :=
         hit && (!entry.isBranch || counter(gshareParam.RecordWidth - 1))
       io.prediction(i).target := Mux(
-        hit,
-        entry.target,
-        io.query(i).pc,
+        returnTarget,
+        rasTop,
+        normalTarget,
       )
       io.prediction(i).bhtIndex := bhtIdx
     }
 
     when(io.update.valid) {
+      when(io.update.bits.isCall && !rasFull) {
+        ras.write(rasPtr(rasParam.IndexWidth - 1, 0), io.update.bits.retAddr)
+        rasPtr := rasPtr + 1.U
+      }.elsewhen(io.update.bits.isReturn && !rasEmpty) {
+        rasPtr := rasPtr - 1.U
+      }
+
       when(io.update.bits.isBranch) {
         val idx    = io.update.bits.bhtIndex
         val oldCnt = bht(idx)

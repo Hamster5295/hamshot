@@ -464,6 +464,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       bpuUpdate.bits.isCall := (e0.info.opClass === OpClass.jal || e0.info.opClass === OpClass.jalr) && e0.info.rd === 1.U
       bpuUpdate.bits.isReturn := e0.info.opClass === OpClass.jalr &&
         (e0.info.rs1 === 1.U || e0.info.rs1 === 5.U)
+      bpuUpdate.bits.retAddr := e0.pc + e0.len
     }
   }
   when(fast1Valid) {
@@ -490,6 +491,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       bpuUpdate.bits.isCall := (e1.info.opClass === OpClass.jal || e1.info.opClass === OpClass.jalr) && e1.info.rd === 1.U
       bpuUpdate.bits.isReturn := e1.info.opClass === OpClass.jalr &&
         (e1.info.rs1 === 1.U || e1.info.rs1 === 5.U)
+      bpuUpdate.bits.retAddr := e1.pc + e1.len
     }
   }
   when(loadMisal) {
