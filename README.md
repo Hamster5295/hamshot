@@ -9,7 +9,7 @@ software platform.
 Initialize the required submodules before building:
 
 ```sh
-git submodule update --init sim/lib/spike sim/app/riscv-arch-test
+git submodule update --init sim/lib/spike sim/lib/mini-gdbstub sim/app/riscv-arch-test
 ```
 
 ## Quick start
@@ -27,6 +27,16 @@ Generate an FST waveform at `sim/app/build/dummy/dummy.fst`:
 
 ```sh
 make wave APP=dummy
+```
+
+Debug with GDB over the built-in stub (`127.0.0.1:5555`):
+
+```sh
+# Terminal 1
+make gdb-server
+
+# Terminal 2
+make gdb APP=dummy
 ```
 
 Export SystemVerilog to `sim/rtl` and run a generic Yosys synthesis:

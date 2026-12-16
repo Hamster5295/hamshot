@@ -17,6 +17,25 @@ uint8_t Memory::peek8(uint32_t addr) const {
   return ram_[addr - kResetVector];
 }
 
+bool Memory::debugMapped(uint32_t addr) const {
+  return isRam(addr) || isClint(addr);
+}
+
+uint8_t Memory::debugRead8(uint32_t addr) const {
+  if (isRam(addr))
+    return ram_[addr - kResetVector];
+  if (isClint(addr))
+    return clint_[addr - kClintBase];
+  return 0;
+}
+
+void Memory::debugWrite8(uint32_t addr, uint8_t value) {
+  if (isRam(addr))
+    ram_[addr - kResetVector] = value;
+  else if (isClint(addr))
+    clint_[addr - kClintBase] = value;
+}
+
 bool Memory::loadImage(const std::string &path, std::string &error) {
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   if (!file) {

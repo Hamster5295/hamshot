@@ -1,0 +1,426 @@
+#include "emu.h"
+
+#include "VHamshot.h"
+#include "debug.h"
+#include "memory.h"
+#include "spike_diff.h"
+#include "verilated.h"
+
+#ifdef ENABLE_TRACE
+#include "verilated_fst_c.h"
+#endif
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+
+namespace {
+
+struct Emulator {
+  Memory memory;
+  std::unique_ptr<SpikeDiff> difftest;
+  std::unique_ptr<VerilatedContext> context;
+  std::unique_ptr<VHamshot> top;
+#ifdef ENABLE_TRACE
+  std::unique_ptr<VerilatedFstC> tracer;
+#endif
+
+  bool initialized = false;
+  bool stop        = false;
+  bool failed      = false;
+  bool halted      = false;
+  int result       = 0;
+  uint64_t retired = 0;
+  uint64_t cycles  = 0;
+  uint64_t branches = 0;
+  uint64_t branch_misses = 0;
+  std::string error;
+
+  bool imem_pending = false;
+  uint32_t imem_data = 0;
+  bool imem_fault    = false;
+  bool dmem_pending  = false;
+  uint32_t dmem_data = 0;
+  bool dmem_fault    = false;
+
+  void clearInputs() {
+    top->io_imem_req_ready        = 0;
+    top->io_imem_resp_valid       = 0;
+    top->io_imem_resp_bits_inst   = 0;
+    top->io_imem_resp_bits_fault  = 0;
+    top->io_dmem_req_ready        = 0;
+    top->io_dmem_resp_valid       = 0;
+    top->io_dmem_resp_bits_rdata  = 0;
+    top->io_dmem_resp_bits_fault  = 0;
+    top->io_interrupts_software   = 0;
+    top->io_interrupts_timer      = 0;
+    top->io_interrupts_external   = 0;
+  }
+
+  void dumpTrace() {
+#ifdef ENABLE_TRACE
+    if (tracer)
+      tracer->dump(context->time());
+#endif
+  }
+
+  DutState readState() {
+    DutState state{};
+    state.pc = top->io_state_pc;
+#define READ_REG(n) state.regs[n] = top->io_state_regs_##n
+    READ_REG(0);
+    READ_REG(1);
+    READ_REG(2);
+    READ_REG(3);
+    READ_REG(4);
+    READ_REG(5);
+    READ_REG(6);
+    READ_REG(7);
+    READ_REG(8);
+    READ_REG(9);
+    READ_REG(10);
+    READ_REG(11);
+    READ_REG(12);
+    READ_REG(13);
+    READ_REG(14);
+    READ_REG(15);
+    READ_REG(16);
+    READ_REG(17);
+    READ_REG(18);
+    READ_REG(19);
+    READ_REG(20);
+    READ_REG(21);
+    READ_REG(22);
+    READ_REG(23);
+    READ_REG(24);
+    READ_REG(25);
+    READ_REG(26);
+    READ_REG(27);
+    READ_REG(28);
+    READ_REG(29);
+    READ_REG(30);
+    READ_REG(31);
+#undef READ_REG
+    state.mstatus  = top->io_state_csrs_mstatus;
+    state.misa     = top->io_state_csrs_misa;
+    state.mie      = top->io_state_csrs_mie;
+    state.mtvec    = top->io_state_csrs_mtvec;
+    state.mscratch = top->io_state_csrs_mscratch;
+    state.mepc     = top->io_state_csrs_mepc;
+    state.mcause   = top->io_state_csrs_mcause;
+    state.mtval    = top->io_state_csrs_mtval;
+    state.mip      = top->io_state_csrs_mip;
+    return state;
+  }
+
+  void stepCycle(bool verbose) {
+    top->clock = 0;
+
+    top->io_imem_req_ready       = !imem_pending;
+    top->io_imem_resp_valid      = imem_pending;
+    top->io_imem_resp_bits_inst  = imem_data;
+    top->io_imem_resp_bits_fault = imem_fault;
+
+    top->io_dmem_req_ready       = !dmem_pending;
+    top->io_dmem_resp_valid      = dmem_pending;
+    top->io_dmem_resp_bits_rdata = dmem_data;
+    top->io_dmem_resp_bits_fault = dmem_fault;
+
+    top->io_interrupts_software = memory.irqSoftware();
+    top->io_interrupts_timer    = memory.irqTimer();
+    top->io_interrupts_external = memory.irqExternal();
+
+    top->eval();
+
+    if (top->io_stats_branch)
+      branches++;
+    if (top->io_stats_branchMiss)
+      branch_misses++;
+
+    const bool imem_req_fire =
+        top->io_imem_req_valid && top->io_imem_req_ready;
+    const bool imem_resp_fire =
+        top->io_imem_resp_valid && top->io_imem_resp_ready;
+    const bool dmem_req_fire = top->io_dmem_req_valid && top->io_dmem_req_ready;
+    const bool dmem_resp_fire =
+        top->io_dmem_resp_valid && top->io_dmem_resp_ready;
+
+    CommitRecord records[2];
+    int num_records = 0;
+    if (top->io_sim_valid) {
+      CommitRecord &record = records[num_records++];
+      record.pc          = top->io_sim_pc;
+      record.inst        = top->io_sim_inst;
+      record.reg_write   = top->io_sim_regWrite;
+      record.rd          = top->io_sim_rd;
+      record.wdata       = top->io_sim_wdata;
+      record.trap        = top->io_sim_trap;
+      record.interrupt   = top->io_sim_interrupt;
+      record.store       = top->io_sim_store;
+      record.store_addr  = top->io_sim_storeAddr;
+      record.store_data  = top->io_sim_storeData;
+      record.store_strb  = static_cast<uint8_t>(top->io_sim_storeStrb);
+    }
+    if (top->io_sim_valid1) {
+      CommitRecord &record = records[num_records++];
+      record.pc          = top->io_sim_pc1;
+      record.inst        = top->io_sim_inst1;
+      record.reg_write   = top->io_sim_regWrite1;
+      record.rd          = top->io_sim_rd1;
+      record.wdata       = top->io_sim_wdata1;
+      record.trap        = false;
+      record.interrupt   = false;
+      record.store       = top->io_sim_store1;
+      record.store_addr  = top->io_sim_storeAddr1;
+      record.store_data  = top->io_sim_storeData1;
+      record.store_strb  = static_cast<uint8_t>(top->io_sim_storeStrb1);
+    }
+
+    for (int r = 0; r < num_records; r++) {
+      const CommitRecord &record = records[r];
+      if (verbose) {
+        std::fprintf(stdout,
+                     "cyc %llu pc=0x%08x inst=0x%08x trap=%d irq=%d "
+                     "reg=%d x%u=0x%08x\n",
+                     static_cast<unsigned long long>(cycles), record.pc,
+                     record.inst, record.trap, record.interrupt,
+                     record.reg_write, record.rd, record.wdata);
+      }
+      retired++;
+    }
+
+    bool next_imem_pending  = imem_pending;
+    uint32_t next_imem_data = imem_data;
+    bool next_imem_fault    = imem_fault;
+    if (imem_resp_fire)
+      next_imem_pending = false;
+    if (imem_req_fire) {
+      bool fault = false;
+      next_imem_data    = memory.fetch(top->io_imem_req_bits_addr, fault);
+      next_imem_fault   = fault;
+      next_imem_pending = true;
+    }
+
+    bool next_dmem_pending  = dmem_pending;
+    uint32_t next_dmem_data = dmem_data;
+    bool next_dmem_fault    = dmem_fault;
+    if (dmem_resp_fire)
+      next_dmem_pending = false;
+    if (dmem_req_fire) {
+      const uint32_t addr = top->io_dmem_req_bits_addr;
+      if (top->io_dmem_req_bits_write) {
+        next_dmem_fault =
+            memory.write(addr, top->io_dmem_req_bits_wdata,
+                         static_cast<uint8_t>(top->io_dmem_req_bits_wstrb),
+                         stop, result);
+        next_dmem_data = 0;
+      } else {
+        bool fault = false;
+        next_dmem_data  = memory.read(addr, fault);
+        next_dmem_fault = fault;
+      }
+      next_dmem_pending = true;
+    }
+
+    top->clock = 1;
+    top->eval();
+    dumpTrace();
+
+    if (num_records > 0 && difftest) {
+      for (int r = 0; r < num_records && !failed; r++) {
+        if (records[r].interrupt) {
+          failed = true;
+          error  = "interrupt trap cannot be compared with Spike in this "
+                   "testbench";
+        } else if (!difftest->step(records[r], memory, error)) {
+          failed = true;
+        }
+      }
+      if (!failed) {
+        const DutState state = readState();
+        if (!difftest->compare(state, error))
+          failed = true;
+      }
+    }
+
+    top->clock = 0;
+    imem_pending = next_imem_pending;
+    imem_data    = next_imem_data;
+    imem_fault   = next_imem_fault;
+    dmem_pending = next_dmem_pending;
+    dmem_data    = next_dmem_data;
+    dmem_fault   = next_dmem_fault;
+    context->timeInc(1);
+    cycles++;
+  }
+};
+
+std::unique_ptr<Emulator> emu;
+
+} // namespace
+
+bool emu_init(const std::string &trace_path, std::string &error_out) {
+  emu = std::make_unique<Emulator>();
+  emu->context = std::make_unique<VerilatedContext>();
+  emu->top     = std::make_unique<VHamshot>(emu->context.get());
+  emu->top->clock = 0;
+  emu->top->reset = 1;
+  emu->clearInputs();
+
+#ifdef ENABLE_TRACE
+  if (!trace_path.empty()) {
+    emu->context->traceEverOn(true);
+    emu->tracer = std::make_unique<VerilatedFstC>();
+    emu->top->trace(emu->tracer.get(), 99);
+    emu->tracer->open(trace_path.c_str());
+  }
+#else
+  if (!trace_path.empty()) {
+    error_out = "waveform requested, but emulator was built without tracing";
+    return false;
+  }
+#endif
+
+  for (int i = 0; i < 4; i++) {
+    emu->top->clock = 1;
+    emu->top->eval();
+    emu->dumpTrace();
+    emu->top->clock = 0;
+    emu->top->eval();
+    emu->context->timeInc(1);
+  }
+  emu->top->reset = 0;
+  emu->initialized = true;
+  return true;
+}
+
+bool emu_load_image(const std::string &path, std::string &error_out) {
+  return emu->memory.loadImage(path, error_out);
+}
+
+bool emu_enable_difftest(std::string &error_out) {
+  emu->difftest = std::make_unique<SpikeDiff>();
+  return emu->difftest->init(emu->memory.ram(), error_out);
+}
+
+void emu_reset() {}
+
+bool emu_step_cycle() {
+  if (!emu || !emu->initialized || emu->failed)
+    return false;
+  if (emu->stop || emu->halted)
+    return false;
+  emu->stepCycle(false);
+  return true;
+}
+
+bool emu_step_instruction() {
+  if (!emu || !emu->initialized || emu->failed || emu->stop || emu->halted)
+    return false;
+  const uint64_t before = emu->retired;
+  while (emu->retired == before && !emu->failed && !emu->stop && !emu->halted) {
+    emu->stepCycle(false);
+  }
+  return emu->retired != before;
+}
+
+bool emu_run(const std::string &image, const EmuRunOptions &options,
+             std::string &error_out) {
+  if (!emu_load_image(image, error_out))
+    return false;
+  if (options.difftest && !emu_enable_difftest(error_out))
+    return false;
+  while (!emu->stop && !emu->failed && emu->cycles < options.max_cycles)
+    emu->stepCycle(options.verbose);
+
+  if (!emu->failed && !emu->stop) {
+    emu->failed = true;
+    emu->error  = "cycle limit or halt reached without result write";
+  }
+  if (!emu->failed && emu->result != 0) {
+    emu->failed = true;
+    emu->error  = "program returned non-zero";
+  }
+  if (!emu->failed && options.difftest) {
+    if (!emu->difftest->compareMemory(emu->memory, emu->error))
+      emu->failed = true;
+  }
+  error_out = emu->error;
+  return !emu->failed;
+}
+
+int emu_finish() {
+  if (!emu)
+    return 0;
+#ifdef ENABLE_TRACE
+  if (emu->tracer) {
+    emu->tracer->close();
+  }
+#endif
+  if (emu->top)
+    emu->top->final();
+  return emu->failed ? 1 : 0;
+}
+
+void emu_set_halted(bool halt) { emu->halted = halt; }
+bool emu_is_halted() { return emu && (emu->halted || emu->stop || emu->failed); }
+bool emu_should_stop() { return emu_is_halted(); }
+bool emu_failed() { return emu && emu->failed; }
+const std::string &emu_error() { return emu->error; }
+uint32_t emu_pc() { return emu->top->io_state_pc; }
+uint32_t emu_reg(int regno) {
+  if (regno <= 0)
+    return 0;
+  switch (regno) {
+#define REG(n)                                                                 \
+  case n:                                                                      \
+    return emu->top->io_state_regs_##n
+    REG(1);
+    REG(2);
+    REG(3);
+    REG(4);
+    REG(5);
+    REG(6);
+    REG(7);
+    REG(8);
+    REG(9);
+    REG(10);
+    REG(11);
+    REG(12);
+    REG(13);
+    REG(14);
+    REG(15);
+    REG(16);
+    REG(17);
+    REG(18);
+    REG(19);
+    REG(20);
+    REG(21);
+    REG(22);
+    REG(23);
+    REG(24);
+    REG(25);
+    REG(26);
+    REG(27);
+    REG(28);
+    REG(29);
+    REG(30);
+    REG(31);
+#undef REG
+  }
+  return 0;
+}
+uint64_t emu_cycles() { return emu->cycles; }
+uint64_t emu_retired() { return emu->retired; }
+uint64_t emu_branches() { return emu->branches; }
+uint64_t emu_branch_misses() { return emu->branch_misses; }
+bool emu_mem_mapped(uint32_t addr) { return emu->memory.debugMapped(addr); }
+uint8_t emu_read_mem(uint32_t addr) { return emu->memory.debugRead8(addr); }
+bool emu_write_mem(uint32_t addr, uint8_t value) {
+  if (!emu->memory.debugMapped(addr))
+    return false;
+  emu->memory.debugWrite8(addr, value);
+  return true;
+}

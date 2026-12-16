@@ -23,13 +23,13 @@ SIMFLAGS += --verbose
 endif
 
 LIB = lib
-LIB_LIST += libriscv.so
+LIB_LIST += libgdbstub.a libriscv.so
 LIBS = $(addprefix $(LIB_DIR)/, $(LIB_LIST))
 
-CFLAGS += $(addprefix -I, $(abspath $(OBJ_DIR)) $(abspath src) $(abspath include) $(abspath lib/spike/build/include))
+CFLAGS += $(addprefix -I, $(abspath $(OBJ_DIR)) $(abspath src) $(abspath include) $(abspath lib/spike/build/include) $(abspath lib/mini-gdbstub/include))
 CFLAGS += -std=c++17 -O2 -Wno-write-strings
 LDFLAGS += $(addprefix -L, $(abspath $(LIB_DIR)))
-LDFLAGS += -Wl,-rpath,$(abspath $(LIB_DIR)) -lriscv
+LDFLAGS += -Wl,-rpath,$(abspath $(LIB_DIR)) -lgdbstub -lriscv
 
 VFLAGS += --no-timing
 VFLAGS += -Irtl/verification
@@ -68,9 +68,12 @@ header: VFLAGS += --trace-fst
 header: CFLAGS += -DENABLE_TRACE
 header: build
 
+gdb-server: header
+	@cd $(BUILD_DIR) && ./$(BIN_NAME) $(SIMFLAGS)
+
 clean:
 	@rm -rf $(BUILD_DIR)
 	@rm -rf app/build
 	@rm -rf rtl/*
 
-.PHONY: build header clean sim wave
+.PHONY: build gdb-server header clean sim wave

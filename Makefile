@@ -13,7 +13,7 @@ TEST_TARGET_DIR = $(TEST_DIR)/$(TEST_NAME)
 
 BACKEND_DIR = backend
 
-.PHONY: verilog verilog-sim sim wave header synth arch-test \
+.PHONY: verilog verilog-sim sim wave header gdb-server gdb synth arch-test \
         test-all test test-wave format lib sonatype clean
 
 # Generate / Tests
@@ -58,6 +58,15 @@ wave: verilog-sim
 
 header: verilog-sim
 	@$(MAKE) -C $(SIM_DIR) header
+
+gdb-server: verilog-sim
+	@$(MAKE) -C $(SIM_DIR) gdb-server
+
+GDB ?= riscv64-unknown-elf-gdb
+
+gdb:
+	@$(MAKE) -C $(APP_DIR) image
+	@$(GDB) --command=script/sim.gdb $(APP_ELF)
 
 synth: verilog-sim
 	@$(MAKE) -C $(BACKEND_DIR) synth
