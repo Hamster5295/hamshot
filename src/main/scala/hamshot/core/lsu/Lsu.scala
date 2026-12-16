@@ -55,6 +55,9 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val memState   = RegInit(memIdle)
   val memIdx     = RegInit(0.U(4.W))
   val memEffAddr = RegInit(0.U(32.W))
+  val reqAddrReg = RegInit(0.U(32.W))
+  val reqDataReg = RegInit(0.U(32.W))
+  val reqStrbReg = RegInit(0.U(4.W))
 
   val e0 = io.robEntries(io.reqIdx)
 
@@ -214,16 +217,15 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   when(memState === memLoadReq) {
     io.dmem.req.valid      := true.B
     io.dmem.req.bits.write := false.B
-    io.dmem.req.bits.addr  := Cat(memEffAddr(31, 2), 0.U(2.W))
+    io.dmem.req.bits.addr  := reqAddrReg
   }.elsewhen(memState === memLoadRsp) {
     io.dmem.resp.ready := !io.branchFlush
   }.elsewhen(memState === memStoReq) {
-    val st = io.robEntries(memIdx)
     io.dmem.req.valid      := true.B
     io.dmem.req.bits.write := true.B
-    io.dmem.req.bits.addr  := st.stAddr
-    io.dmem.req.bits.wdata := st.stData
-    io.dmem.req.bits.wstrb := st.stStrb
+    io.dmem.req.bits.addr  := reqAddrReg
+    io.dmem.req.bits.wdata := reqDataReg
+    io.dmem.req.bits.wstrb := reqStrbReg
   }.elsewhen(memState === memStoRsp) {
     io.dmem.resp.ready := !io.branchFlush
   }
@@ -235,10 +237,15 @@ class Lsu(implicit p: HamshotParameter) extends Module {
       when(storeCommitStart) {
         memState := memStoReq
         memIdx   := io.head
+        val st = io.robEntries(io.head)
+        reqAddrReg := st.stAddr
+        reqDataReg := st.stData
+        reqStrbReg := st.stStrb
       }.elsewhen(loadStart) {
         memState   := memLoadReq
         memIdx     := io.reqIdx
         memEffAddr := loadAddr
+        reqAddrReg := Cat(loadAddr(31, 2), 0.U(2.W))
       }
     }.elsewhen(memState === memLoadReq) {
       when(io.dmem.req.ready) {

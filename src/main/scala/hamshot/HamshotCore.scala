@@ -95,11 +95,18 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val trapEpc       = WireDefault(0.U(32.W))
   val trapInst      = WireDefault(0.U(32.W))
 
-  val csrWriteValid = WireDefault(false.B)
-  val csrWriteData  = WireDefault(0.U(32.W))
-  val csrReadAddr   = WireDefault(0.U(12.W))
-  val mretExec      = WireDefault(false.B)
-  val fenceiExec    = WireDefault(false.B)
+  val csrPending       = RegInit(false.B)
+  val csrPendingIdx    = RegInit(0.U(4.W))
+  val csrPendingResult = RegInit(0.U(32.W))
+  val csrPendingNextPc = RegInit(0.U(32.W))
+  val csrPendingExc    = RegInit(false.B)
+  val csrPendingTval   = RegInit(0.U(32.W))
+  val csrPendingWrite  = RegInit(false.B)
+  val csrPendingAddr   = RegInit(0.U(12.W))
+  val csrPendingData   = RegInit(0.U(32.W))
+  val csrReadAddr      = WireDefault(0.U(12.W))
+  val mretExec         = WireDefault(false.B)
+  val fenceiExec       = WireDefault(false.B)
 
   val headEntry = rob(head)
   val headNext  = (head + 1.U)(3, 0)
@@ -146,29 +153,40 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val csrLegal = csr.io.readValid && (!csrDoWrite || csr.io.readWrite)
 
   val csrExecNow =
-    serialAtHead && headEntry.info.opClass === OpClass.csr &&
+    serialAtHead && !csrPending && headEntry.info.opClass === OpClass.csr &&
       sourcesReady(headEntry) && !asyncResp
-  val csrExecOk  = csrExecNow && csrLegal
-  val csrExecBad = csrExecNow && !csrLegal
   val sysExecNow =
     serialAtHead && headEntry.info.opClass === OpClass.system && !asyncResp
   val mretNow   = sysExecNow && headEntry.info.systemOp === SystemOp.mret
   val sysNopNow = sysExecNow && !mretNow
 
-  when(csrExecOk) {
+  val csrDeliver = csrPending && !trapValid && !lsu.io.comp.valid
+  when(csrDeliver) {
     comp(0).valid  := true.B
-    comp(0).idx    := head
-    comp(0).result := csrOld
-    comp(0).nextPc := headEntry.pc + headEntry.len
-    csrWriteValid  := csrDoWrite
-    csrWriteData   := csrNew
+    comp(0).idx    := csrPendingIdx
+    comp(0).result := csrPendingResult
+    comp(0).nextPc := csrPendingNextPc
+    when(csrPendingExc) {
+      comp(0).exc   := true.B
+      comp(0).cause := TrapCause.IllegalInstruction.U
+      comp(0).tval  := csrPendingTval
+    }
   }
-  when(csrExecBad) {
-    comp(0).valid := true.B
-    comp(0).idx   := head
-    comp(0).exc   := true.B
-    comp(0).cause := TrapCause.IllegalInstruction.U
-    comp(0).tval  := headEntry.raw
+
+  when(trapValid) {
+    csrPending := false.B
+  }.elsewhen(csrDeliver) {
+    csrPending := false.B
+  }.elsewhen(csrExecNow) {
+    csrPending       := true.B
+    csrPendingIdx    := head
+    csrPendingResult := csrOld
+    csrPendingNextPc := headEntry.pc + headEntry.len
+    csrPendingExc    := !csrLegal
+    csrPendingTval   := headEntry.raw
+    csrPendingWrite  := csrLegal && csrDoWrite
+    csrPendingAddr   := headEntry.info.csrAddr
+    csrPendingData   := csrNew
   }
   when(mretNow) {
     comp(0).valid  := true.B
@@ -185,9 +203,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  csr.io.write.valid         := csrWriteValid && !trapValid
-  csr.io.write.bits.addr     := headEntry.info.csrAddr
-  csr.io.write.bits.data     := csrWriteData
+  csr.io.write.valid         := csrDeliver && csrPendingWrite && !trapValid
+  csr.io.write.bits.addr     := csrPendingAddr
+  csr.io.write.bits.data     := csrPendingData
   csr.io.mret                := mretExec && !trapValid
   csr.io.interrupts.software := io.interrupts.software
   csr.io.interrupts.timer    := io.interrupts.timer
