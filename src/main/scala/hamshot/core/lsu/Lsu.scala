@@ -119,9 +119,9 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val storeMisal     = io.reqValid && isStore && !storeAligned
 
   val loadRespTake =
-    memState === memLoadRsp && io.dmem.resp.valid
+    memState === memLoadRsp && io.dmem.resp.valid && !io.branchFlush
   val storeRespHandshake =
-    memState === memStoRsp && io.dmem.resp.valid
+    memState === memStoRsp && io.dmem.resp.valid && !io.branchFlush
   val storeRetire =
     storeRespHandshake && !io.dmem.resp.bits.fault && !io.trapValid
   val storeFault =
@@ -216,7 +216,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     io.dmem.req.bits.write := false.B
     io.dmem.req.bits.addr  := Cat(memEffAddr(31, 2), 0.U(2.W))
   }.elsewhen(memState === memLoadRsp) {
-    io.dmem.resp.ready := true.B
+    io.dmem.resp.ready := !io.branchFlush
   }.elsewhen(memState === memStoReq) {
     val st = io.robEntries(memIdx)
     io.dmem.req.valid      := true.B
@@ -225,7 +225,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     io.dmem.req.bits.wdata := st.stData
     io.dmem.req.bits.wstrb := st.stStrb
   }.elsewhen(memState === memStoRsp) {
-    io.dmem.resp.ready := true.B
+    io.dmem.resp.ready := !io.branchFlush
   }
 
   when(io.trapValid) {
@@ -245,7 +245,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
         memState := memLoadRsp
       }
     }.elsewhen(memState === memLoadRsp) {
-      when(io.dmem.resp.valid) {
+      when(io.dmem.resp.valid && !io.branchFlush) {
         memState := memIdle
       }
     }.elsewhen(memState === memStoReq) {
@@ -253,7 +253,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
         memState := memStoRsp
       }
     }.elsewhen(memState === memStoRsp) {
-      when(io.dmem.resp.valid) {
+      when(io.dmem.resp.valid && !io.branchFlush) {
         memState := memIdle
       }
     }

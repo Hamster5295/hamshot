@@ -101,9 +101,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(k).fflags := 0.U
   }
 
-  val branchFlush       = WireDefault(false.B)
-  val branchFlushIdx    = WireDefault(0.U(4.W))
-  val branchFlushTarget = WireDefault(0.U(32.W))
+  val branchFlush       = RegInit(false.B)
+  val branchFlushIdx    = RegInit(0.U(4.W))
+  val branchFlushTarget = RegInit(0.U(32.W))
+  val flushNow          = WireDefault(false.B)
+  val flushIdxNow       = WireDefault(0.U(4.W))
+  val flushTargetNow    = WireDefault(0.U(32.W))
 
   val headEntry      = rob(head)
   val headStoreReady = headEntry.valid && headEntry.done && !headEntry.exc &&
@@ -188,7 +191,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val stage0IsLoad     = issValid0 && e0.info.opClass === OpClass.load
   val stageLoadBlocked = stage0IsLoad && (headStoreReady || !io.lsuMemIdle)
   val stageHold        =
-    asyncResp || stageLoadBlocked || io.lsuStoreRespHandshake
+    asyncResp || stageLoadBlocked || io.lsuStoreRespHandshake || branchFlush
   val execEnable  = !stageHold
   val stageValid0 = issValid0 && execEnable
   val stageValid1 = issValid1 && execEnable
@@ -245,9 +248,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(0).result := result0
     comp(0).nextPc := nextPc0
     when(mispredict0) {
-      branchFlush       := true.B
-      branchFlushIdx    := issIdx0
-      branchFlushTarget := nextPc0
+      flushNow       := true.B
+      flushIdxNow    := issIdx0
+      flushTargetNow := nextPc0
     }
     updatePredictor(e0, ctrl0, nextPc0)
   }
@@ -257,9 +260,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(1).result := result1
     comp(1).nextPc := nextPc1
     when(mispredict1) {
-      branchFlush       := true.B
-      branchFlushIdx    := issIdx1
-      branchFlushTarget := nextPc1
+      flushNow       := true.B
+      flushIdxNow    := issIdx1
+      flushTargetNow := nextPc1
     }
     updatePredictor(e1, ctrl1, nextPc1)
   }
@@ -307,7 +310,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val pipeFpBusy  = issValid0 && e0.info.opClass === OpClass.fp
 
   val issueEnable =
-    !stageHold && !serialAtHead && !io.lsuStoreRespHandshake && !io.trapValid
+    !stageHold && !serialAtHead && !io.lsuStoreRespHandshake && !io.trapValid &&
+      !branchFlush
 
   def prefixOr(v: Vec[Bool]): Vec[Bool] = {
     var p = Wire(Vec(RobConfig.Depth, Bool()))
@@ -429,6 +433,13 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val sel1Off      = PriorityEncoder(restFastMask)
   val sel1Idx      = wrapAdd(head, sel1Off, 4)
   val sel1Entry    = rob(sel1Idx)
+
+  branchFlush := false.B
+  when(!io.trapValid && flushNow) {
+    branchFlush       := true.B
+    branchFlushIdx    := flushIdxNow
+    branchFlushTarget := flushTargetNow
+  }
 
   when(io.trapValid || branchFlush) {
     issValid0 := false.B
