@@ -52,16 +52,21 @@ class Mdu(implicit p: HamshotParameter) extends Module {
   val b  = io.req.bits.b
   val op = io.req.bits.op
 
-  val prodUU = Cat(0.U(1.W), a) * Cat(0.U(1.W), b)
-  val prodSS = a.asSInt * b.asSInt
-  val prodSU = Cat(a(31), a).asSInt * Cat(0.U(1.W), b).asSInt
+  val prodSS      = (a.asSInt * b.asSInt)(2 * xlen - 1, 0)
+  val mulLow      = prodSS(xlen - 1, 0).asUInt
+  val mulHiSigned = prodSS(2 * xlen - 1, xlen).asUInt
+  val aNeg        = a(xlen - 1)
+  val bNeg        = b(xlen - 1)
+  val mulHiSU     = mulHiSigned + Mux(bNeg, a, 0.U(xlen.W))
+  val mulHiUU     = mulHiSigned +
+    Mux(aNeg, b, 0.U(xlen.W)) + Mux(bNeg, a, 0.U(xlen.W))
 
   val mulResult = WireDefault(0.U(xlen.W))
   switch(op) {
-    is(0.U)(mulResult := prodUU(xlen - 1, 0))
-    is(1.U)(mulResult := prodSS(2 * xlen - 1, xlen).asUInt)
-    is(2.U)(mulResult := prodSU(2 * xlen - 1, xlen).asUInt)
-    is(3.U)(mulResult := prodUU(2 * xlen - 1, xlen))
+    is(0.U)(mulResult := mulLow)
+    is(1.U)(mulResult := mulHiSigned)
+    is(2.U)(mulResult := mulHiSU)
+    is(3.U)(mulResult := mulHiUU)
   }
 
   io.mulFastResult := mulResult

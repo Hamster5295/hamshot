@@ -539,11 +539,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   // Compute lane conditions in physical ROB order, then rotate only the
   // 1-bit masks into age order. This avoids 16 large head-indexed ROB reads.
   val ctrlCondP         = Wire(Vec(RobConfig.Depth, Bool()))
-  val storeCondP        = Wire(Vec(RobConfig.Depth, Bool()))
   val storePendingCondP = Wire(Vec(RobConfig.Depth, Bool()))
   val serialCondP       = Wire(Vec(RobConfig.Depth, Bool()))
   val pendingCondP      = Wire(Vec(RobConfig.Depth, Bool()))
-  val loadCondP         = Wire(Vec(RobConfig.Depth, Bool()))
   val laneBaseP         = Wire(Vec(RobConfig.Depth, Bool()))
   val laneFastP         = Wire(Vec(RobConfig.Depth, Bool()))
   val laneCtrlP         = Wire(Vec(RobConfig.Depth, Bool()))
@@ -564,14 +562,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
     val isFp        = cls === OpClass.fp
     val isFastCls   = isFast(cls)
     val inIssuePipe = (issValid0 && issSel0(j)) || (issValid1 && issSel1(j))
-    ctrlCondP(j)  := e.valid && !e.done && isCtrlClass(cls) && !inIssuePipe
-    storeCondP(j) := e.valid && isStore
+    ctrlCondP(j) := e.valid && !e.done && isCtrlClass(cls) && !inIssuePipe
     storePendingCondP(j) := e.valid && isStore && !e.done && !inIssuePipe
     serialCondP(j)       := e.valid &&
       (e.exc || cls === OpClass.csr ||
         cls === OpClass.system)
     pendingCondP(j) := e.valid && !e.done
-    loadCondP(j)    := e.valid && !e.done && isLoad
 
     val intSrcBypass =
       (!e.info.useRs1 || e.src1Ready || completing(e.src1Tag) ||
@@ -627,11 +623,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   }
 
   val ctrlCond         = ageVec(ctrlCondP)
-  val storeCond        = ageVec(storeCondP)
   val storePendingCond = ageVec(storePendingCondP)
   val serialCond       = ageVec(serialCondP)
   val pendingCond      = ageVec(pendingCondP)
-  val loadCond         = ageVec(loadCondP)
   val laneBase         = ageVec(laneBaseP)
   val laneFast         = ageVec(laneFastP)
   val laneCtrl         = ageVec(laneCtrlP)
@@ -644,11 +638,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val laneOther        = ageVec(laneOtherP)
 
   val ctrlPrefix         = prefixBefore(ctrlCond)
-  val storePrefix        = prefixBefore(storeCond)
   val storePendingPrefix = prefixBefore(storePendingCond)
   val serialPrefix       = prefixBefore(serialCond)
   val pendingPrefix      = prefixBefore(pendingCond)
-  val loadPrefix         = prefixBefore(loadCond)
 
   val elig = Wire(Vec(RobConfig.Depth, Bool()))
   for (i <- 0 until RobConfig.Depth) {
