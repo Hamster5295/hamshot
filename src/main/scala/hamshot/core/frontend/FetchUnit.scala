@@ -77,10 +77,14 @@ class FetchUnitIO(implicit p: HamshotParameter) extends Bundle {
 class FetchUnit(implicit p: HamshotParameter) extends Module {
   val io = IO(new FetchUnitIO)
 
-  val hwEntries = RegInit(VecInit(Seq.fill(16)(0.U.asTypeOf(new Halfword))))
-  val hwHead    = RegInit(0.U(4.W))
-  val hwTail    = RegInit(0.U(4.W))
-  val hwCount   = RegInit(0.U(5.W))
+  // Halfword ring buffer banked by index[1:0] so each cycle's four consecutive
+  // reads and the up-to-four response writes touch each bank once.
+  val hwBanks = Seq.fill(4)(
+    RegInit(VecInit(Seq.fill(4)(0.U.asTypeOf(new Halfword)))),
+  )
+  val hwHead  = RegInit(0.U(4.W))
+  val hwTail  = RegInit(0.U(4.W))
+  val hwCount = RegInit(0.U(5.W))
 
   val metaEntries = RegInit(VecInit(Seq.fill(4)(0.U.asTypeOf(new FetchMeta))))
   val metaHead    = RegInit(0.U(2.W))
@@ -111,8 +115,10 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   // buffer is empty, extraction observes the incoming response in the same
   // cycle instead of waiting for the register write, cutting redirect latency.
   io.imem.resp.ready := metaCount =/= 0.U
-  val respFire    = io.imem.resp.valid && metaCount =/= 0.U
-  val metaFront   = metaEntries(metaHead)
+  val respFire  = io.imem.resp.valid && metaCount =/= 0.U
+  val metaFront = metaEntries(metaHead)
+  val metaSkip  = Wire(UInt(3.W))
+  metaSkip := metaFront.skip
   val respCurrent = respFire && !metaFront.stale
   val respAppend  = respCurrent
   val respHalf    = Wire(Vec(4, UInt(16.W)))
@@ -121,29 +127,42 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   }
   val addCount = Mux(
     respAppend,
-    4.U(5.W) - Cat(0.U(2.W), metaFront.skip),
+    4.U(5.W) - Cat(0.U(2.W), metaSkip),
     0.U(5.W),
   )
   val hwCountEff = hwCount + addCount
 
+  // Read the four buffered halfwords starting at hwHead. A 4-entry bank only
+  // needs a 4:1 row mux, shared by all four output slots.
+  val headBank = hwHead(1, 0)
+  val headRow  = hwHead(3, 2)
+  val bankData = Wire(Vec(4, new Halfword))
+  for (b <- 0 until 4) {
+    val row = (headRow +& (b.U(2.W) < headBank).asUInt)(1, 0)
+    bankData(b) := hwBanks(b)(row)
+  }
+  val bufHalf = Wire(Vec(4, new Halfword))
+  for (i <- 0 until 4) {
+    bufHalf(i) := bankData((headBank + i.U)(1, 0))
+  }
+
   // Effective halfword stream: buffered halfwords followed immediately by the
   // appended response packet, so extraction does not wait a cycle for the
   // response register write when the buffer has a partial instruction.
+  val respBase = (metaSkip(1, 0) - hwCount(1, 0))(1, 0)
   def effHalf(i: Int): Halfword = {
     val h        = Wire(new Halfword)
     val inBuf    = i.U < hwCount
-    val respIdx  = metaFront.skip + (i.U(5.W) - hwCount)
-    val inResp   = !inBuf && respAppend && respIdx < 4.U
-    val bufIdx   = (hwHead + i.U)(3, 0)
-    val respElem = Mux(respIdx < 4.U, respHalf(respIdx(1, 0)), 0.U(16.W))
+    val inResp   = !inBuf && i.U(5.W) < hwCountEff
+    val respElem = respHalf((respBase + i.U(2.W))(1, 0))
     h.data := Mux(
       inBuf,
-      hwEntries(bufIdx).data,
+      bufHalf(i).data,
       Mux(inResp, respElem, 0.U(16.W)),
     )
     h.fault := Mux(
       inBuf,
-      hwEntries(bufIdx).fault,
+      bufHalf(i).fault,
       inResp && io.imem.resp.bits.fault,
     )
     h
@@ -280,16 +299,19 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val reqFire     = reqPossible && io.imem.req.ready
   val nextHwCount = (hwCount - popHalf + addCount)(4, 0)
 
-  when(respAppend) {
-    for (j <- 0 until 4) {
-      when(j.U(3.W) >= metaFront.skip) {
-        val dst = (hwTail + (j.U(3.W) - metaFront.skip))(3, 0)
-        hwEntries(dst).data := Mux(
-          io.imem.resp.bits.fault,
-          0.U,
-          io.imem.resp.bits.inst(16 * j + 15, 16 * j),
-        )
-        hwEntries(dst).fault := io.imem.resp.bits.fault
+  val respFault = io.imem.resp.bits.fault
+  val tailBank  = hwTail(1, 0)
+  val tailRow   = hwTail(3, 2)
+  for (b <- 0 until 4) {
+    val k    = (b.U(2.W) - tailBank)(1, 0)
+    val j    = metaFront.skip + k
+    val wr   = k < addCount(2, 0)
+    val row  = (tailRow +& (b.U(2.W) < tailBank).asUInt)(1, 0)
+    val data = Mux(respFault, 0.U(16.W), respHalf(j(1, 0)))
+    for (r <- 0 until 4) {
+      when(wr && row === r.U) {
+        hwBanks(b)(r).data  := data
+        hwBanks(b)(r).fault := respFault
       }
     }
   }
