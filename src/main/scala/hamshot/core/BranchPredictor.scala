@@ -40,9 +40,12 @@ class BtbEntry(implicit p: HamshotParameter) extends Bundle {
   * - `bhtIndex` in the prediction is the gshare history-table index used for
   *   that query; it must be carried with the instruction and returned in
   *   `update` so the counter is trained at the index that was read.
-  * - `update` is sampled on the rising clock edge and reports resolved control
-  *   flow, including not-taken branches and call/return classification. Calls
-  *   push `retAddr` onto the RAS and returns pop it.
+  * - `update` is sampled on the rising clock edge and reports control flow
+  *   resolved at the issue stage, including not-taken branches and call/return
+  *   classification. Calls push `retAddr` onto the RAS and returns pop it.
+  *   Training is performed in resolution order rather than commit order, so
+  *   out-of-order or wrong-path resolutions may transiently train the predictor;
+  *   this affects accuracy only, not architectural correctness.
   */
 class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
   val query      = Input(Vec(2, new BpuQuery))
@@ -56,9 +59,12 @@ class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
   * The BTB is a direct-mapped, asynchronous-read Chisel `Mem` so the lookup
   * remains combinational. A separate resettable valid vector initializes the
   * memory entries for simulation and reset. The saturating direction counters
-  * are indexed by PC XOR speculative global branch history (gshare). BTB,
-  * gshare, and return-address-stack parameters come from
-  * `HamshotParameter.Branch`.
+  * are indexed by PC XOR a global history register that is updated when
+  * conditional branches resolve at the issue stage (resolution-time gshare).
+  * BTB, gshare, and return-address-stack parameters come from
+  * `HamshotParameter.Branch`. The RAS is also pushed/popped at resolution and
+  * has no flush checkpoint/restore, which can affect prediction accuracy on
+  * wrong-path or reordered call/return streams.
   */
 class BranchPredictor(implicit p: HamshotParameter) extends Module {
   val io = IO(new BranchPredictorIO)
