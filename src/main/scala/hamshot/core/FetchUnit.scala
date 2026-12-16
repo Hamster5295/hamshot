@@ -47,9 +47,10 @@ class FetchMeta extends Bundle {
   * - `redirect` is sampled on the rising clock edge. It flushes the halfword
   *   buffer and marks all outstanding responses stale. Stale responses are
   *   still accepted in order but discarded without appending to the buffer.
-  * - `outValid`, `out`, and `bpuQuery` are combinational from the registered
-  *   halfword buffer. `pop` is sampled on the rising edge and must only select
-  *   valid slots. `pop = 1` consumes slot 0, `pop = 2` consumes both slots.
+  * - `out` slots and `bpuQuery` are combinational from the registered
+  *   halfword buffer. Each `out` slot is Decoupled; `ready` is sampled on the
+  *   rising clock edge. Slot 1 is consumed only when slot 0 is also consumed
+  *   in the same cycle, so slot 1 is a dependent second transfer.
   * - `bpuPrediction` is combinational and steers the fetch stream when a
   *   predicted-taken control instruction is popped. Slot 1 is suppressed when
   *   slot 0 is predicted taken. `predTaken`/`predTarget` are carried with each
@@ -58,9 +59,7 @@ class FetchMeta extends Bundle {
 class FetchUnitIO(implicit p: HamshotParameter) extends Bundle {
   val imem          = new FetchPort
   val redirect      = Flipped(Valid(new FetchRedirect))
-  val out           = Output(Vec(2, new FetchInst))
-  val outValid      = Output(Vec(2, Bool()))
-  val pop           = Input(UInt(2.W))
+  val out           = Vec(2, Decoupled(new FetchInst))
   val bpuQuery      = Output(Vec(2, new BpuQuery))
   val bpuPrediction = Input(Vec(2, new BpuPrediction))
 }
@@ -169,7 +168,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     out0.faultCause := 1.U
     out0.faultTval  := streamPc
   }
-  io.out(0) := out0
+  io.out(0).bits := out0
 
   val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
   out1.pc := streamPc + firstLen
@@ -195,7 +194,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     out1.faultCause := 1.U
     out1.faultTval  := streamPc + firstLen
   }
-  io.out(1) := out1
+  io.out(1).bits := out1
 
   val outValid0  = !io.redirect.valid && haveFirst
   val firstCtrl  = outValid0 && !faultFirst && isCtrlInst(out0.inst)
@@ -205,8 +204,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val secondCtrl = outValid1 && !faultSecond && isCtrlInst(out1.inst)
   val pred1Taken = secondCtrl && io.bpuPrediction(1).taken
 
-  io.outValid(0) := outValid0
-  io.outValid(1) := outValid1
+  io.out(0).valid := outValid0
+  io.out(1).valid := outValid1
 
   out0.predTaken    := pred0Taken
   out0.predTarget   := io.bpuPrediction(0).target
@@ -216,8 +215,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   out1.predTarget   := io.bpuPrediction(1).target
   out1.predBhtIndex := io.bpuPrediction(1).bhtIndex
 
-  val pop0               = io.pop =/= 0.U && !io.redirect.valid
-  val pop1               = io.pop === 2.U && outValid1 && !io.redirect.valid
+  val pop0 = io.out(0).valid && io.out(0).ready && !io.redirect.valid
+  val pop1 = pop0 && io.out(1).valid && io.out(1).ready && !io.redirect.valid
   val predRedirect0      = pop0 && pred0Taken
   val predRedirect1      = pop1 && pred1Taken
   val predRedirect       = predRedirect0 || predRedirect1

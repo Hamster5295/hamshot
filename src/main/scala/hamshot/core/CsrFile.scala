@@ -48,9 +48,8 @@ class CsrFileIO extends Bundle {
   val mret   = Input(Bool())
   val mretPc = Output(UInt(32.W))
 
-  val irq      = Input(new InterruptInputs)
-  val irqValid = Output(Bool())
-  val irqCause = Output(UInt(6.W))
+  val interrupts = Input(new InterruptInputs)
+  val irq        = Output(Valid(UInt(6.W)))
 
   val instRetire = Input(UInt(2.W))
 
@@ -64,8 +63,8 @@ class CsrFileIO extends Bundle {
   * State updates happen on the rising edge with priority trap > mret > CSR write.
   * Store/load CSR writes from the CSR instruction are expected to be issued
   * after their read has been resolved. `trapPc` is combinational from the pending
-  * trap request and `mtvec`; `irqValid`/`irqCause` are combinational from the
-  * level-sensitive interrupt inputs, `mie`, `mip`, and `mstatus.MIE`.
+  * trap request and `mtvec`; `irq` is a combinational Valid bundle derived from
+  * the level-sensitive interrupt inputs, `mie`, `mip`, and `mstatus.MIE`.
   * Counter CSRs increment every cycle/retirement and are not timing-comparable
   * with an external reference model.
   */
@@ -88,17 +87,17 @@ class CsrFile extends Module {
 
   val mip = Cat(
     0.U(20.W),
-    io.irq.external,
+    io.interrupts.external,
     0.U(3.W),
-    io.irq.timer,
+    io.interrupts.timer,
     0.U(3.W),
-    io.irq.software,
+    io.interrupts.software,
     0.U(3.W),
   )
 
   val pending = mip & mieReg
-  io.irqValid := mstatus(3) && pending(11, 3).orR
-  io.irqCause := Mux(
+  io.irq.valid := mstatus(3) && pending(11, 3).orR
+  io.irq.bits  := Mux(
     pending(11),
     11.U,
     Mux(pending(3), 3.U, Mux(pending(7), 7.U, 0.U)),

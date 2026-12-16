@@ -595,13 +595,13 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  csr.io.write.valid     := csrWriteValid && !trapValid
-  csr.io.write.bits.addr := headEntry.info.csrAddr
-  csr.io.write.bits.data := csrWriteData
-  csr.io.mret            := mretExec && !trapValid
-  csr.io.irq.software    := io.interrupts.software
-  csr.io.irq.timer       := io.interrupts.timer
-  csr.io.irq.external    := io.interrupts.external
+  csr.io.write.valid         := csrWriteValid && !trapValid
+  csr.io.write.bits.addr     := headEntry.info.csrAddr
+  csr.io.write.bits.data     := csrWriteData
+  csr.io.mret                := mretExec && !trapValid
+  csr.io.interrupts.software := io.interrupts.software
+  csr.io.interrupts.timer    := io.interrupts.timer
+  csr.io.interrupts.external := io.interrupts.external
 
   mdu.io.req.valid   := false.B
   mdu.io.req.bits.op := 0.U
@@ -650,7 +650,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     memState === memStoRsp && io.dmem.resp.valid && io.dmem.resp.bits.fault &&
       !headExc
   val irqTake =
-    csr.io.irqValid && count === 0.U && !headExc && !branchFlush
+    csr.io.irq.valid && count === 0.U && !headExc && !branchFlush
 
   when(headExc) {
     trapValid     := true.B
@@ -670,7 +670,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   }.elsewhen(irqTake) {
     trapValid     := true.B
     trapInterrupt := true.B
-    trapCause     := csr.io.irqCause
+    trapCause     := csr.io.irq.bits
     trapTval      := 0.U
     trapEpc       := archPc
     trapInst      := 0.U
@@ -706,8 +706,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   csr.io.instRetire := commitCount
 
   // --- dispatch combinational logic ---
-  val f0 = fetchUnit.io.out(0)
-  val f1 = fetchUnit.io.out(1)
+  val f0 = fetchUnit.io.out(0).bits
+  val f1 = fetchUnit.io.out(1).bits
   decoder0.io.inst := f0.inst
   decoder1.io.inst := f1.inst
   val di0 = decoder0.io.info
@@ -749,8 +749,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val src1_1 = resolveSource(di1.useRs1, di1.rs1, regFile.io.readData(2))
   val src2_1 = resolveSource(di1.useRs2, di1.rs2, regFile.io.readData(3))
 
-  val out0Valid     = fetchUnit.io.outValid(0)
-  val out1Valid     = fetchUnit.io.outValid(1)
+  val out0Valid     = fetchUnit.io.out(0).valid
+  val out1Valid     = fetchUnit.io.out(1).valid
   val firstFetchExc = f0.fault || !f0.legal || !di0.legal
   val firstSysTrap  = di0.opClass === OpClass.system &&
     (di0.systemOp === SystemOp.ecall || di0.systemOp === SystemOp.ebreak)
@@ -766,12 +766,13 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val robSpace     = robDepth.U - count
   val dispatchBase =
     out0Valid && !serializeActive && !trapValid && !branchFlush &&
-      !csr.io.irqValid && memState === memIdle && mduState === mduIdle
+      !csr.io.irq.valid && memState === memIdle && mduState === mduIdle
   val disp1      = dispatchBase && robSpace >= 1.U
   val disp2      = disp1 && !firstSerial && secondEligible && robSpace >= 2.U
   val allocCount = Cat(0.U(1.W), disp1.asUInt) + Cat(0.U(1.W), disp2.asUInt)
 
-  fetchUnit.io.pop := allocCount
+  fetchUnit.io.out(0).ready := disp1
+  fetchUnit.io.out(1).ready := disp2
   fetchUnit.io.redirect.valid := trapValid || branchFlush || mretExec || fenceiExec
   fetchUnit.io.redirect.bits.pc := Mux(
     trapValid,
