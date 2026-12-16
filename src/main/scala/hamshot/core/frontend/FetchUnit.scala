@@ -117,37 +117,45 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val metaFront   = metaEntries(metaHead)
   val respCurrent = respFire && !metaFront.stale
   val respAppend  = respCurrent
-  val respBypass  = hwCount === 0.U && respCurrent
   val respHalf    = Wire(Vec(4, UInt(16.W)))
   for (j <- 0 until 4) {
     respHalf(j) := io.imem.resp.bits.inst(16 * j + 15, 16 * j)
   }
-  def virtHalf(i: Int): Halfword = {
-    val h       = Wire(new Halfword)
-    val idx     = metaFront.skip + i.U(3.W)
-    val inRange = idx < 4.U
-    h.data  := Mux(inRange, respHalf(idx(1, 0)), 0.U)
-    h.fault := inRange && io.imem.resp.bits.fault
+  val addCount = Mux(
+    respAppend,
+    4.U(5.W) - Cat(0.U(2.W), metaFront.skip),
+    0.U(5.W),
+  )
+  val hwCountEff = hwCount + addCount
+
+  // Effective halfword stream: buffered halfwords followed immediately by the
+  // appended response packet, so extraction does not wait a cycle for the
+  // response register write when the buffer has a partial instruction.
+  def effHalf(i: Int): Halfword = {
+    val h        = Wire(new Halfword)
+    val inBuf    = i.U < hwCount
+    val respIdx  = metaFront.skip + (i.U(5.W) - hwCount)
+    val inResp   = !inBuf && respAppend && respIdx < 4.U
+    val bufIdx   = (hwHead + i.U)(3, 0)
+    val respElem = Mux(respIdx < 4.U, respHalf(respIdx(1, 0)), 0.U(16.W))
+    h.data := Mux(
+      inBuf,
+      hwEntries(bufIdx).data,
+      Mux(inResp, respElem, 0.U(16.W)),
+    )
+    h.fault := Mux(
+      inBuf,
+      hwEntries(bufIdx).fault,
+      inResp && io.imem.resp.bits.fault,
+    )
     h
   }
 
   // Halfword stream extraction: up to two instructions per cycle.
-  val h0 = Wire(new Halfword)
-  val h1 = Wire(new Halfword)
-  val h2 = Wire(new Halfword)
-  val h3 = Wire(new Halfword)
-  when(respBypass) {
-    h0 := virtHalf(0)
-    h1 := virtHalf(1)
-    h2 := virtHalf(2)
-    h3 := virtHalf(3)
-  }.otherwise {
-    h0 := hwEntries(hwHead)
-    h1 := hwEntries((hwHead + 1.U)(3, 0))
-    h2 := hwEntries((hwHead + 2.U)(3, 0))
-    h3 := hwEntries((hwHead + 3.U)(3, 0))
-  }
-  val hwCountEff = Mux(respBypass, 4.U(5.W) - metaFront.skip, hwCount)
+  val h0 = effHalf(0)
+  val h1 = effHalf(1)
+  val h2 = effHalf(2)
+  val h3 = effHalf(3)
 
   rvc0.io.inst := h0.data
 
@@ -268,15 +276,15 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     Mux(io.redirect.valid, io.redirect.bits.pc, predRedirectTarget)
   val redirectAligned = Cat(redirectPc(31, 3), 0.U(3.W))
   val redirectSkip    = Cat(0.U(1.W), redirectPc(2, 1))
+  val metaHasSpace    = metaCount < 4.U || respFire
   val reqSpace        =
-    Mux(flush, metaCount < 4.U, metaCount < 4.U && projectedHalfwords <= 16.U)
+    Mux(flush, metaHasSpace, metaHasSpace && projectedHalfwords <= 16.U)
   val reqAddr     = Mux(flush, redirectAligned, nextReqAddr)
   val reqSkip     = Mux(flush, redirectSkip, nextReqSkip)
   val reqPossible = reqSpace && (!haltFetch || flush)
   io.imem.req.valid     := reqPossible
   io.imem.req.bits.addr := reqAddr
   val reqFire     = reqPossible && io.imem.req.ready
-  val addCount    = Mux(respAppend, 4.U - metaFront.skip, 0.U(3.W))
   val nextHwCount = (hwCount - popHalf + addCount)(4, 0)
 
   when(respAppend) {
