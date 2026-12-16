@@ -3,7 +3,6 @@ package hamshot
 import chisel3._
 import chisel3.util._
 import hamshot.core.Alu
-import hamshot.core.BpuConfig
 import hamshot.core.BpuUpdate
 import hamshot.core.BranchPredictor
 import hamshot.core.CsrFile
@@ -44,7 +43,7 @@ class Completion extends Bundle {
 }
 
 /** Reorder-buffer entry. `issued` prevents duplicate issue; `done` means result/exception is final. */
-class RobEntry extends Bundle {
+class RobEntry(implicit p: HamshotParameter) extends Bundle {
   val valid  = Bool()
   val done   = Bool()
   val issued = Bool()
@@ -80,7 +79,7 @@ class RobEntry extends Bundle {
 
   val predTaken    = Bool()
   val predTarget   = UInt(32.W)
-  val predBhtIndex = UInt(BpuConfig.BhtIndexWidth.W)
+  val predBhtIndex = UInt(p.Branch.HistTable.GhrWidth.W)
 }
 
 class RatEntry extends Bundle {

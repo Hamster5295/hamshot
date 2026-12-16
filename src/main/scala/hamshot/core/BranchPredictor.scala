@@ -2,39 +2,30 @@ package hamshot.core
 
 import chisel3._
 import chisel3.util._
-
-object BpuConfig {
-  val BtbEntries    = 64
-  val BtbIndexWidth = log2Ceil(BtbEntries)
-  val BtbTagWidth   = 32 - BtbIndexWidth - 2
-
-  val GhrWidth      = 8
-  val BhtEntries    = 1 << GhrWidth
-  val BhtIndexWidth = GhrWidth
-}
+import hamshot.HamshotParameter
 
 class BpuQuery extends Bundle {
   val pc = UInt(32.W)
 }
 
-class BpuPrediction extends Bundle {
+class BpuPrediction(implicit p: HamshotParameter) extends Bundle {
   val taken    = Bool()
   val target   = UInt(32.W)
-  val bhtIndex = UInt(BpuConfig.BhtIndexWidth.W)
+  val bhtIndex = UInt(p.Branch.HistTable.GhrWidth.W)
 }
 
-class BpuUpdate extends Bundle {
+class BpuUpdate(implicit p: HamshotParameter) extends Bundle {
   val pc       = UInt(32.W)
   val target   = UInt(32.W)
   val taken    = Bool()
   val isBranch = Bool()
   val isCall   = Bool()
   val isReturn = Bool()
-  val bhtIndex = UInt(BpuConfig.BhtIndexWidth.W)
+  val bhtIndex = UInt(p.Branch.HistTable.GhrWidth.W)
 }
 
-class BtbEntry extends Bundle {
-  val tag      = UInt(BpuConfig.BtbTagWidth.W)
+class BtbEntry(implicit p: HamshotParameter) extends Bundle {
+  val tag      = UInt(p.Branch.TargetBuf.TagWidth.W)
   val target   = UInt(32.W)
   val isBranch = Bool()
   val isCall   = Bool()
@@ -51,7 +42,7 @@ class BtbEntry extends Bundle {
   * - `update` is sampled on the rising clock edge and reports resolved control
   *   flow, including not-taken branches and call/return classification.
   */
-class BranchPredictorIO extends Bundle {
+class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
   val query      = Input(Vec(2, new BpuQuery))
   val prediction = Output(Vec(2, new BpuPrediction))
   val update     = Input(Valid(new BpuUpdate))
@@ -62,59 +53,78 @@ class BranchPredictorIO extends Bundle {
   *
   * The BTB is a direct-mapped, asynchronous-read Chisel `Mem` so the lookup
   * remains combinational. A separate resettable valid vector initializes the
-  * memory entries for simulation and reset. The 2-bit direction counters are
-  * indexed by PC XOR speculative global branch history (gshare).
+  * memory entries for simulation and reset. The saturating direction counters
+  * are indexed by PC XOR speculative global branch history (gshare). BTB and
+  * history-table sizes and counter width come from `HamshotParameter.Branch`.
   */
-class BranchPredictor extends Module {
+class BranchPredictor(implicit p: HamshotParameter) extends Module {
   val io = IO(new BranchPredictorIO)
 
-  val btb      = Mem(BpuConfig.BtbEntries, new BtbEntry)
-  val btbValid = RegInit(VecInit(Seq.fill(BpuConfig.BtbEntries)(false.B)))
-  val bht      = RegInit(VecInit(Seq.fill(BpuConfig.BhtEntries)(1.U(2.W))))
-  val ghr      = RegInit(0.U(BpuConfig.GhrWidth.W))
+  val btbParam  = p.Branch.TargetBuf
+  val histParam = p.Branch.HistTable
 
-  def btbIndex(pc: UInt):    UInt = pc(BpuConfig.BtbIndexWidth + 1, 2)
-  def btbTag(pc:   UInt):    UInt = pc(31, BpuConfig.BtbIndexWidth + 2)
-  def gshareIndex(pc: UInt): UInt =
-    pc(BpuConfig.GhrWidth + 1, 2) ^ ghr
+  if (p.Branch.Enabled) {
+    val btb      = Mem(btbParam.Depth, new BtbEntry)
+    val btbValid = RegInit(VecInit(Seq.fill(btbParam.Depth)(false.B)))
+    val initCnt  = ((BigInt(1) << (histParam.RecordWidth - 1)) - 1)
+      .U(histParam.RecordWidth.W)
+    val bht = RegInit(VecInit(Seq.fill(histParam.Depth)(initCnt)))
+    val ghr = RegInit(0.U(histParam.GhrWidth.W))
 
-  for (i <- 0 until 2) {
-    val idx     = btbIndex(io.query(i).pc)
-    val entry   = btb.read(idx)
-    val hit     = btbValid(idx) && entry.tag === btbTag(io.query(i).pc)
-    val bhtIdx  = gshareIndex(io.query(i).pc)
-    val counter = bht(bhtIdx)
+    def btbIndex(pc: UInt):    UInt = pc(btbParam.IndexWidth + 1, 2)
+    def btbTag(pc:   UInt):    UInt = pc(31, btbParam.IndexWidth + 2)
+    def gshareIndex(pc: UInt): UInt =
+      pc(histParam.GhrWidth + 1, 2) ^ ghr
 
-    io.prediction(i).taken  := hit && (!entry.isBranch || counter(1))
-    io.prediction(i).target := Mux(
-      hit,
-      entry.target,
-      io.query(i).pc,
-    )
-    io.prediction(i).bhtIndex := bhtIdx
-  }
+    for (i <- 0 until 2) {
+      val idx     = btbIndex(io.query(i).pc)
+      val entry   = btb.read(idx)
+      val hit     = btbValid(idx) && entry.tag === btbTag(io.query(i).pc)
+      val bhtIdx  = gshareIndex(io.query(i).pc)
+      val counter = bht(bhtIdx)
 
-  when(io.update.valid) {
-    when(io.update.bits.isBranch) {
-      val idx     = io.update.bits.bhtIndex
-      val oldCnt  = bht(idx)
-      val nextCnt = Mux(
-        io.update.bits.taken,
-        Mux(oldCnt === 3.U, 3.U, oldCnt + 1.U),
-        Mux(oldCnt === 0.U, 0.U, oldCnt - 1.U),
+      io.prediction(i).taken :=
+        hit && (!entry.isBranch || counter(histParam.RecordWidth - 1))
+      io.prediction(i).target := Mux(
+        hit,
+        entry.target,
+        io.query(i).pc,
       )
-      bht(idx) := nextCnt
-      ghr      := Cat(ghr(BpuConfig.GhrWidth - 2, 0), io.update.bits.taken)
+      io.prediction(i).bhtIndex := bhtIdx
     }
 
-    val writeIdx  = btbIndex(io.update.bits.pc)
-    val writeData = Wire(new BtbEntry)
-    writeData.tag      := btbTag(io.update.bits.pc)
-    writeData.target   := io.update.bits.target
-    writeData.isBranch := io.update.bits.isBranch
-    writeData.isCall   := io.update.bits.isCall
-    writeData.isReturn := io.update.bits.isReturn
-    btb.write(writeIdx, writeData)
-    btbValid(writeIdx) := true.B
+    when(io.update.valid) {
+      when(io.update.bits.isBranch) {
+        val idx    = io.update.bits.bhtIndex
+        val oldCnt = bht(idx)
+        val maxCnt = ((BigInt(1) << histParam.RecordWidth) - 1)
+          .U(histParam.RecordWidth.W)
+        val nextCnt = Mux(
+          io.update.bits.taken,
+          Mux(oldCnt === maxCnt, maxCnt, oldCnt + 1.U),
+          Mux(oldCnt === 0.U, 0.U, oldCnt - 1.U),
+        )
+        bht(idx) := nextCnt
+        val nextGhr =
+          Cat(ghr, io.update.bits.taken.asUInt)(histParam.GhrWidth - 1, 0)
+        ghr := nextGhr
+      }
+
+      val writeIdx  = btbIndex(io.update.bits.pc)
+      val writeData = Wire(new BtbEntry)
+      writeData.tag      := btbTag(io.update.bits.pc)
+      writeData.target   := io.update.bits.target
+      writeData.isBranch := io.update.bits.isBranch
+      writeData.isCall   := io.update.bits.isCall
+      writeData.isReturn := io.update.bits.isReturn
+      btb.write(writeIdx, writeData)
+      btbValid(writeIdx) := true.B
+    }
+  } else {
+    for (i <- 0 until 2) {
+      io.prediction(i).taken    := false.B
+      io.prediction(i).target   := io.query(i).pc
+      io.prediction(i).bhtIndex := 0.U
+    }
   }
 }

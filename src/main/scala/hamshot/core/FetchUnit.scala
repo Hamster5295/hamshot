@@ -7,7 +7,7 @@ import hamshot.HamshotParameter
 import hamshot.isa.RvcExpander
 
 /** Expanded instruction emitted by the fetch unit. `len` is 2 or 4 bytes. */
-class FetchInst extends Bundle {
+class FetchInst(implicit p: HamshotParameter) extends Bundle {
   val pc         = UInt(32.W)
   val inst       = UInt(32.W)
   val raw        = UInt(32.W)
@@ -19,7 +19,7 @@ class FetchInst extends Bundle {
 
   val predTaken    = Bool()
   val predTarget   = UInt(32.W)
-  val predBhtIndex = UInt(BpuConfig.BhtIndexWidth.W)
+  val predBhtIndex = UInt(p.Branch.HistTable.GhrWidth.W)
 }
 
 /** Synchronous redirect request; target is halfword aligned. */
@@ -55,7 +55,7 @@ class FetchMeta extends Bundle {
   *   slot 0 is predicted taken. `predTaken`/`predTarget` are carried with each
   *   emitted instruction for misprediction recovery in the core.
   */
-class FetchUnitIO extends Bundle {
+class FetchUnitIO(implicit p: HamshotParameter) extends Bundle {
   val imem          = new FetchPort
   val redirect      = Flipped(Valid(new FetchRedirect))
   val out           = Output(Vec(2, new FetchInst))
