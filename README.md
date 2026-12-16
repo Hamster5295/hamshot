@@ -79,6 +79,10 @@ make sim APP=arch-test
 # Optional overrides
 make sim APP=arch-test ACT_TEST=rv32i/I/I-add-00
 make -C sim/app/arch-test run-all SAIL_RISCV_SIM=/path/to/sail_riscv_sim
+
+# F extension configuration and ACT suite
+make arch-test-f
+make sim APP=arch-test SIM_CONFIG=config/sim-f.toml ACT_TEST=rv32i/F/F-fadd.s-00
 ```
 
 This template originates from the [Official Template by Chips Alliance](https://github.com/chipsalliance/chisel-template.git), with multiple changes for better quality of life

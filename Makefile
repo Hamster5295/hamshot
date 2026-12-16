@@ -13,15 +13,17 @@ TEST_TARGET_DIR = $(TEST_DIR)/$(TEST_NAME)
 
 BACKEND_DIR = backend
 
-.PHONY: verilog verilog-sim verilog-synth sim wave header gdb-server gdb synth arch-test \
+.PHONY: verilog verilog-sim verilog-synth sim wave header gdb-server gdb synth arch-test arch-test-f \
         test-all test test-wave format lib sonatype clean
 
 # Generate / Tests
 
+SIM_CONFIG ?= config/sim.toml
+
 verilog-sim:
 	@echo Exporting SystemVerilog for Simulation...
 	@rm -rf sim/rtl
-	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir sim/rtl --config config/sim.toml
+	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir sim/rtl --config $(SIM_CONFIG)
 
 verilog-synth:
 	@echo Exporting SystemVerilog for Synthesis...
@@ -85,6 +87,10 @@ synth: verilog-synth
 
 arch-test: verilog-sim
 	@$(MAKE) -C sim/app/arch-test run-all
+
+arch-test-f: SIM_CONFIG := config/sim-f.toml
+arch-test-f: verilog-sim
+	@$(MAKE) -C sim/app/arch-test run-all-f
 
 # Publish
 
