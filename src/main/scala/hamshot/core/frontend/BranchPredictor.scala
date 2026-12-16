@@ -106,7 +106,7 @@ class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
   * Resettable valid vectors initialize table entries for simulation and reset
   * without resetting the data arrays themselves.
   *
-  * The base predictor is a 512-entry bimodal counter table. Two 1024-entry
+  * The base predictor is a bimodal counter table. Two configurable
   * tagged tables with 24/32-bit histories provide direction prediction, with
   * 3-bit saturating counters and 2-bit usefulness values. History is updated
   * speculatively at fetch and recovered on mispredict from the history snapshot
@@ -159,11 +159,11 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     def btbIndex(pc: UInt): UInt = pc(btbParam.IndexWidth, 1)
     def btbTag(pc:   UInt): UInt = pc(31, btbParam.IndexWidth + 1)
 
-    // Two tagged TAGE tables (1024 entries each) over a 512-entry bimodal
+    // Two tagged TAGE tables over a bimodal
     // base. History lengths are 24 and 32 bits; the 32-bit GHR is folded with
     // the PC and stored per branch in bhtIndex so commit-order training can
     // recover the exact fetch-time history.
-    val tageEntries = 1024
+    val tageEntries = p.Branch.TageDepth
     val tageTagW    = 8
     val tageIdxW    = log2Ceil(tageEntries)
     val tageCw      = 3

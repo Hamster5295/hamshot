@@ -88,7 +88,11 @@ case class RetAddrStackParameters(
 
 case class BranchParameters(
     val Enabled:      Boolean = true,
+    val TageDepth:    Int = 256,
     val TargetBuf:    TargetBufferParameters = TargetBufferParameters(),
     val Gshare:       GshareParameters = GshareParameters(),
     val RetAddrStack: RetAddrStackParameters = RetAddrStackParameters(),
-)
+) {
+  require(TageDepth >= 16 && TageDepth <= 1024 &&
+    (TageDepth & (TageDepth - 1)) == 0)
+}
