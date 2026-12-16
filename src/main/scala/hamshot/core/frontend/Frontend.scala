@@ -1,0 +1,323 @@
+package hamshot.core.frontend
+
+import chisel3._
+import chisel3.util._
+import hamshot.FetchPort
+import hamshot.HamshotParameter
+import hamshot.core.rob.Completion
+import hamshot.core.rob.RatEntry
+import hamshot.core.rob.RobConfig
+import hamshot.core.rob.RobEntry
+import hamshot.core.rob.SourceInfo
+import hamshot.isa.DecodeInfo
+import hamshot.isa.OpClass
+import hamshot.isa.SystemOp
+import hamshot.isa.TrapCause
+
+class FrontendIO(implicit p: HamshotParameter) extends Bundle {
+  val imem = new FetchPort
+
+  val robEntries      = Input(Vec(RobConfig.Depth, new RobEntry))
+  val ratView         = Input(Vec(32, new RatEntry))
+  val fratView        = Input(Vec(32, new RatEntry))
+  val head            = Input(UInt(4.W))
+  val count           = Input(UInt(5.W))
+  val serializeActive = Input(Bool())
+  val comp            = Input(Vec(3, new Completion))
+
+  val intReadAddr = Output(Vec(4, UInt(5.W)))
+  val fpReadAddr  = Output(Vec(6, UInt(5.W)))
+  val intReadData = Input(Vec(4, UInt(32.W)))
+  val fpReadData  = Input(Vec(6, UInt(32.W)))
+
+  val csrMstatusFS = Input(UInt(2.W))
+  val csrFrm       = Input(UInt(3.W))
+  val irqValid     = Input(Bool())
+
+  val trapValid         = Input(Bool())
+  val trapPc            = Input(UInt(32.W))
+  val branchFlush       = Input(Bool())
+  val branchFlushTarget = Input(UInt(32.W))
+  val mretExec          = Input(Bool())
+  val mretPc            = Input(UInt(32.W))
+  val fenceiExec        = Input(Bool())
+
+  val lsuMemIdle = Input(Bool())
+  val mduIdle    = Input(Bool())
+  val bpuUpdate  = Input(Valid(new BpuUpdate))
+
+  val disp1       = Output(Bool())
+  val disp2       = Output(Bool())
+  val firstSerial = Output(Bool())
+  val allocEntry0 = Output(new RobEntry)
+  val allocEntry1 = Output(new RobEntry)
+  val allocCount  = Output(UInt(2.W))
+
+  val stallFetchEmpty = Output(Bool())
+  val stallRobFull    = Output(Bool())
+}
+
+/**
+  * Frontend: pipelined fetch, branch prediction, instruction decode and
+  * dual-slot dispatch/rename request generation. It drives the ROB allocation
+  * entries and register-file read addresses.
+  */
+class Frontend(implicit p: HamshotParameter) extends Module {
+  val io = IO(new FrontendIO)
+
+  val fetchUnit = Module(new FetchUnit)
+  val bpu       = Module(new BranchPredictor)
+  val decoder0  = Module(new Decoder)
+  val decoder1  = Module(new Decoder)
+
+  bpu.io.query               := fetchUnit.io.bpuQuery
+  fetchUnit.io.bpuPrediction := bpu.io.prediction
+  bpu.io.update              := io.bpuUpdate
+  io.imem <> fetchUnit.io.imem
+
+  val headEntry = io.robEntries(io.head)
+
+  def usesFpState(info: DecodeInfo): Bool =
+    info.opClass === OpClass.fp || info.writeFpRd ||
+      info.useFpRs1 || info.useFpRs2 || info.useFpRs3
+
+  // --- dispatch combinational logic ---
+  val f0 = fetchUnit.io.out(0).bits
+  val f1 = fetchUnit.io.out(1).bits
+  decoder0.io.inst := f0.inst
+  decoder1.io.inst := f1.inst
+  val di0 = decoder0.io.info
+  val di1 = decoder1.io.info
+
+  io.intReadAddr(0) := di0.rs1
+  io.intReadAddr(1) := di0.rs2
+  io.intReadAddr(2) := di1.rs1
+  io.intReadAddr(3) := di1.rs2
+
+  io.fpReadAddr(0) := di0.rs1
+  io.fpReadAddr(1) := di0.rs2
+  io.fpReadAddr(2) := di0.rs3
+  io.fpReadAddr(3) := di1.rs1
+  io.fpReadAddr(4) := di1.rs2
+  io.fpReadAddr(5) := di1.rs3
+
+  def resolveSource(use: Bool, addr: UInt, regData: UInt): SourceInfo = {
+    val src = Wire(new SourceInfo)
+    src.ready := true.B
+    src.value := regData
+    src.tag   := 0.U
+    when(use) {
+      val map = io.ratView(addr)
+      src.tag := map.id
+      when(map.valid) {
+        src.ready := false.B
+        src.value := 0.U
+        when(io.robEntries(map.id).done) {
+          src.ready := true.B
+          src.value := io.robEntries(map.id).result
+        }.elsewhen(io.comp(0).valid && !io.comp(0).exc &&
+          io.comp(0).idx === map.id) {
+          src.ready := true.B
+          src.value := io.comp(0).result
+        }.elsewhen(io.comp(1).valid && !io.comp(1).exc &&
+          io.comp(1).idx === map.id) {
+          src.ready := true.B
+          src.value := io.comp(1).result
+        }.elsewhen(io.comp(2).valid && !io.comp(2).exc &&
+          io.comp(2).idx === map.id) {
+          src.ready := true.B
+          src.value := io.comp(2).result
+        }
+      }
+    }
+    src
+  }
+
+  def resolveFpSource(use: Bool, addr: UInt, regData: UInt): SourceInfo = {
+    val src = Wire(new SourceInfo)
+    src.ready := true.B
+    src.value := regData
+    src.tag   := 0.U
+    when(use) {
+      val map = io.fratView(addr)
+      src.tag := map.id
+      when(map.valid) {
+        src.ready := false.B
+        src.value := 0.U
+        when(io.robEntries(map.id).done) {
+          src.ready := true.B
+          src.value := io.robEntries(map.id).result
+        }.elsewhen(io.comp(0).valid && !io.comp(0).exc &&
+          io.comp(0).idx === map.id) {
+          src.ready := true.B
+          src.value := io.comp(0).result
+        }.elsewhen(io.comp(1).valid && !io.comp(1).exc &&
+          io.comp(1).idx === map.id) {
+          src.ready := true.B
+          src.value := io.comp(1).result
+        }.elsewhen(io.comp(2).valid && !io.comp(2).exc &&
+          io.comp(2).idx === map.id) {
+          src.ready := true.B
+          src.value := io.comp(2).result
+        }
+      }
+    }
+    src
+  }
+
+  val src1_0 = resolveSource(di0.useRs1, di0.rs1, io.intReadData(0))
+  val src2_0 = resolveSource(di0.useRs2, di0.rs2, io.intReadData(1))
+  val src1_1 = resolveSource(di1.useRs1, di1.rs1, io.intReadData(2))
+  val src2_1 = resolveSource(di1.useRs2, di1.rs2, io.intReadData(3))
+
+  val fpSrc1_0 =
+    resolveFpSource(di0.useFpRs1, di0.rs1, io.fpReadData(0))
+  val fpSrc2_0 =
+    resolveFpSource(di0.useFpRs2, di0.rs2, io.fpReadData(1))
+  val fpSrc3_0 =
+    resolveFpSource(di0.useFpRs3, di0.rs3, io.fpReadData(2))
+  val fpSrc1_1 =
+    resolveFpSource(di1.useFpRs1, di1.rs1, io.fpReadData(3))
+  val fpSrc2_1 =
+    resolveFpSource(di1.useFpRs2, di1.rs2, io.fpReadData(4))
+  val fpSrc3_1 =
+    resolveFpSource(di1.useFpRs3, di1.rs3, io.fpReadData(5))
+
+  val out0Valid = fetchUnit.io.out(0).valid
+  val out1Valid = fetchUnit.io.out(1).valid
+  val fpEnabled = p.ExtF.B && io.csrMstatusFS =/= 0.U
+  def fpDecodeLegal(info: DecodeInfo): Bool = {
+    val rmOk = !info.rmUsed ||
+      Mux(info.rm === 7.U, io.csrFrm <= 4.U, info.rm <= 4.U)
+    !usesFpState(info) || (fpEnabled && rmOk)
+  }
+  val fpLegal0      = fpDecodeLegal(di0)
+  val fpLegal1      = fpDecodeLegal(di1)
+  val firstFetchExc = f0.fault || !f0.legal || !di0.legal || !fpLegal0
+  val firstSysTrap  = di0.opClass === OpClass.system &&
+    (di0.systemOp === SystemOp.ecall || di0.systemOp === SystemOp.ebreak)
+  val firstExc    = out0Valid && (firstFetchExc || firstSysTrap)
+  val firstSerial = firstExc || di0.opClass === OpClass.csr ||
+    di0.opClass === OpClass.system
+  val secondOk = out1Valid && !f1.fault && f1.legal && di1.legal &&
+    fpLegal1 && di1.opClass =/= OpClass.csr && di1.opClass =/= OpClass.system
+  val raw01 =
+    (di0.writeRd && di0.rd =/= 0.U &&
+      ((di1.useRs1 && di1.rs1 === di0.rd) ||
+        (di1.useRs2 && di1.rs2 === di0.rd))) ||
+      (di0.writeFpRd &&
+        ((di1.useFpRs1 && di1.rs1 === di0.rd) ||
+          (di1.useFpRs2 && di1.rs2 === di0.rd) ||
+          (di1.useFpRs3 && di1.rs3 === di0.rd)))
+  val secondEligible = secondOk && !raw01
+
+  val robSpace     = RobConfig.Depth.U - io.count
+  val dispatchBase =
+    out0Valid && !io.serializeActive && !io.trapValid && !io.branchFlush &&
+      !io.irqValid && io.lsuMemIdle && io.mduIdle
+  val disp1      = dispatchBase && robSpace >= 1.U
+  val disp2      = disp1 && !firstSerial && secondEligible && robSpace >= 2.U
+  val allocCount = Cat(0.U(1.W), disp1.asUInt) + Cat(0.U(1.W), disp2.asUInt)
+
+  fetchUnit.io.out(0).ready   := disp1
+  fetchUnit.io.out(1).ready   := disp2
+  fetchUnit.io.redirect.valid :=
+    io.trapValid || io.branchFlush || io.mretExec || io.fenceiExec
+  fetchUnit.io.redirect.bits.pc := Mux(
+    io.trapValid,
+    io.trapPc,
+    Mux(
+      io.branchFlush,
+      io.branchFlushTarget,
+      Mux(io.fenceiExec, headEntry.pc + headEntry.len, io.mretPc),
+    ),
+  )
+
+  val entry0 = WireDefault(0.U.asTypeOf(new RobEntry))
+  entry0.valid        := true.B
+  entry0.done         := false.B
+  entry0.pc           := f0.pc
+  entry0.inst         := f0.inst
+  entry0.raw          := f0.raw
+  entry0.len          := f0.len
+  entry0.info         := di0
+  entry0.src1Ready    := src1_0.ready
+  entry0.src2Ready    := src2_0.ready
+  entry0.src1Val      := src1_0.value
+  entry0.src2Val      := src2_0.value
+  entry0.src1Tag      := src1_0.tag
+  entry0.src2Tag      := src2_0.tag
+  entry0.fpSrc1Ready  := fpSrc1_0.ready
+  entry0.fpSrc2Ready  := fpSrc2_0.ready
+  entry0.fpSrc3Ready  := fpSrc3_0.ready
+  entry0.fpSrc1Val    := fpSrc1_0.value
+  entry0.fpSrc2Val    := fpSrc2_0.value
+  entry0.fpSrc3Val    := fpSrc3_0.value
+  entry0.fpSrc1Tag    := fpSrc1_0.tag
+  entry0.fpSrc2Tag    := fpSrc2_0.tag
+  entry0.fpSrc3Tag    := fpSrc3_0.tag
+  entry0.nextPc       := f0.pc + f0.len
+  entry0.predTaken    := f0.predTaken
+  entry0.predTarget   := f0.predTarget
+  entry0.predBhtIndex := f0.predBhtIndex
+  entry0.exc          := firstExc
+  entry0.cause        := Mux(
+    f0.fault,
+    f0.faultCause,
+    Mux(
+      firstSysTrap,
+      Mux(
+        di0.systemOp === SystemOp.ecall,
+        TrapCause.EcallFromM.U,
+        TrapCause.Breakpoint.U,
+      ),
+      TrapCause.IllegalInstruction.U,
+    ),
+  )
+  entry0.tval := Mux(
+    f0.fault,
+    f0.faultTval,
+    Mux(
+      firstSysTrap,
+      Mux(di0.systemOp === SystemOp.ebreak, f0.pc, 0.U),
+      f0.raw,
+    ),
+  )
+
+  val entry1 = WireDefault(0.U.asTypeOf(new RobEntry))
+  entry1.valid        := true.B
+  entry1.pc           := f1.pc
+  entry1.inst         := f1.inst
+  entry1.raw          := f1.raw
+  entry1.len          := f1.len
+  entry1.info         := di1
+  entry1.src1Ready    := src1_1.ready
+  entry1.src2Ready    := src2_1.ready
+  entry1.src1Val      := src1_1.value
+  entry1.src2Val      := src2_1.value
+  entry1.src1Tag      := src1_1.tag
+  entry1.src2Tag      := src2_1.tag
+  entry1.fpSrc1Ready  := fpSrc1_1.ready
+  entry1.fpSrc2Ready  := fpSrc2_1.ready
+  entry1.fpSrc3Ready  := fpSrc3_1.ready
+  entry1.fpSrc1Val    := fpSrc1_1.value
+  entry1.fpSrc2Val    := fpSrc2_1.value
+  entry1.fpSrc3Val    := fpSrc3_1.value
+  entry1.fpSrc1Tag    := fpSrc1_1.tag
+  entry1.fpSrc2Tag    := fpSrc2_1.tag
+  entry1.fpSrc3Tag    := fpSrc3_1.tag
+  entry1.nextPc       := f1.pc + f1.len
+  entry1.predTaken    := f1.predTaken
+  entry1.predTarget   := f1.predTarget
+  entry1.predBhtIndex := f1.predBhtIndex
+
+  io.disp1           := disp1
+  io.disp2           := disp2
+  io.firstSerial     := firstSerial
+  io.allocEntry0     := entry0
+  io.allocEntry1     := entry1
+  io.allocCount      := allocCount
+  io.stallFetchEmpty := !out0Valid && !io.trapValid && !io.branchFlush
+  io.stallRobFull    :=
+    out0Valid && robSpace === 0.U && !io.trapValid && !io.branchFlush
+}

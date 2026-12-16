@@ -17,9 +17,8 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val robEntries = Input(Vec(RobConfig.Depth, new RobEntry))
   val head       = Input(UInt(4.W))
 
-  val reqValid   = Input(Bool())
-  val reqIsStore = Input(Bool())
-  val reqIdx     = Input(UInt(4.W))
+  val reqValid = Input(Bool())
+  val reqIdx   = Input(UInt(4.W))
 
   val trapValid   = Input(Bool())
   val branchFlush = Input(Bool())
