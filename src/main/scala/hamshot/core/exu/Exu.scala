@@ -609,8 +609,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     val loadAllowed = base && laneLoad(i) && !serialPrefix(i) &&
       !ctrlPrefix(i) && !storePendingPrefix(i) && !io.lsuLoadFull
     val mduAllowed = base && laneMdu(i) && !serialPrefix(i) &&
-      !ctrlPrefix(i) && !storePrefix(i) && !pendingPrefix(i) &&
-      !loadPrefix(i) && mduAvailable && !pipeMduBusy
+      !ctrlPrefix(i) && mduAvailable && !pipeMduBusy
     val fpAllowed = base && laneFp(i) && !serialPrefix(i) &&
       !ctrlPrefix(i) && fpuState === fpuIdle && !pipeFpBusy
     val otherAllowed = base && laneOther(i) && !serialPrefix(i)
