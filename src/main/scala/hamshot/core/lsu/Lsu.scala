@@ -11,38 +11,26 @@ import hamshot.isa.OpClass
 import hamshot.isa.TrapCause
 
 class LsuSync extends Bundle {
-  val valid  = Bool()
-  val exc    = Bool()
-  val cause  = UInt(6.W)
-  val tval   = UInt(32.W)
-  val nextPc = UInt(32.W)
-  val store  = Bool()
-  val stAddr = UInt(32.W)
-  val stData = UInt(32.W)
-  val stStrb = UInt(4.W)
-  val stEff  = UInt(32.W)
+  val valid = Bool()
+  val exc   = Bool()
+  val cause = UInt(6.W)
+  val tval  = UInt(32.W)
 }
 
 /** Narrow execution snapshot handed from the issue stage to the LSU. */
 class LsuReq extends Bundle {
-  val pc        = UInt(32.W)
-  val len       = UInt(3.W)
-  val src1Val   = UInt(32.W)
-  val src2Val   = UInt(32.W)
-  val fpSrc2Val = UInt(32.W)
-  val imm       = UInt(32.W)
-  val funct3    = UInt(3.W)
-  val opClass   = OpClass()
-  val useFpRs2  = Bool()
+  val src1Val = UInt(32.W)
+  val src2Val = UInt(32.W)
+  val imm     = UInt(32.W)
+  val funct3  = UInt(3.W)
+  val opClass = OpClass()
 }
 
 class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
   val idx     = UInt(RobConfig.IdxWidth.W)
-  val addr    = UInt(32.W)
   val eff     = UInt(32.W)
   val fwdData = UInt(32.W)
   val fwdMask = UInt(4.W)
-  val nextPc  = UInt(32.W)
   val funct3  = UInt(3.W)
 }
 
@@ -70,20 +58,11 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val bypassHit  = Output(Bool())
   val bypassData = Output(UInt(32.W))
   val lateValid  = Output(Bool())
-  val lateIdx    = Output(UInt(RobConfig.IdxWidth.W))
-  val lateData   = Output(UInt(32.W))
 
-  val startValid = Output(Bool())
-  val startIdx   = Output(UInt(RobConfig.IdxWidth.W))
-
-  val memIdle            = Output(Bool())
   val memBusy            = Output(Bool())
-  val loadRespTake       = Output(Bool())
-  val loadCompleteNext   = Output(Bool())
   val storeRespHandshake = Output(Bool())
   val storeRetire        = Output(Bool())
   val storeFault         = Output(Bool())
-  val storeIdx           = Output(UInt(RobConfig.IdxWidth.W))
   val loadFull           = Output(Bool())
 }
 
@@ -104,21 +83,18 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val memState   = RegInit(memIdle)
   val memIdx     = RegInit(0.U(RobConfig.IdxWidth.W))
   val memEffAddr = RegInit(0.U(32.W))
-  val memNextPc  = RegInit(0.U(32.W))
   val memFunct3  = RegInit(0.U(3.W))
   val reqAddrReg = RegInit(0.U(32.W))
   val memFwdData = RegInit(0.U(32.W))
   val memFwdMask = RegInit(0.U(4.W))
 
   val lqDepth   = 4
-  val lqEntries = RegInit(
-    VecInit(Seq.fill(lqDepth)(0.U.asTypeOf(new LoadQueueEntry))),
-  )
-  val lqHead  = RegInit(0.U(2.W))
-  val lqTail  = RegInit(0.U(2.W))
-  val lqCount = RegInit(0.U(3.W))
-  val lqEmpty = lqCount === 0.U
-  val lqFull  = lqCount === lqDepth.U
+  val lqEntries = Mem(lqDepth, new LoadQueueEntry)
+  val lqHead    = RegInit(0.U(2.W))
+  val lqTail    = RegInit(0.U(2.W))
+  val lqCount   = RegInit(0.U(3.W))
+  val lqEmpty   = lqCount === 0.U
+  val lqFull    = lqCount === lqDepth.U
 
   val e0 = io.reqEntry
 
@@ -132,7 +108,6 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   sq.io.reqIdx            := io.reqIdx
   io.storeSpace           := sq.io.storeSpace
   io.headStore            := sq.io.headStore
-  val headStoreReady = RegInit(false.B)
 
   val effAddr  = e0.src1Val + e0.imm
   val wordAddr = Cat(effAddr(31, 2), 0.U(2.W))
@@ -147,9 +122,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     }
     is("b10".U)(aligned := effAddr(1, 0) === 0.U)
   }
-  val storeDataRaw =
-    if (p.ExtF) Mux(e0.useFpRs2, e0.fpSrc2Val, e0.src2Val)
-    else e0.src2Val
+  val storeDataRaw     = e0.src2Val
   val storeDataShifted = storeDataRaw << Cat(effAddr(1, 0), 0.U(3.W))
   val storeData        = storeDataShifted(31, 0)
 
@@ -197,11 +170,15 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val storeFault =
     storeRespHandshake && io.dmem.resp.bits.fault
 
-  sq.io.retire   := storeRetire
-  headStoreReady := io.headStore.ready && !storeRetire && !io.trapValid
+  sq.io.retire := storeRetire
 
+  // Register the match. This lets a queued load use the port on the first
+  // cycle a store reaches the head and keeps ROB arbitration off the bus.
+  val headStoreReady =
+    RegNext(io.headStore.ready && !storeRetire && !io.trapValid, false.B)
   val storeCommitStart =
-    headStoreReady && memState === memIdle && !io.trapValid && !io.branchFlush
+    headStoreReady && memState === memIdle && !io.trapValid &&
+      !io.branchFlush
 
   val respDone = io.dmem.resp.valid && !io.branchFlush
   val qHead    = lqEntries(lqHead)
@@ -210,19 +187,17 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     !lqEmpty && !io.trapValid
   val idleDirectLoadReq = memState === memIdle && !storeCommitStart &&
     lqEmpty && !io.trapValid && loadMissStart
-  val directLoadAddr = Mux(idleQueuedLoadReq, qHead.addr, wordAddr)
+  val directLoadAddr =
+    Mux(idleQueuedLoadReq, Cat(qHead.eff(31, 2), 0.U(2.W)), wordAddr)
 
-  val lqPush           = loadMissStart && !idleDirectLoadReq && !io.trapValid
-  val lqPop            = idleQueuedLoadReq
-  val loadCompleteNext = idleDirectLoadReq && io.dmem.req.ready
+  val lqPush = loadMissStart && !idleDirectLoadReq && !io.trapValid
+  val lqPop  = idleQueuedLoadReq
 
   val lqPushEntry = Wire(new LoadQueueEntry)
   lqPushEntry.idx     := io.reqIdx
-  lqPushEntry.addr    := wordAddr
   lqPushEntry.eff     := effAddr
   lqPushEntry.fwdData := fwdData
   lqPushEntry.fwdMask := fwdMask
-  lqPushEntry.nextPc  := e0.pc + e0.len
   lqPushEntry.funct3  := e0.funct3
 
   val comp = WireDefault(0.U.asTypeOf(new Completion))
@@ -241,13 +216,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     sync.tval  := effAddr
   }
   when(storeExecStart) {
-    sync.valid  := true.B
-    sync.nextPc := e0.pc + e0.len
-    sync.store  := true.B
-    sync.stAddr := wordAddr
-    sync.stData := storeData
-    sync.stStrb := byteMask
-    sync.stEff  := effAddr
+    sync.valid := true.B
   }
 
   val respBytes = Wire(Vec(4, UInt(8.W)))
@@ -263,9 +232,8 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val respLoaded = extractLoad(respMerged, memEffAddr, memFunct3)
 
   when(loadRespTake) {
-    comp.valid  := true.B
-    comp.idx    := memIdx
-    comp.nextPc := memNextPc
+    comp.valid := true.B
+    comp.idx   := memIdx
     when(io.dmem.resp.bits.fault) {
       comp.exc   := true.B
       comp.cause := TrapCause.LoadAccessFault.U
@@ -285,19 +253,11 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.lateValid  :=
     memState === memLoadRsp && io.dmem.resp.valid &&
       !io.dmem.resp.bits.fault
-  io.lateIdx    := memIdx
-  io.lateData   := respLoaded
-  io.startValid := loadMissStart
-  io.startIdx   := io.reqIdx
 
-  io.memIdle            := memState === memIdle
   io.memBusy            := memState =/= memIdle
-  io.loadRespTake       := loadRespTake
-  io.loadCompleteNext   := loadCompleteNext
   io.storeRespHandshake := storeRespHandshake
   io.storeRetire        := storeRetire
   io.storeFault         := storeFault
-  io.storeIdx           := memIdx
   io.loadFull           := lqFull
 
   // The SQ head remains stable through request backpressure and response.
@@ -335,16 +295,14 @@ class Lsu(implicit p: HamshotParameter) extends Module {
       }.elsewhen(!lqEmpty) {
         memIdx       := qHead.idx
         memEffAddr   := qHead.eff
-        memNextPc    := qHead.nextPc
         memFunct3    := qHead.funct3
-        reqAddrReg   := qHead.addr
+        reqAddrReg   := Cat(qHead.eff(31, 2), 0.U(2.W))
         memFwdData   := qHead.fwdData
         memFwdMask   := qHead.fwdMask
         nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
       }.elsewhen(loadMissStart) {
         memIdx       := io.reqIdx
         memEffAddr   := effAddr
-        memNextPc    := e0.pc + e0.len
         memFunct3    := e0.funct3
         reqAddrReg   := wordAddr
         memFwdData   := fwdData
@@ -377,8 +335,8 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     lqCount := 0.U
   }.otherwise {
     when(lqPush) {
-      lqEntries(lqTail) := lqPushEntry
-      lqTail            := (lqTail + 1.U)(1, 0)
+      lqEntries.write(lqTail, lqPushEntry)
+      lqTail := (lqTail + 1.U)(1, 0)
     }
     when(lqPop) {
       lqHead := (lqHead + 1.U)(1, 0)

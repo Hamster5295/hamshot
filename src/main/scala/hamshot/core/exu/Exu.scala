@@ -43,7 +43,6 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val lsuReqIdx   = Output(UInt(RobConfig.IdxWidth.W))
   val lsuReqEntry = Output(new LsuReq)
 
-  val mduIdle             = Output(Bool())
   val asyncResp           = Output(Bool())
   val issueCount          = Output(UInt(2.W))
   val branchResolved      = Output(Bool())
@@ -254,15 +253,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   def lsuReq(e: ExecuteEntry): LsuReq = {
     val out = WireDefault(0.U.asTypeOf(new LsuReq))
-    out.pc        := e.pc
-    out.len       := e.len
-    out.src1Val   := e.src1Val
-    out.src2Val   := e.src2Val
-    out.fpSrc2Val := e.src2Val
-    out.imm       := e.info.imm
-    out.funct3    := e.info.funct3
-    out.opClass   := e.info.opClass
-    out.useFpRs2  := e.info.useFpRs2
+    out.src1Val := e.src1Val
+    out.src2Val := e.src2Val
+    out.imm     := e.info.imm
+    out.funct3  := e.info.funct3
+    out.opClass := e.info.opClass
     out
   }
 
@@ -323,17 +318,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
   // use the issuing slot's result port, avoiding a collision with the
   // asynchronous load-response completion port.
   def applySyncComp(port: Int, idx: UInt): Unit = {
-    comp(port).valid  := true.B
-    comp(port).idx    := idx
-    comp(port).nextPc := io.lsuSync.nextPc
-    comp(port).exc    := io.lsuSync.exc
-    comp(port).cause  := io.lsuSync.cause
-    comp(port).tval   := io.lsuSync.tval
-    comp(port).store  := io.lsuSync.store
-    comp(port).stAddr := io.lsuSync.stAddr
-    comp(port).stData := io.lsuSync.stData
-    comp(port).stStrb := io.lsuSync.stStrb
-    comp(port).stEff  := io.lsuSync.stEff
+    comp(port).valid := true.B
+    comp(port).idx   := idx
+    comp(port).exc   := io.lsuSync.exc
+    comp(port).cause := io.lsuSync.cause
+    comp(port).tval  := io.lsuSync.tval
   }
   when(io.lsuSync.valid) {
     when(lsuOnSlot1) {
@@ -402,7 +391,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.branchFlushIdx    := branchFlushIdx
   io.branchFlushTarget := branchFlushTarget
   io.bpuUpdate         := bpuUpdate
-  io.mduIdle           := mduState === mduIdle
   io.asyncResp         := asyncResp
   io.issueCount        := PopCount(io.issue.map(_.valid))
   io.branchResolved    := (fast0Valid && isCtrlClass(e0.info.opClass)) ||

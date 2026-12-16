@@ -4,7 +4,6 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.isa.OpClass
-import hamshot.isa.SystemOp
 
 class RobIO(implicit p: HamshotParameter) extends Bundle {
   val alloc           = Input(Vec(2, Valid(new DispatchEntry)))
@@ -259,7 +258,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     undoCount := remaining + count - Mux(io.trapValid, 0.U, survivors)
     tail      := Mux(io.trapValid, head, branchTail)
     count     := Mux(io.trapValid, 0.U, survivors)
-    when(io.trapValid)(archPc := io.trapPc)
+    when(io.trapValid)(archPc  := io.trapPc)
     when(io.trapValid || (serialId - head) > branchDist)(serial := false.B)
   }
   io.intRegs := 0.U.asTypeOf(io.intRegs)
@@ -277,7 +276,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
       when(!e.exc)(e.result := value)
       when(rename.io.retire(i).valid) {
         when(e.info.writeRd && e.info.rd.orR)(regs(e.info.rd) := value)
-        when(e.info.writeFpRd)(fp(e.info.rd) := value)
+        when(e.info.writeFpRd)(fp(e.info.rd)                  := value)
       }
     }
     io.intRegs := regs

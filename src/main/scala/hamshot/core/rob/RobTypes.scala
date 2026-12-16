@@ -13,7 +13,7 @@ object RobConfig {
   val PtrWidth   = IdxWidth
 }
 
-/** Single-cycle ROB completion event; store fields are valid when `store` is set. */
+/** Single-cycle completion. Only taken control transfers supply a next PC. */
 class Completion extends Bundle {
   val valid  = Bool()
   val idx    = UInt(RobConfig.IdxWidth.W)
@@ -22,11 +22,6 @@ class Completion extends Bundle {
   val exc    = Bool()
   val cause  = UInt(6.W)
   val tval   = UInt(32.W)
-  val store  = Bool()
-  val stAddr = UInt(32.W)
-  val stData = UInt(32.W)
-  val stStrb = UInt(4.W)
-  val stEff  = UInt(32.W)
   val fflags = UInt(5.W)
   val taken  = Bool()
 }
