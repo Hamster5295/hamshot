@@ -111,9 +111,10 @@ class RvcExpander extends Module {
               addi16spImm =/= 0.U,
             )
           }.otherwise {
+            val luiImmOdd = Cat(inst(12), inst(6, 2))
             emit(
               Cat(luiImm(31, 12), rs1, lui),
-              inst(12, 2) =/= 0.U,
+              rs1 =/= x0 && luiImmOdd =/= 0.U,
             )
           }
         }
