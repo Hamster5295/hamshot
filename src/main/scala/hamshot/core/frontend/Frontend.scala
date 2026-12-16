@@ -120,19 +120,30 @@ class Frontend(implicit p: HamshotParameter) extends Module {
       bypassAddr: UInt = 0.U,
       bypassTag:  UInt = 0.U,
   ): SourceInfo = {
-    val src = Wire(new SourceInfo)
+    val src      = Wire(new SourceInfo)
+    val mapId    = Wire(UInt(RobConfig.IdxWidth.W))
+    val mapValid = Wire(Bool())
+    val robDone  = Wire(Bool())
+    val robValue = Wire(UInt(32.W))
+    val map      = Wire(new RatEntry)
+    map      := io.ratView(addr)
+    mapId    := map.id
+    mapValid := map.valid
+    dontTouch(mapId)
+    val robEntry = io.robEntries(mapId)
+    robDone   := robEntry.done
+    robValue  := robEntry.result
     src.ready := true.B
     src.value := regData
     src.tag   := 0.U
     when(use) {
-      val map = io.ratView(addr)
-      src.tag := map.id
-      when(map.valid) {
+      src.tag := mapId
+      when(mapValid) {
         src.ready := false.B
         src.value := 0.U
-        when(io.robEntries(map.id).done) {
+        when(robDone) {
           src.ready := true.B
-          src.value := io.robEntries(map.id).result
+          src.value := robValue
         }
       }
       when(bypassEn && addr === bypassAddr) {
@@ -152,19 +163,30 @@ class Frontend(implicit p: HamshotParameter) extends Module {
       bypassAddr: UInt = 0.U,
       bypassTag:  UInt = 0.U,
   ): SourceInfo = {
-    val src = Wire(new SourceInfo)
+    val src      = Wire(new SourceInfo)
+    val mapId    = Wire(UInt(RobConfig.IdxWidth.W))
+    val mapValid = Wire(Bool())
+    val robDone  = Wire(Bool())
+    val robValue = Wire(UInt(32.W))
+    val map      = Wire(new RatEntry)
+    map      := io.fratView(addr)
+    mapId    := map.id
+    mapValid := map.valid
+    dontTouch(mapId)
+    val robEntry = io.robEntries(mapId)
+    robDone   := robEntry.done
+    robValue  := robEntry.result
     src.ready := true.B
     src.value := regData
     src.tag   := 0.U
     when(use) {
-      val map = io.fratView(addr)
-      src.tag := map.id
-      when(map.valid) {
+      src.tag := mapId
+      when(mapValid) {
         src.ready := false.B
         src.value := 0.U
-        when(io.robEntries(map.id).done) {
+        when(robDone) {
           src.ready := true.B
-          src.value := io.robEntries(map.id).result
+          src.value := robValue
         }
       }
       when(bypassEn && addr === bypassAddr) {
