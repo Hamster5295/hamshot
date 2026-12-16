@@ -350,6 +350,11 @@ sim/rtl
 sim/build
 sim/app/build
 backend/build
+backend/asic/rtl
+backend/asic/report
+backend/fpga/rtl
+backend/fpga/report
+backend/fpga/vivado
 *.fst
 
 # Spike build artifacts

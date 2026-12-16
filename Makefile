@@ -12,8 +12,11 @@ TEST_NAME   = $(lastword $(subst ., ,$(TEST_TARGET)))
 TEST_TARGET_DIR = $(TEST_DIR)/$(TEST_NAME)
 
 BACKEND_DIR = backend
+ASIC_DIR = $(BACKEND_DIR)/asic
+FPGA_DIR = $(BACKEND_DIR)/fpga
 
-.PHONY: verilog verilog-sim verilog-synth sim wave header gdb-server gdb synth arch-test arch-test-f \
+.PHONY: verilog verilog-sim verilog-synth verilog-asic verilog-fpga init-fpga \
+        sim wave header gdb-server gdb synth asic fpga backend arch-test arch-test-f \
         test-all test test-wave format lib sonatype clean
 
 # Generate / Tests
@@ -29,6 +32,16 @@ verilog-synth:
 	@echo Exporting SystemVerilog for Synthesis...
 	@rm -rf build/rtl
 	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir build/rtl --config config/synth.toml
+
+verilog-asic:
+	@echo Exporting SystemVerilog for ASIC Analysis...
+	@rm -rf $(ASIC_DIR)/rtl
+	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(ASIC_DIR)/rtl --config config/asic.toml
+
+verilog-fpga:
+	@echo Exporting SystemVerilog for FPGA Analysis...
+	@rm -rf $(FPGA_DIR)/rtl
+	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(FPGA_DIR)/rtl --config config/fpga.toml
 
 verilog: verilog-sim
 
@@ -84,6 +97,21 @@ gdb:
 
 synth: verilog-synth
 	@$(MAKE) -C $(BACKEND_DIR) synth
+
+# ASIC synthesis and STA
+
+asic: verilog-asic
+	@$(MAKE) -C $(ASIC_DIR) all
+
+# FPGA synthesis, place and route
+
+init-fpga: verilog-fpga
+	@$(MAKE) -C $(FPGA_DIR) init
+
+fpga: verilog-fpga
+	@$(MAKE) -C $(FPGA_DIR) run
+
+backend: fpga asic
 
 arch-test: verilog-sim
 	@$(MAKE) -C sim/app/arch-test run-all
