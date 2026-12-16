@@ -229,6 +229,7 @@ class Decoder(implicit p: HamshotParameter) extends Module {
             fpRegs(true, true)
             info.fpOp      := FpOp.add
             info.rm        := funct3
+            info.rmUsed    := true.B
             info.writeFpRd := true.B
             info.legal     := rmLegal
           }
@@ -236,6 +237,7 @@ class Decoder(implicit p: HamshotParameter) extends Module {
             fpRegs(true, true)
             info.fpOp      := FpOp.sub
             info.rm        := funct3
+            info.rmUsed    := true.B
             info.writeFpRd := true.B
             info.legal     := rmLegal
           }
@@ -243,6 +245,7 @@ class Decoder(implicit p: HamshotParameter) extends Module {
             fpRegs(true, true)
             info.fpOp      := FpOp.mul
             info.rm        := funct3
+            info.rmUsed    := true.B
             info.writeFpRd := true.B
             info.legal     := rmLegal
           }
@@ -250,6 +253,7 @@ class Decoder(implicit p: HamshotParameter) extends Module {
             fpRegs(true, true)
             info.fpOp      := FpOp.div
             info.rm        := funct3
+            info.rmUsed    := true.B
             info.writeFpRd := true.B
             info.legal     := rmLegal
           }
@@ -258,6 +262,7 @@ class Decoder(implicit p: HamshotParameter) extends Module {
               fpRegs(true, false)
               info.fpOp      := FpOp.sqrt
               info.rm        := funct3
+              info.rmUsed    := true.B
               info.writeFpRd := true.B
               info.legal     := rmLegal
             }
@@ -341,6 +346,7 @@ class Decoder(implicit p: HamshotParameter) extends Module {
             when(rs2 === 0.U || rs2 === 1.U) {
               fpRegs(true, false)
               info.rm      := funct3
+              info.rmUsed  := true.B
               info.writeRd := true.B
               info.fpOp    := Mux(rs2 === 0.U, FpOp.fcvtW, FpOp.fcvtWU)
               info.legal   := rmLegal
@@ -351,6 +357,7 @@ class Decoder(implicit p: HamshotParameter) extends Module {
               info.opClass   := OpClass.fp
               info.useRs1    := true.B
               info.rm        := funct3
+              info.rmUsed    := true.B
               info.writeFpRd := true.B
               info.fpOp      := Mux(rs2 === 0.U, FpOp.fcvtSW, FpOp.fcvtSWU)
               info.legal     := rmLegal
@@ -365,6 +372,7 @@ class Decoder(implicit p: HamshotParameter) extends Module {
         info.fpOp      := FpOp.fmadd
         info.rs3       := inst(31, 27)
         info.rm        := funct3
+        info.rmUsed    := true.B
         info.writeFpRd := true.B
         info.legal     := rmLegal
       }
@@ -375,6 +383,7 @@ class Decoder(implicit p: HamshotParameter) extends Module {
         info.fpOp      := FpOp.fmsub
         info.rs3       := inst(31, 27)
         info.rm        := funct3
+        info.rmUsed    := true.B
         info.writeFpRd := true.B
         info.legal     := rmLegal
       }
@@ -385,6 +394,7 @@ class Decoder(implicit p: HamshotParameter) extends Module {
         info.fpOp      := FpOp.fnmsub
         info.rs3       := inst(31, 27)
         info.rm        := funct3
+        info.rmUsed    := true.B
         info.writeFpRd := true.B
         info.legal     := rmLegal
       }
@@ -395,6 +405,7 @@ class Decoder(implicit p: HamshotParameter) extends Module {
         info.fpOp      := FpOp.fnmadd
         info.rs3       := inst(31, 27)
         info.rm        := funct3
+        info.rmUsed    := true.B
         info.writeFpRd := true.B
         info.legal     := rmLegal
       }

@@ -58,6 +58,7 @@ class DecodeInfo(implicit p: HamshotParameter) extends Bundle {
   val fpOp      = FpOp()
   val rs3       = UInt(5.W)
   val rm        = UInt(3.W)
+  val rmUsed    = Bool()
   val useFpRs1  = Bool()
   val useFpRs2  = Bool()
   val useFpRs3  = Bool()
