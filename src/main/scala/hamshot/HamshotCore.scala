@@ -282,23 +282,22 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     trace.inst      := trapInst
     trace.trap      := true.B
     trace.interrupt := trapInterrupt
-  }.elsewhen(storeRetire) {
-    val st = rob(lsu.io.storeIdx)
-    trace.valid     := true.B
-    trace.pc        := st.pc
-    trace.inst      := st.inst
-    trace.store     := true.B
-    trace.storeAddr := st.stAddr
-    trace.storeData := st.stData
-    trace.storeStrb := st.stStrb
   }.otherwise {
     when(canCommit0) {
-      trace.valid    := true.B
-      trace.pc       := headEntry.pc
-      trace.inst     := headEntry.inst
-      trace.regWrite := headEntry.info.writeRd && headEntry.info.rd =/= 0.U
-      trace.rd       := headEntry.info.rd
-      trace.wdata    := headEntry.result
+      trace.valid := true.B
+      trace.pc    := headEntry.pc
+      trace.inst  := headEntry.inst
+      when(headEntry.info.opClass === OpClass.store) {
+        trace.store     := true.B
+        trace.storeAddr := headEntry.stAddr
+        trace.storeData := headEntry.stData
+        trace.storeStrb := headEntry.stStrb
+      }.otherwise {
+        trace.regWrite :=
+          headEntry.info.writeRd && headEntry.info.rd =/= 0.U
+        trace.rd    := headEntry.info.rd
+        trace.wdata := headEntry.result
+      }
     }
     when(canCommit1) {
       trace.valid1    := true.B

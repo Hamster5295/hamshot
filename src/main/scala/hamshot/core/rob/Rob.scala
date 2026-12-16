@@ -88,18 +88,17 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val headValid = headEntry.valid
   val headExc   = headValid && headEntry.exc
 
-  val normalCommitBase =
-    headValid && headEntry.done && !headEntry.exc &&
-      headEntry.info.opClass =/= OpClass.store &&
-      !io.trapValid && !io.branchFlush
-  val canCommit0 = normalCommitBase
+  val headIsStore  = headEntry.info.opClass === OpClass.store
+  val headCommitOk = headValid && headEntry.done && !headEntry.exc &&
+    (!headIsStore ||
+      (io.storeRetire && io.storeRetireIdx === head))
+  val canCommit0 = headCommitOk && !io.trapValid && !io.branchFlush
   val eHead1     = rob(headNext)
   val canCommit1 =
     canCommit0 && count > 1.U && eHead1.valid && eHead1.done && !eHead1.exc &&
       eHead1.info.opClass =/= OpClass.store
-  val normalCommitCount =
+  val commitCount =
     Cat(0.U(1.W), canCommit0.asUInt) + Cat(0.U(1.W), canCommit1.asUInt)
-  val commitCount = normalCommitCount + Cat(0.U(1.W), io.storeRetire.asUInt)
 
   io.canCommit0  := canCommit0
   io.canCommit1  := canCommit1
@@ -274,9 +273,6 @@ class Rob(implicit p: HamshotParameter) extends Module {
       when(canCommit1) {
         rob(headNext).valid := false.B
       }
-      when(io.storeRetire) {
-        rob(io.storeRetireIdx).valid := false.B
-      }
     }
   }
 
@@ -360,9 +356,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
       serializeActive := false.B
     }
 
-    when(io.storeRetire) {
-      archPc := rob(io.storeRetireIdx).nextPc
-    }.elsewhen(canCommit1) {
+    when(canCommit1) {
       archPc := eHead1.nextPc
     }.elsewhen(canCommit0) {
       archPc := headEntry.nextPc
