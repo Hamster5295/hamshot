@@ -54,6 +54,15 @@ class Decoder(implicit p: HamshotParameter) extends Module {
     info.aluOp   := op
   }
 
+  val rmLegal = funct3 =/= 5.U && funct3 =/= 6.U
+
+  def fpRegs(use1: Boolean, use2: Boolean, use3: Boolean = false): Unit = {
+    info.opClass  := OpClass.fp
+    info.useFpRs1 := use1.B
+    info.useFpRs2 := use2.B
+    info.useFpRs3 := use3.B
+  }
+
   switch(opcode) {
     is("b0110111".U) { // LUI
       info.legal   := true.B
@@ -193,6 +202,195 @@ class Decoder(implicit p: HamshotParameter) extends Module {
             info.aluOp := AluOp.and
           }
         }
+      }
+    }
+    is("b0000111".U) { // LOAD-FP
+      when(p.ExtF.B && funct3 === "b010".U) {
+        info.legal     := true.B
+        info.opClass   := OpClass.load
+        info.imm       := immI
+        info.useRs1    := true.B
+        info.writeFpRd := true.B
+      }
+    }
+    is("b0100111".U) { // STORE-FP
+      when(p.ExtF.B && funct3 === "b010".U) {
+        info.legal    := true.B
+        info.opClass  := OpClass.store
+        info.imm      := immS
+        info.useRs1   := true.B
+        info.useFpRs2 := true.B
+      }
+    }
+    is("b1010011".U) { // OP-FP
+      when(p.ExtF.B) {
+        switch(funct7) {
+          is("b0000000".U) { // FADD.S
+            fpRegs(true, true)
+            info.fpOp      := FpOp.add
+            info.rm        := funct3
+            info.writeFpRd := true.B
+            info.legal     := rmLegal
+          }
+          is("b0000100".U) { // FSUB.S
+            fpRegs(true, true)
+            info.fpOp      := FpOp.sub
+            info.rm        := funct3
+            info.writeFpRd := true.B
+            info.legal     := rmLegal
+          }
+          is("b0001000".U) { // FMUL.S
+            fpRegs(true, true)
+            info.fpOp      := FpOp.mul
+            info.rm        := funct3
+            info.writeFpRd := true.B
+            info.legal     := rmLegal
+          }
+          is("b0001100".U) { // FDIV.S
+            fpRegs(true, true)
+            info.fpOp      := FpOp.div
+            info.rm        := funct3
+            info.writeFpRd := true.B
+            info.legal     := rmLegal
+          }
+          is("b0101100".U) { // FSQRT.S
+            when(rs2 === 0.U) {
+              fpRegs(true, false)
+              info.fpOp      := FpOp.sqrt
+              info.rm        := funct3
+              info.writeFpRd := true.B
+              info.legal     := rmLegal
+            }
+          }
+          is("b0010000".U) { // FSGNJ/N/X.S
+            fpRegs(true, true)
+            info.fpOp      := FpOp.sgnj
+            info.writeFpRd := true.B
+            switch(funct3) {
+              is("b000".U)(info.fpOp  := FpOp.sgnj)
+              is("b001".U)(info.fpOp  := FpOp.sgnjn)
+              is("b010".U)(info.fpOp  := FpOp.sgnjx)
+              is("b011".U)(info.legal := false.B)
+            }
+            info.legal := funct3 =/= "b011".U
+          }
+          is("b0010100".U) { // FMIN/FMAX.S
+            fpRegs(true, true)
+            info.writeFpRd := true.B
+            switch(funct3) {
+              is("b000".U) {
+                info.fpOp  := FpOp.min
+                info.legal := true.B
+              }
+              is("b001".U) {
+                info.fpOp  := FpOp.max
+                info.legal := true.B
+              }
+            }
+          }
+          is("b1010000".U) { // FEQ/FLT/FLE.S
+            fpRegs(true, true)
+            info.writeRd := true.B
+            switch(funct3) {
+              is("b010".U) {
+                info.fpOp  := FpOp.eq
+                info.legal := true.B
+              }
+              is("b001".U) {
+                info.fpOp  := FpOp.lt
+                info.legal := true.B
+              }
+              is("b000".U) {
+                info.fpOp  := FpOp.le
+                info.legal := true.B
+              }
+            }
+          }
+          is("b1110000".U) { // FMV.X.W / FCLASS.S
+            when(rs2 === 0.U) {
+              fpRegs(true, false)
+              info.writeRd := true.B
+              switch(funct3) {
+                is("b000".U) {
+                  info.fpOp  := FpOp.fmvXW
+                  info.legal := true.B
+                }
+                is("b001".U) {
+                  info.fpOp  := FpOp.fclass
+                  info.legal := true.B
+                }
+              }
+            }
+          }
+          is("b1111000".U) { // FMV.W.X
+            when(rs2 === 0.U && funct3 === "b000".U) {
+              info.opClass   := OpClass.fp
+              info.useRs1    := true.B
+              info.fpOp      := FpOp.fmvWX
+              info.writeFpRd := true.B
+              info.legal     := true.B
+            }
+          }
+          is("b1100000".U) { // FCVT.W[U].S
+            when(rs2 === 0.U || rs2 === 1.U) {
+              fpRegs(true, false)
+              info.rm      := funct3
+              info.writeRd := true.B
+              info.fpOp    := Mux(rs2 === 0.U, FpOp.fcvtW, FpOp.fcvtWU)
+              info.legal   := rmLegal
+            }
+          }
+          is("b1101000".U) { // FCVT.S.W[U]
+            when(rs2 === 0.U || rs2 === 1.U) {
+              info.opClass   := OpClass.fp
+              info.useRs1    := true.B
+              info.rm        := funct3
+              info.writeFpRd := true.B
+              info.fpOp      := Mux(rs2 === 0.U, FpOp.fcvtSW, FpOp.fcvtSWU)
+              info.legal     := rmLegal
+            }
+          }
+        }
+      }
+    }
+    is("b1000011".U) { // FMADD.S
+      when(p.ExtF.B && inst(26, 25) === "b00".U) {
+        fpRegs(true, true, true)
+        info.fpOp      := FpOp.fmadd
+        info.rs3       := inst(31, 27)
+        info.rm        := funct3
+        info.writeFpRd := true.B
+        info.legal     := rmLegal
+      }
+    }
+    is("b1000111".U) { // FMSUB.S
+      when(p.ExtF.B && inst(26, 25) === "b00".U) {
+        fpRegs(true, true, true)
+        info.fpOp      := FpOp.fmsub
+        info.rs3       := inst(31, 27)
+        info.rm        := funct3
+        info.writeFpRd := true.B
+        info.legal     := rmLegal
+      }
+    }
+    is("b1001011".U) { // FNMSUB.S
+      when(p.ExtF.B && inst(26, 25) === "b00".U) {
+        fpRegs(true, true, true)
+        info.fpOp      := FpOp.fnmsub
+        info.rs3       := inst(31, 27)
+        info.rm        := funct3
+        info.writeFpRd := true.B
+        info.legal     := rmLegal
+      }
+    }
+    is("b1001111".U) { // FNMADD.S
+      when(p.ExtF.B && inst(26, 25) === "b00".U) {
+        fpRegs(true, true, true)
+        info.fpOp      := FpOp.fnmadd
+        info.rs3       := inst(31, 27)
+        info.rm        := funct3
+        info.writeFpRd := true.B
+        info.legal     := rmLegal
       }
     }
     is("b0001111".U) { // FENCE / FENCE.I

@@ -9,7 +9,18 @@ object AluOp extends ChiselEnum {
 }
 
 object OpClass extends ChiselEnum {
-  val lui, auipc, jal, jalr, branch, load, store, alu, mdu, csr, system = Value
+  val lui, auipc, jal, jalr, branch, load, store, alu, mdu, csr, system, fp =
+    Value
+}
+
+object FpOp extends ChiselEnum {
+  val add, sub, mul, div, sqrt       = Value
+  val sgnj, sgnjn, sgnjx             = Value
+  val min, max                       = Value
+  val eq, lt, le, fclass             = Value
+  val fmvXW, fmvWX                   = Value
+  val fcvtW, fcvtWU, fcvtSW, fcvtSWU = Value
+  val fmadd, fmsub, fnmsub, fnmadd   = Value
 }
 
 object SystemOp extends ChiselEnum {
@@ -43,4 +54,12 @@ class DecodeInfo(implicit p: HamshotParameter) extends Bundle {
   val useRs2   = Bool()
   val useImm   = Bool()
   val writeRd  = Bool()
+
+  val fpOp      = FpOp()
+  val rs3       = UInt(5.W)
+  val rm        = UInt(3.W)
+  val useFpRs1  = Bool()
+  val useFpRs2  = Bool()
+  val useFpRs3  = Bool()
+  val writeFpRd = Bool()
 }
