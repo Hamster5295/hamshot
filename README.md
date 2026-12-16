@@ -24,6 +24,9 @@ make sim APP=dummy DIFF=0
 
 # Print detailed pipeline performance counters
 make sim APP=dummy STATS=1
+
+# Function-call-heavy benchmark for branch prediction evaluation
+make sim APP=call-bench STATS=1
 ```
 
 Generate an FST waveform at `sim/app/build/dummy/dummy.fst`:
