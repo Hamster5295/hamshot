@@ -260,7 +260,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val e1 = issEntry1
 
   val stage0IsLoad     = issValid0 && e0.info.opClass === OpClass.load
-  val stageLoadBlocked = stage0IsLoad && io.lsuLoadFull
+  val stage1IsLoad     = issValid1 && e1.info.opClass === OpClass.load
+  val stageLoadBlocked = (stage0IsLoad || stage1IsLoad) && io.lsuLoadFull
   val stageHold        = stageLoadBlocked
   val execEnable       = !stageHold
   val stageValid0      = issValid0 && execEnable
@@ -289,6 +290,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val s0Store    = stageValid0 && e0.info.opClass === OpClass.store
   val s0Mdu      = stageValid0 && e0.info.opClass === OpClass.mdu
   val s0Fp       = stageValid0 && e0.info.opClass === OpClass.fp
+  val s1Load     = stageValid1 && e1.info.opClass === OpClass.load
+  val s1Store    = stageValid1 && e1.info.opClass === OpClass.store
+  val lsuOnSlot1 = s1Load || s1Store
 
   val ctrlTarget0 = controlTarget(e0)
   val ctrlTarget1 = controlTarget(e1)
@@ -311,9 +315,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   fpu.io.flush         := io.trapValid
   val fpuReqFire = fpu.io.req.valid && fpu.io.req.ready
 
-  io.lsuReqValid := s0Load || s0Store
-  io.lsuReqIdx   := issIdx0
-  io.lsuReqEntry := e0
+  io.lsuReqValid := s0Load || s0Store || lsuOnSlot1
+  io.lsuReqIdx   := Mux(lsuOnSlot1, issIdx1, issIdx0)
+  io.lsuReqEntry := Mux(lsuOnSlot1, e1, e0)
 
   when(fast0Valid) {
     comp(0).valid  := true.B
@@ -558,11 +562,14 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val restFastMask    = eligFastMask & (eligFastMask - 1.U)
   val restNonCtrlFast = restFastMask & ~laneCtrl.asUInt
   val nonCtrlFastMask = eligFastMask & ~laneCtrl.asUInt
-  val sel1CandMask    = Mux(
+  val eligLsuMask     = eligMask & laneLsu.asUInt
+  val lsuCandMask     =
+    Mux(sel0Lsu || sel0Ctrl, 0.U(RobConfig.Depth.W), eligLsuMask)
+  val sel1CandMask = Mux(
     sel0Fast,
     Mux(sel0Ctrl, restNonCtrlFast, restFastMask),
     nonCtrlFastMask,
-  )
+  ) | lsuCandMask
   val sel1Valid   = sel0Valid && sel1CandMask.orR
   val sel1Off     = PriorityEncoder(sel1CandMask)
   val sel1Idx     = wrapAdd(head, sel1Off, RobConfig.IdxWidth)
