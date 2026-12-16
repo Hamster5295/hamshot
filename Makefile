@@ -71,7 +71,12 @@ APP_DIR = $(SIM_DIR)/app/$(APP)
 APP_ELF = $(SIM_DIR)/app/build/$(APP)/$(APP).elf
 
 # Simulator flags forwarded through the app Makefiles to sim/Makefile.
+# CoreMark reads the free-running cycle CSR, which is not cycle-identical to Spike.
+ifeq ($(APP),coremark)
+DIFF ?= 0
+else
 DIFF ?= 1
+endif
 CYCLES ?=
 VERBOSE ?=
 STATS ?=
