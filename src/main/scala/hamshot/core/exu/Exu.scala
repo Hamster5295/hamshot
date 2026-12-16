@@ -320,7 +320,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val lane0 = laneComp(0)
   val lane1 = laneComp(1)
 
-  val mduPort  = asyncResp && mduRespTake
   val slowComp = WireDefault(0.U.asTypeOf(new Completion))
   slowComp.valid  := asyncResp
   slowComp.idx    := Mux(mduRespTake, mduIdx, fpuIdx)
