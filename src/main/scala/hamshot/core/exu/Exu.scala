@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.core.frontend.BpuUpdate
+import hamshot.core.lsu.LsuSync
 import hamshot.core.rob.Completion
 import hamshot.core.rob.RobConfig
 import hamshot.core.rob.RobEntry
@@ -20,9 +21,14 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
 
   val lsuMemIdle            = Input(Bool())
   val lsuLoadRespTake       = Input(Bool())
+  val lsuLoadCompleteNext   = Input(Bool())
+  val lsuLateValid          = Input(Bool())
+  val lsuLateIdx            = Input(UInt(RobConfig.IdxWidth.W))
+  val lsuLateData           = Input(UInt(32.W))
   val lsuStoreRespHandshake = Input(Bool())
   val lsuLoadFull           = Input(Bool())
   val lsuComp               = Input(new Completion)
+  val lsuSync               = Input(new LsuSync)
   val lsuBypassHit          = Input(Bool())
   val lsuBypassData         = Input(UInt(32.W))
 
@@ -258,16 +264,36 @@ class Exu(implicit p: HamshotParameter) extends Module {
     out
   }
 
-  val e0 = issEntry0
-  val e1 = issEntry1
+  // A direct load completing next cycle can be forwarded into the execute
+  // stage of a dependent instruction selected speculatively this cycle.
+  def applyLsuResp(in: RobEntry): RobEntry = {
+    val out = WireDefault(in)
+    val cv  = io.lsuLateValid
+    when(cv) {
+      when(!in.src1Ready && in.src1Tag === io.lsuLateIdx) {
+        out.src1Ready := true.B
+        out.src1Val   := io.lsuLateData
+      }
+      when(!in.src2Ready && in.src2Tag === io.lsuLateIdx) {
+        out.src2Ready := true.B
+        out.src2Val   := io.lsuLateData
+      }
+    }
+    out
+  }
+
+  val e0 = applyLsuResp(issEntry0)
+  val e1 = applyLsuResp(issEntry1)
 
   val stage0IsLoad     = issValid0 && e0.info.opClass === OpClass.load
   val stage1IsLoad     = issValid1 && e1.info.opClass === OpClass.load
   val stageLoadBlocked = (stage0IsLoad || stage1IsLoad) && io.lsuLoadFull
-  val stageHold        = stageLoadBlocked
-  val execEnable       = !stageHold
-  val stageValid0      = issValid0 && execEnable
-  val stageValid1      = issValid1 && execEnable
+  val lateSrcBlocked   =
+    (issValid0 && !sourcesReady(e0)) || (issValid1 && !sourcesReady(e1))
+  val stageHold   = stageLoadBlocked || lateSrcBlocked
+  val execEnable  = !stageHold
+  val stageValid0 = issValid0 && execEnable
+  val stageValid1 = issValid1 && execEnable
 
   val branchTaken0 =
     branchTaken(e0.info.funct3, alu0.io.equal, alu0.io.lt, alu0.io.ltu)
@@ -368,6 +394,30 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(1).nextPc := e1.pc + e1.len
   }
 
+  // Synchronous LSU completions (store execute start or misaligned traps)
+  // use the issuing slot's result port, avoiding a collision with the
+  // asynchronous load-response completion port.
+  def applySyncComp(port: Int, idx: UInt): Unit = {
+    comp(port).valid  := true.B
+    comp(port).idx    := idx
+    comp(port).nextPc := io.lsuSync.nextPc
+    comp(port).exc    := io.lsuSync.exc
+    comp(port).cause  := io.lsuSync.cause
+    comp(port).tval   := io.lsuSync.tval
+    comp(port).store  := io.lsuSync.store
+    comp(port).stAddr := io.lsuSync.stAddr
+    comp(port).stData := io.lsuSync.stData
+    comp(port).stStrb := io.lsuSync.stStrb
+    comp(port).stEff  := io.lsuSync.stEff
+  }
+  when(io.lsuSync.valid) {
+    when(lsuOnSlot1) {
+      applySyncComp(1, issIdx1)
+    }.otherwise {
+      applySyncComp(0, issIdx0)
+    }
+  }
+
   when(mduRespTake) {
     val reqEntry = rob(mduIdx)
     comp(3).valid  := true.B
@@ -446,6 +496,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
     hit0 || hit1 || hit2 || hit3 || hit4
   }
 
+  def loadNext(tag: UInt): Bool =
+    io.lsuLoadCompleteNext &&
+      ((s0Load && issIdx0 === tag) || (s1Load && issIdx1 === tag))
+
   // Compute lane conditions in physical ROB order, then rotate only the
   // 1-bit masks into age order. This avoids 16 large head-indexed ROB reads.
   val ctrlCondP         = Wire(Vec(RobConfig.Depth, Bool()))
@@ -482,11 +536,16 @@ class Exu(implicit p: HamshotParameter) extends Module {
     loadCondP(j)    := e.valid && !e.done && isLoad
 
     val srcReadyBypass =
-      (!e.info.useRs1 || e.src1Ready || completing(e.src1Tag)) &&
-        (!e.info.useRs2 || e.src2Ready || completing(e.src2Tag)) &&
-        (!e.info.useFpRs1 || e.fpSrc1Ready || completing(e.fpSrc1Tag)) &&
-        (!e.info.useFpRs2 || e.fpSrc2Ready || completing(e.fpSrc2Tag)) &&
-        (!e.info.useFpRs3 || e.fpSrc3Ready || completing(e.fpSrc3Tag))
+      (!e.info.useRs1 || e.src1Ready || completing(e.src1Tag) ||
+        loadNext(e.src1Tag)) &&
+        (!e.info.useRs2 || e.src2Ready || completing(e.src2Tag) ||
+          loadNext(e.src2Tag)) &&
+        (!e.info.useFpRs1 || e.fpSrc1Ready || completing(e.fpSrc1Tag) ||
+          loadNext(e.fpSrc1Tag)) &&
+        (!e.info.useFpRs2 || e.fpSrc2Ready || completing(e.fpSrc2Tag) ||
+          loadNext(e.fpSrc2Tag)) &&
+        (!e.info.useFpRs3 || e.fpSrc3Ready || completing(e.fpSrc3Tag) ||
+          loadNext(e.fpSrc3Tag))
     laneBaseP(j) := e.valid && !e.done && !e.issued && !inIssuePipe &&
       !e.exc && srcReadyBypass
     laneFastP(j)  := isFastCls

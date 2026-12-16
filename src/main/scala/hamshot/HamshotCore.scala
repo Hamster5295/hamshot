@@ -408,9 +408,14 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.trapValid             := trapValid
   exu.io.lsuMemIdle            := lsu.io.memIdle
   exu.io.lsuLoadRespTake       := lsu.io.loadRespTake
+  exu.io.lsuLoadCompleteNext   := lsu.io.loadCompleteNext
+  exu.io.lsuLateValid          := lsu.io.lateValid
+  exu.io.lsuLateIdx            := lsu.io.lateIdx
+  exu.io.lsuLateData           := lsu.io.lateData
   exu.io.lsuStoreRespHandshake := lsu.io.storeRespHandshake
   exu.io.lsuLoadFull           := lsu.io.loadFull
   exu.io.lsuComp               := lsu.io.comp
+  exu.io.lsuSync               := lsu.io.sync
   exu.io.lsuBypassHit          := lsu.io.bypassHit
   exu.io.lsuBypassData         := lsu.io.bypassData
   // --- ROB module wiring ---

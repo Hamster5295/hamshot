@@ -11,6 +11,19 @@ import hamshot.isa.OpClass
 import hamshot.isa.TrapCause
 import hamshot.utils.CoreUtils.wrapAdd
 
+class LsuSync extends Bundle {
+  val valid  = Bool()
+  val exc    = Bool()
+  val cause  = UInt(6.W)
+  val tval   = UInt(32.W)
+  val nextPc = UInt(32.W)
+  val store  = Bool()
+  val stAddr = UInt(32.W)
+  val stData = UInt(32.W)
+  val stStrb = UInt(4.W)
+  val stEff  = UInt(32.W)
+}
+
 class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
   val idx  = UInt(RobConfig.IdxWidth.W)
   val addr = UInt(32.W)
@@ -31,8 +44,12 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val branchFlush = Input(Bool())
 
   val comp       = Output(new Completion)
+  val sync       = Output(new LsuSync)
   val bypassHit  = Output(Bool())
   val bypassData = Output(UInt(32.W))
+  val lateValid  = Output(Bool())
+  val lateIdx    = Output(UInt(RobConfig.IdxWidth.W))
+  val lateData   = Output(UInt(32.W))
 
   val startValid   = Output(Bool())
   val startIdx     = Output(UInt(RobConfig.IdxWidth.W))
@@ -42,6 +59,7 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val memIdle            = Output(Bool())
   val memBusy            = Output(Bool())
   val loadRespTake       = Output(Bool())
+  val loadCompleteNext   = Output(Bool())
   val storeRespHandshake = Output(Bool())
   val storeRetire        = Output(Bool())
   val storeFault         = Output(Bool())
@@ -211,8 +229,9 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     Mux(idleQueuedLoadReq, qHead.addr, Cat(loadAddr(31, 2), 0.U(2.W))),
   )
 
-  val lqPush = loadMissStart && !idleDirectLoadReq && !io.trapValid
-  val lqPop  = idleQueuedLoadReq
+  val lqPush           = loadMissStart && !idleDirectLoadReq && !io.trapValid
+  val lqPop            = idleQueuedLoadReq
+  val loadCompleteNext = idleDirectLoadReq && io.dmem.req.ready
 
   val lqPushEntry = Wire(new LoadQueueEntry)
   lqPushEntry.idx  := io.reqIdx
@@ -220,63 +239,68 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   lqPushEntry.eff  := loadAddr
 
   val comp = WireDefault(0.U.asTypeOf(new Completion))
+  val sync = WireDefault(0.U.asTypeOf(new LsuSync))
 
   when(loadMisal) {
-    comp.valid := true.B
-    comp.idx   := io.reqIdx
-    comp.exc   := true.B
-    comp.cause := TrapCause.LoadAddressMisaligned.U
-    comp.tval  := loadAddr
+    sync.valid := true.B
+    sync.exc   := true.B
+    sync.cause := TrapCause.LoadAddressMisaligned.U
+    sync.tval  := loadAddr
   }
   when(storeMisal) {
-    comp.valid := true.B
-    comp.idx   := io.reqIdx
-    comp.exc   := true.B
-    comp.cause := TrapCause.StoreAddressMisaligned.U
-    comp.tval  := storeAddr
+    sync.valid := true.B
+    sync.exc   := true.B
+    sync.cause := TrapCause.StoreAddressMisaligned.U
+    sync.tval  := storeAddr
   }
   when(storeExecStart) {
-    comp.valid  := true.B
-    comp.idx    := io.reqIdx
-    comp.nextPc := e0.pc + e0.len
-    comp.store  := true.B
-    comp.stAddr := Cat(storeAddr(31, 2), 0.U(2.W))
-    comp.stData := storeData
-    comp.stStrb := storeStrb
-    comp.stEff  := storeAddr
+    sync.valid  := true.B
+    sync.nextPc := e0.pc + e0.len
+    sync.store  := true.B
+    sync.stAddr := Cat(storeAddr(31, 2), 0.U(2.W))
+    sync.stData := storeData
+    sync.stStrb := storeStrb
+    sync.stEff  := storeAddr
   }
 
+  val respEntry = io.robEntries(memIdx)
+  val respBytes = Wire(Vec(4, UInt(8.W)))
+  for (bi <- 0 until 4) {
+    respBytes(bi) := Mux(
+      respEntry.fwdMask(bi),
+      respEntry.fwdData(8 * bi + 7, 8 * bi),
+      io.dmem.resp.bits.rdata(8 * bi + 7, 8 * bi),
+    )
+  }
+  val respMerged =
+    Cat(respBytes(3), respBytes(2), respBytes(1), respBytes(0))
+  val respLoaded = extractLoad(respMerged, memEffAddr, respEntry.info.funct3)
+
   when(loadRespTake) {
-    val reqEntry    = io.robEntries(memIdx)
-    val mergedBytes = Wire(Vec(4, UInt(8.W)))
-    for (bi <- 0 until 4) {
-      mergedBytes(bi) := Mux(
-        reqEntry.fwdMask(bi),
-        reqEntry.fwdData(8 * bi + 7, 8 * bi),
-        io.dmem.resp.bits.rdata(8 * bi + 7, 8 * bi),
-      )
-    }
-    val merged =
-      Cat(mergedBytes(3), mergedBytes(2), mergedBytes(1), mergedBytes(0))
-    val loaded = extractLoad(merged, memEffAddr, reqEntry.info.funct3)
     comp.valid  := true.B
     comp.idx    := memIdx
-    comp.nextPc := reqEntry.pc + reqEntry.len
+    comp.nextPc := respEntry.pc + respEntry.len
     when(io.dmem.resp.bits.fault) {
       comp.exc   := true.B
       comp.cause := TrapCause.LoadAccessFault.U
       comp.tval  := memEffAddr
     }.otherwise {
-      comp.result := loaded
+      comp.result := respLoaded
     }
   }
 
   val bypassValue =
     extractLoad(fwdData, loadAddr, e0.info.funct3)
 
-  io.comp         := comp
-  io.bypassHit    := loadBypassStart
-  io.bypassData   := bypassValue
+  io.comp       := comp
+  io.sync       := sync
+  io.bypassHit  := loadBypassStart
+  io.bypassData := bypassValue
+  io.lateValid  :=
+    memState === memLoadRsp && io.dmem.resp.valid &&
+      !io.dmem.resp.bits.fault
+  io.lateIdx      := memIdx
+  io.lateData     := respLoaded
   io.startValid   := loadMissStart
   io.startIdx     := io.reqIdx
   io.startFwdData := Mux(loadMissStart, fwdData, 0.U)
@@ -285,6 +309,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.memIdle            := memState === memIdle
   io.memBusy            := memState =/= memIdle
   io.loadRespTake       := loadRespTake
+  io.loadCompleteNext   := loadCompleteNext
   io.storeRespHandshake := storeRespHandshake
   io.storeRetire        := storeRetire
   io.storeFault         := storeFault
