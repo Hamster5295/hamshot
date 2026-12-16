@@ -69,10 +69,9 @@ class FrontendSlot(implicit p: HamshotParameter) extends Bundle {
   * Frontend: pipelined fetch, branch prediction, instruction decode and
   * dual-slot dispatch/rename request generation.
   *
-  * Decode/fetch inputs are captured into a two-slot dispatch stage while the
-  * integer register file performs its synchronous read. The next-cycle read
-  * data is aligned with the registered slots; when only slot 1 survives a
-  * dispatch cycle it is shifted to slot 0 and re-read before dispatch.
+  * Decode/fetch inputs are captured into a two-slot dispatch stage. Integer
+  * register file reads are combinational; when only slot 1 survives a dispatch
+  * cycle it is shifted to slot 0 and re-read before dispatch.
   */
 class Frontend(implicit p: HamshotParameter) extends Module {
   val io = IO(new FrontendIO)
@@ -349,12 +348,12 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   dispSlots(0) := nextSlot0
   dispSlots(1) := nextSlot1
 
-  // Synchronous integer read address: issue the addresses for the slots that
-  // will hold the metadata on the next cycle.
-  io.intReadAddr(0) := nextSlot0.info.rs1
-  io.intReadAddr(1) := nextSlot0.info.rs2
-  io.intReadAddr(2) := nextSlot1.info.rs1
-  io.intReadAddr(3) := nextSlot1.info.rs2
+  // Integer register file reads are combinational and track the current
+  // dispatch slots.
+  io.intReadAddr(0) := di0.rs1
+  io.intReadAddr(1) := di0.rs2
+  io.intReadAddr(2) := di1.rs1
+  io.intReadAddr(3) := di1.rs2
 
   // Floating-point register file reads remain combinational and track the
   // current dispatch slots.
