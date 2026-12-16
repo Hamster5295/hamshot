@@ -86,9 +86,10 @@ class CommitTrace extends Bundle {
 
 /** Architectural state after the most recent clock edge. */
 class SimState extends Bundle {
-  val pc   = UInt(32.W)
-  val regs = Vec(32, UInt(32.W))
-  val csrs = new CsrState
+  val pc    = UInt(32.W)
+  val regs  = Vec(32, UInt(32.W))
+  val fregs = Vec(32, UInt(32.W))
+  val csrs  = new CsrState
 }
 
 /**

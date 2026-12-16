@@ -5,6 +5,9 @@ import chisel3.util._
 import hamshot.HamshotParameter
 
 object CsrAddr {
+  val Fflags        = "h001".U(12.W)
+  val Frm           = "h002".U(12.W)
+  val Fcsr          = "h003".U(12.W)
   val Mstatus       = "h300".U(12.W)
   val Misa          = "h301".U(12.W)
   val Medeleg       = "h302".U(12.W)
@@ -65,6 +68,9 @@ class CsrState extends Bundle {
   val mip      = UInt(32.W)
   val mcycle   = UInt(64.W)
   val minstret = UInt(64.W)
+  val fflags   = UInt(5.W)
+  val frm      = UInt(3.W)
+  val fcsr     = UInt(32.W)
 }
 
 class CsrFileIO extends Bundle {
@@ -82,6 +88,10 @@ class CsrFileIO extends Bundle {
 
   val interrupts = Input(new InterruptInputs)
   val irq        = Output(Valid(UInt(6.W)))
+
+  val frm     = Output(UInt(3.W))
+  val fpFlags = Input(Valid(UInt(5.W)))
+  val fpDirty = Input(Bool())
 
   val instRetire = Input(UInt(2.W))
 
@@ -103,7 +113,8 @@ class CsrFileIO extends Bundle {
 class CsrFile(implicit p: HamshotParameter) extends Module {
   val io = IO(new CsrFileIO)
 
-  val misaValue = "h40001104".U(32.W)
+  val misaValue =
+    if (p.ExtF) "h40001124".U(32.W) else "h40001104".U(32.W)
 
   val mstatusReg = RegInit("h00001800".U(32.W))
   val mtvecReg   = RegInit(0.U(32.W))
@@ -114,8 +125,15 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   val mieReg     = RegInit(0.U(32.W))
   val mcycle     = RegInit(0.U(64.W))
   val minstret   = RegInit(0.U(64.W))
+  val fflagsReg  = RegInit(0.U(5.W))
+  val frmReg     = RegInit(0.U(3.W))
 
-  val mstatus = (mstatusReg & "h00000088".U) | "h00001800".U
+  io.frm := frmReg
+
+  val mstatusBase = (mstatusReg & "h00006088".U) | "h00001800".U
+  val mstatusFS   = mstatusBase(14, 13)
+  val mstatus     = mstatusBase |
+    Mux(mstatusFS === 3.U, "h80000000".U, 0.U)
 
   val mip = Cat(
     0.U(20.W),
@@ -158,6 +176,27 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
     readWrite := true.B
   }.otherwise {
     switch(io.readAddr) {
+      is(CsrAddr.Fflags) {
+        when(p.ExtF.B && mstatusFS =/= 0.U) {
+          readData  := Cat(0.U(27.W), fflagsReg)
+          readValid := true.B
+          readWrite := true.B
+        }
+      }
+      is(CsrAddr.Frm) {
+        when(p.ExtF.B && mstatusFS =/= 0.U) {
+          readData  := Cat(0.U(29.W), frmReg)
+          readValid := true.B
+          readWrite := true.B
+        }
+      }
+      is(CsrAddr.Fcsr) {
+        when(p.ExtF.B && mstatusFS =/= 0.U) {
+          readData  := Cat(0.U(24.W), frmReg, fflagsReg)
+          readValid := true.B
+          readWrite := true.B
+        }
+      }
       is(CsrAddr.Mstatus) {
         readData  := mstatus
         readValid := true.B
@@ -315,8 +354,19 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
         Mux(old(7), "h00000008".U, 0.U) | "h00000080".U | "h00001800".U)
   }.elsewhen(io.write.valid) {
     switch(io.write.bits.addr) {
+      is(CsrAddr.Fflags) {
+        fflagsReg := io.write.bits.data(4, 0)
+      }
+      is(CsrAddr.Frm) {
+        frmReg := io.write.bits.data(2, 0)
+      }
+      is(CsrAddr.Fcsr) {
+        frmReg    := io.write.bits.data(7, 5)
+        fflagsReg := io.write.bits.data(4, 0)
+      }
       is(CsrAddr.Mstatus) {
-        mstatusReg := (io.write.bits.data & "h00000088".U) | "h00001800".U
+        mstatusReg :=
+          (io.write.bits.data & "h00006088".U) | "h00001800".U
       }
       is(CsrAddr.Misa) {}
       is(CsrAddr.Medeleg) {}
@@ -351,6 +401,15 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  when(!io.trap.valid && !io.mret && !io.write.valid && io.fpDirty &&
+    mstatusFS =/= 0.U) {
+    mstatusReg := (mstatusReg & "hffff9fff".U) | "h00006000".U
+  }
+
+  when(io.fpFlags.valid) {
+    fflagsReg := fflagsReg | io.fpFlags.bits
+  }
+
   mcycle   := nextMcycle
   minstret := nextMinstret
 
@@ -365,4 +424,7 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   io.state.mip      := mip
   io.state.mcycle   := mcycle
   io.state.minstret := minstret
+  io.state.fflags   := fflagsReg
+  io.state.frm      := frmReg
+  io.state.fcsr     := Cat(0.U(24.W), frmReg, fflagsReg)
 }

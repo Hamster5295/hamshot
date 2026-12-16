@@ -3,9 +3,7 @@ package hamshot
 import chisel3.util.log2Ceil
 
 case class FpuParameters(
-    val AddStages: Int = 2,
     val MulStages: Int = 2,
-    val FmaStages: Int = 2,
 )
 
 case class HamshotParameter(

@@ -14,6 +14,8 @@ import hamshot.core.RatEntry
 import hamshot.core.RegFile
 import hamshot.core.RobEntry
 import hamshot.core.SourceInfo
+import hamshot.fpu.FpRegFile
+import hamshot.fpu.Fpu
 import hamshot.isa.DecodeInfo
 import hamshot.isa.Decoder
 import hamshot.isa.OpClass
@@ -62,9 +64,12 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val alu1      = Module(new Alu)
   val mdu       = Module(new Mdu)
   val csr       = Module(new CsrFile)
+  val fpRegFile = Module(new FpRegFile)
+  val fpu       = Module(new Fpu)
 
-  val rob = RegInit(VecInit(Seq.fill(robDepth)(0.U.asTypeOf(new RobEntry))))
-  val rat = RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
+  val rob  = RegInit(VecInit(Seq.fill(robDepth)(0.U.asTypeOf(new RobEntry))))
+  val rat  = RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
+  val frat = RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
 
   val head   = RegInit(0.U(4.W))
   val tail   = RegInit(0.U(4.W))
@@ -89,14 +94,19 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mduState = RegInit(mduIdle)
   val mduIdx   = RegInit(0.U(4.W))
 
+  val fpuIdle  = 0.U(1.W)
+  val fpuBusy  = 1.U(1.W)
+  val fpuState = RegInit(fpuIdle)
+  val fpuIdx   = RegInit(0.U(4.W))
+
   // Branch resolution update bus to the branch predictor; sampled on clock edge.
   val bpuUpdate = WireDefault(0.U.asTypeOf(Valid(new BpuUpdate)))
   bpu.io.query               := fetchUnit.io.bpuQuery
   fetchUnit.io.bpuPrediction := bpu.io.prediction
   bpu.io.update              := bpuUpdate
 
-  val comp = Wire(Vec(2, new Completion))
-  for (k <- 0 until 2) {
+  val comp = Wire(Vec(3, new Completion))
+  for (k <- 0 until 3) {
     comp(k).valid  := false.B
     comp(k).idx    := 0.U
     comp(k).result := 0.U
@@ -109,6 +119,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(k).stData := 0.U
     comp(k).stStrb := 0.U
     comp(k).stEff  := 0.U
+    comp(k).fflags := 0.U
   }
 
   val branchFlush       = WireDefault(false.B)
@@ -193,11 +204,19 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     }
 
   def sourcesReady(e: RobEntry): Bool =
-    (!e.info.useRs1 || e.src1Ready) && (!e.info.useRs2 || e.src2Ready)
+    (!e.info.useRs1 || e.src1Ready) && (!e.info.useRs2 || e.src2Ready) &&
+      (!e.info.useFpRs1 || e.fpSrc1Ready) &&
+      (!e.info.useFpRs2 || e.fpSrc2Ready) &&
+      (!e.info.useFpRs3 || e.fpSrc3Ready)
+
+  def usesFpState(info: DecodeInfo): Bool =
+    info.opClass === OpClass.fp || info.writeFpRd ||
+      info.useFpRs1 || info.useFpRs2 || info.useFpRs3
 
   val loadRespTake = memState === memLoadRsp && io.dmem.resp.valid
   val mduRespTake  = mduState === mduRsp && mdu.io.resp.valid
-  val asyncResp    = loadRespTake || mduRespTake
+  val fpuRespTake  = fpuState === fpuBusy && fpu.io.resp.valid
+  val asyncResp    = loadRespTake || mduRespTake || fpuRespTake
 
   val serialAtHead = headEntry.valid && !headEntry.done &&
     !headEntry.exc && (headEntry.info.opClass === OpClass.csr ||
@@ -265,6 +284,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     val isLoad  = cls === OpClass.load
     val isStore = cls === OpClass.store
     val isMdu   = cls === OpClass.mdu
+    val isFp    = cls === OpClass.fp
     ctrlPrefix(i + 1) := ctrlPrefix(i) ||
       (e.valid && !e.done && isCtrlClass(cls))
     storePrefix(i + 1)        := storePrefix(i) || (e.valid && isStore)
@@ -283,9 +303,12 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     val mduAllowed = base && isMdu && !serialPrefix(i) &&
       !ctrlPrefix(i) && !storePrefix(i) && !pendingPrefix(i) &&
       !loadPrefix(i) && mduState === mduIdle
-    val otherAllowed = base && !isFast(cls) && !isLoad && !isMdu &&
+    val fpAllowed = base && isFp && !serialPrefix(i) && !ctrlPrefix(i) &&
+      fpuState === fpuIdle
+    val otherAllowed = base && !isFast(cls) && !isLoad && !isMdu && !isFp &&
       cls =/= OpClass.csr && cls =/= OpClass.system && !serialPrefix(i)
-    elig(i) := fastAllowed || loadAllowed || mduAllowed || otherAllowed
+    elig(i) := fastAllowed || loadAllowed || mduAllowed || fpAllowed ||
+      otherAllowed
   }
 
   val eligMask  = elig.asUInt
@@ -359,7 +382,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       storeStrb    := "b1111".U
     }
   }
-  val storeDataShifted = e0.src2Val << Cat(storeAddr(1, 0), 0.U(3.W))
+  val storeDataRaw     = Mux(e0.info.useFpRs2, e0.fpSrc2Val, e0.src2Val)
+  val storeDataShifted = storeDataRaw << Cat(storeAddr(1, 0), 0.U(3.W))
   val storeData        = storeDataShifted(31, 0)
 
   val loadWordAddr = Cat(loadAddr(31, 2), 0.U(2.W))
@@ -390,6 +414,20 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val storeExecStart = s0Store && storeAligned
   val storeMisal     = s0Store && !storeAligned
   val mduStart       = s0Mdu
+  val s0Fp           = sel0Valid && e0.info.opClass === OpClass.fp
+
+  val fpRmResolved =
+    Mux(e0.info.rm === 7.U, csr.io.frm, e0.info.rm)
+  val fpStart = s0Fp && fpuState === fpuIdle
+  fpu.io.req.valid     := fpStart
+  fpu.io.req.bits.op   := e0.info.fpOp
+  fpu.io.req.bits.src1 := Mux(e0.info.useRs1, e0.src1Val, e0.fpSrc1Val)
+  fpu.io.req.bits.src2 := e0.fpSrc2Val
+  fpu.io.req.bits.src3 := e0.fpSrc3Val
+  fpu.io.req.bits.rm   := fpRmResolved
+  fpu.io.resp.ready    := fpuState === fpuBusy
+  fpu.io.flush         := trapValid
+  val fpuReqFire = fpu.io.req.valid && fpu.io.req.ready
 
   when(fast0Valid) {
     comp(0).valid  := true.B
@@ -479,6 +517,15 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(1).idx    := mduIdx
     comp(1).result := mdu.io.resp.bits.result
     comp(1).nextPc := reqEntry.pc + reqEntry.len
+  }
+
+  when(fpuRespTake) {
+    val reqEntry = rob(fpuIdx)
+    comp(2).valid  := true.B
+    comp(2).idx    := fpuIdx
+    comp(2).result := fpu.io.resp.bits.result
+    comp(2).nextPc := reqEntry.pc + reqEntry.len
+    comp(2).fflags := fpu.io.resp.bits.fflags
   }
 
   when(csrExecOk) {
@@ -621,6 +668,17 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   csr.io.instRetire := commitCount
 
+  val fpCommit0     = canCommit0 && usesFpState(headEntry.info)
+  val fpCommit1     = canCommit1 && usesFpState(eHead1.info)
+  val fpStoreCommit = storeRetire && usesFpState(rob(memIdx).info)
+  csr.io.fpDirty := fpCommit0 || fpCommit1 || fpStoreCommit
+  val fpFlagsValid0 = canCommit0 && headEntry.info.opClass === OpClass.fp
+  val fpFlagsValid1 = canCommit1 && eHead1.info.opClass === OpClass.fp
+  csr.io.fpFlags.valid := fpFlagsValid0 || fpFlagsValid1
+  csr.io.fpFlags.bits  :=
+    Mux(fpFlagsValid0, headEntry.fflags, 0.U(5.W)) |
+      Mux(fpFlagsValid1, eHead1.fflags, 0.U(5.W))
+
   // --- dispatch combinational logic ---
   val f0 = fetchUnit.io.out(0).bits
   val f1 = fetchUnit.io.out(1).bits
@@ -633,6 +691,13 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   regFile.io.readAddr(1) := di0.rs2
   regFile.io.readAddr(2) := di1.rs1
   regFile.io.readAddr(3) := di1.rs2
+
+  fpRegFile.io.readAddr(0) := di0.rs1
+  fpRegFile.io.readAddr(1) := di0.rs2
+  fpRegFile.io.readAddr(2) := di0.rs3
+  fpRegFile.io.readAddr(3) := di1.rs1
+  fpRegFile.io.readAddr(4) := di1.rs2
+  fpRegFile.io.readAddr(5) := di1.rs3
 
   def resolveSource(use: Bool, addr: UInt, regData: UInt): SourceInfo = {
     val src = Wire(new SourceInfo)
@@ -654,6 +719,38 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
         }.elsewhen(comp(1).valid && !comp(1).exc && comp(1).idx === map.id) {
           src.ready := true.B
           src.value := comp(1).result
+        }.elsewhen(comp(2).valid && !comp(2).exc && comp(2).idx === map.id) {
+          src.ready := true.B
+          src.value := comp(2).result
+        }
+      }
+    }
+    src
+  }
+
+  def resolveFpSource(use: Bool, addr: UInt, regData: UInt): SourceInfo = {
+    val src = Wire(new SourceInfo)
+    src.ready := true.B
+    src.value := regData
+    src.tag   := 0.U
+    when(use) {
+      val map = frat(addr)
+      src.tag := map.id
+      when(map.valid) {
+        src.ready := false.B
+        src.value := 0.U
+        when(rob(map.id).done) {
+          src.ready := true.B
+          src.value := rob(map.id).result
+        }.elsewhen(comp(0).valid && !comp(0).exc && comp(0).idx === map.id) {
+          src.ready := true.B
+          src.value := comp(0).result
+        }.elsewhen(comp(1).valid && !comp(1).exc && comp(1).idx === map.id) {
+          src.ready := true.B
+          src.value := comp(1).result
+        }.elsewhen(comp(2).valid && !comp(2).exc && comp(2).idx === map.id) {
+          src.ready := true.B
+          src.value := comp(2).result
         }
       }
     }
@@ -665,18 +762,44 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val src1_1 = resolveSource(di1.useRs1, di1.rs1, regFile.io.readData(2))
   val src2_1 = resolveSource(di1.useRs2, di1.rs2, regFile.io.readData(3))
 
-  val out0Valid     = fetchUnit.io.out(0).valid
-  val out1Valid     = fetchUnit.io.out(1).valid
-  val firstFetchExc = f0.fault || !f0.legal || !di0.legal
+  val fpSrc1_0 =
+    resolveFpSource(di0.useFpRs1, di0.rs1, fpRegFile.io.readData(0))
+  val fpSrc2_0 =
+    resolveFpSource(di0.useFpRs2, di0.rs2, fpRegFile.io.readData(1))
+  val fpSrc3_0 =
+    resolveFpSource(di0.useFpRs3, di0.rs3, fpRegFile.io.readData(2))
+  val fpSrc1_1 =
+    resolveFpSource(di1.useFpRs1, di1.rs1, fpRegFile.io.readData(3))
+  val fpSrc2_1 =
+    resolveFpSource(di1.useFpRs2, di1.rs2, fpRegFile.io.readData(4))
+  val fpSrc3_1 =
+    resolveFpSource(di1.useFpRs3, di1.rs3, fpRegFile.io.readData(5))
+
+  val out0Valid = fetchUnit.io.out(0).valid
+  val out1Valid = fetchUnit.io.out(1).valid
+  val fpEnabled = p.ExtF.B && csr.io.state.mstatus(14, 13) =/= 0.U
+  def fpDecodeLegal(info: DecodeInfo): Bool = {
+    val rmOk = !info.rmUsed ||
+      Mux(info.rm === 7.U, csr.io.frm <= 4.U, info.rm <= 4.U)
+    !usesFpState(info) || (fpEnabled && rmOk)
+  }
+  val fpLegal0      = fpDecodeLegal(di0)
+  val fpLegal1      = fpDecodeLegal(di1)
+  val firstFetchExc = f0.fault || !f0.legal || !di0.legal || !fpLegal0
   val firstSysTrap  = di0.opClass === OpClass.system &&
     (di0.systemOp === SystemOp.ecall || di0.systemOp === SystemOp.ebreak)
   val firstExc    = out0Valid && (firstFetchExc || firstSysTrap)
   val firstSerial = firstExc || di0.opClass === OpClass.csr ||
     di0.opClass === OpClass.system
   val secondOk = out1Valid && !f1.fault && f1.legal && di1.legal &&
-    di1.opClass =/= OpClass.csr && di1.opClass =/= OpClass.system
-  val raw01 = di0.writeRd && di0.rd =/= 0.U &&
-    ((di1.useRs1 && di1.rs1 === di0.rd) || (di1.useRs2 && di1.rs2 === di0.rd))
+    fpLegal1 && di1.opClass =/= OpClass.csr && di1.opClass =/= OpClass.system
+  val raw01 =
+    (di0.writeRd && di0.rd =/= 0.U &&
+      ((di1.useRs1 && di1.rs1 === di0.rd) || (di1.useRs2 && di1.rs2 === di0.rd))) ||
+      (di0.writeFpRd &&
+        ((di1.useFpRs1 && di1.rs1 === di0.rd) ||
+          (di1.useFpRs2 && di1.rs2 === di0.rd) ||
+          (di1.useFpRs3 && di1.rs3 === di0.rd)))
   val secondEligible = secondOk && !raw01
 
   val robSpace     = robDepth.U - count
@@ -714,6 +837,15 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   entry0.src2Val      := src2_0.value
   entry0.src1Tag      := src1_0.tag
   entry0.src2Tag      := src2_0.tag
+  entry0.fpSrc1Ready  := fpSrc1_0.ready
+  entry0.fpSrc2Ready  := fpSrc2_0.ready
+  entry0.fpSrc3Ready  := fpSrc3_0.ready
+  entry0.fpSrc1Val    := fpSrc1_0.value
+  entry0.fpSrc2Val    := fpSrc2_0.value
+  entry0.fpSrc3Val    := fpSrc3_0.value
+  entry0.fpSrc1Tag    := fpSrc1_0.tag
+  entry0.fpSrc2Tag    := fpSrc2_0.tag
+  entry0.fpSrc3Tag    := fpSrc3_0.tag
   entry0.nextPc       := f0.pc + f0.len
   entry0.predTaken    := f0.predTaken
   entry0.predTarget   := f0.predTarget
@@ -755,6 +887,15 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   entry1.src2Val      := src2_1.value
   entry1.src1Tag      := src1_1.tag
   entry1.src2Tag      := src2_1.tag
+  entry1.fpSrc1Ready  := fpSrc1_1.ready
+  entry1.fpSrc2Ready  := fpSrc2_1.ready
+  entry1.fpSrc3Ready  := fpSrc3_1.ready
+  entry1.fpSrc1Val    := fpSrc1_1.value
+  entry1.fpSrc2Val    := fpSrc2_1.value
+  entry1.fpSrc3Val    := fpSrc3_1.value
+  entry1.fpSrc1Tag    := fpSrc1_1.tag
+  entry1.fpSrc2Tag    := fpSrc2_1.tag
+  entry1.fpSrc3Tag    := fpSrc3_1.tag
   entry1.nextPc       := f1.pc + f1.len
   entry1.predTaken    := f1.predTaken
   entry1.predTarget   := f1.predTarget
@@ -770,6 +911,13 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   ).valid := canCommit1 && eHead1.info.writeRd && eHead1.info.rd =/= 0.U
   regFile.io.write(1).bits.addr := eHead1.info.rd
   regFile.io.write(1).bits.data := eHead1.result
+
+  fpRegFile.io.write(0).valid     := canCommit0 && headEntry.info.writeFpRd
+  fpRegFile.io.write(0).bits.addr := headEntry.info.rd
+  fpRegFile.io.write(0).bits.data := headEntry.result
+  fpRegFile.io.write(1).valid     := canCommit1 && eHead1.info.writeFpRd
+  fpRegFile.io.write(1).bits.addr := eHead1.info.rd
+  fpRegFile.io.write(1).bits.data := eHead1.result
 
   // Sim trace output.
   val trace = WireDefault(0.U.asTypeOf(new CommitTrace))
@@ -823,6 +971,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     io.sim.get.trace                 := trace
     io.sim.get.state.pc              := archPc
     io.sim.get.state.regs            := regFile.io.regs
+    io.sim.get.state.fregs           := fpRegFile.io.regs
     io.sim.get.state.csrs            := csr.io.state
     io.sim.get.stats.branch          := branchResolved
     io.sim.get.stats.branchMiss      := branchFlush
@@ -844,9 +993,13 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val ratFlushed =
     WireDefault(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
+  val fratFlushed =
+    WireDefault(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
   for (r <- 0 until 32) {
-    ratFlushed(r).valid := false.B
-    ratFlushed(r).id    := 0.U
+    ratFlushed(r).valid  := false.B
+    ratFlushed(r).id     := 0.U
+    fratFlushed(r).valid := false.B
+    fratFlushed(r).id    := 0.U
   }
   for (i <- 0 until robDepth) {
     val idx  = (head + i.U)(3, 0)
@@ -856,15 +1009,20 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       ratFlushed(rob(idx).info.rd).valid := true.B
       ratFlushed(rob(idx).info.rd).id    := idx
     }
+    when(i.U < survivors && rob(idx).valid && rob(idx).info.writeFpRd) {
+      fratFlushed(rob(idx).info.rd).valid := true.B
+      fratFlushed(rob(idx).info.rd).id    := idx
+    }
   }
 
   // --- ROB entry updates ---
   when(!trapValid) {
-    for (k <- 0 until 2) {
+    for (k <- 0 until 3) {
       when(comp(k).valid) {
         rob(comp(k).idx).done   := true.B
         rob(comp(k).idx).issued := true.B
         rob(comp(k).idx).result := comp(k).result
+        rob(comp(k).idx).fflags := comp(k).fflags
         rob(comp(k).idx).nextPc := comp(k).nextPc
         when(comp(k).exc) {
           rob(comp(k).idx).exc   := true.B
@@ -882,24 +1040,28 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     }
 
     for (i <- 0 until robDepth) {
-      when(comp(0).valid && !comp(0).exc) {
-        when(!rob(i).src1Ready && rob(i).src1Tag === comp(0).idx) {
-          rob(i).src1Ready := true.B
-          rob(i).src1Val   := comp(0).result
-        }
-        when(!rob(i).src2Ready && rob(i).src2Tag === comp(0).idx) {
-          rob(i).src2Ready := true.B
-          rob(i).src2Val   := comp(0).result
-        }
-      }
-      when(comp(1).valid && !comp(1).exc) {
-        when(!rob(i).src1Ready && rob(i).src1Tag === comp(1).idx) {
-          rob(i).src1Ready := true.B
-          rob(i).src1Val   := comp(1).result
-        }
-        when(!rob(i).src2Ready && rob(i).src2Tag === comp(1).idx) {
-          rob(i).src2Ready := true.B
-          rob(i).src2Val   := comp(1).result
+      for (k <- 0 until 3) {
+        when(comp(k).valid && !comp(k).exc) {
+          when(!rob(i).src1Ready && rob(i).src1Tag === comp(k).idx) {
+            rob(i).src1Ready := true.B
+            rob(i).src1Val   := comp(k).result
+          }
+          when(!rob(i).src2Ready && rob(i).src2Tag === comp(k).idx) {
+            rob(i).src2Ready := true.B
+            rob(i).src2Val   := comp(k).result
+          }
+          when(!rob(i).fpSrc1Ready && rob(i).fpSrc1Tag === comp(k).idx) {
+            rob(i).fpSrc1Ready := true.B
+            rob(i).fpSrc1Val   := comp(k).result
+          }
+          when(!rob(i).fpSrc2Ready && rob(i).fpSrc2Tag === comp(k).idx) {
+            rob(i).fpSrc2Ready := true.B
+            rob(i).fpSrc2Val   := comp(k).result
+          }
+          when(!rob(i).fpSrc3Ready && rob(i).fpSrc3Tag === comp(k).idx) {
+            rob(i).fpSrc3Ready := true.B
+            rob(i).fpSrc3Val   := comp(k).result
+          }
         }
       }
     }
@@ -916,6 +1078,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       rob(sel0Idx).fwdMask := fwdMask
     }
     when(mduStart) {
+      rob(sel0Idx).issued := true.B
+    }
+    when(fpuReqFire) {
       rob(sel0Idx).issued := true.B
     }
 
@@ -942,10 +1107,12 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   // --- RAT updates ---
   when(trapValid) {
     for (r <- 0 until 32) {
-      rat(r).valid := false.B
+      rat(r).valid  := false.B
+      frat(r).valid := false.B
     }
   }.elsewhen(branchFlush) {
-    rat := ratFlushed
+    rat  := ratFlushed
+    frat := fratFlushed
   }.otherwise {
     when(canCommit0 && headEntry.info.writeRd && headEntry.info.rd =/= 0.U &&
       rat(headEntry.info.rd).valid && rat(headEntry.info.rd).id === head) {
@@ -963,6 +1130,22 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       rat(di1.rd).valid := true.B
       rat(di1.rd).id    := tailNext
     }
+    when(canCommit0 && headEntry.info.writeFpRd &&
+      frat(headEntry.info.rd).valid && frat(headEntry.info.rd).id === head) {
+      frat(headEntry.info.rd).valid := false.B
+    }
+    when(canCommit1 && eHead1.info.writeFpRd &&
+      frat(eHead1.info.rd).valid && frat(eHead1.info.rd).id === headNext) {
+      frat(eHead1.info.rd).valid := false.B
+    }
+    when(disp1 && di0.writeFpRd) {
+      frat(di0.rd).valid := true.B
+      frat(di0.rd).id    := tail
+    }
+    when(disp2 && di1.writeFpRd) {
+      frat(di1.rd).valid := true.B
+      frat(di1.rd).id    := tailNext
+    }
   }
 
   // --- pointers, state, and memories ---
@@ -974,6 +1157,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     serializeActive := false.B
     memState        := memIdle
     mduState        := mduIdle
+    fpuState        := fpuIdle
     for (i <- 0 until robDepth) {
       rob(i).valid := false.B
     }
@@ -1048,6 +1232,18 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     }.elsewhen(mduState === mduRsp) {
       when(mdu.io.resp.valid) {
         mduState := mduIdle
+      }
+    }
+
+    // FPU state machine.
+    when(fpuState === fpuIdle) {
+      when(fpuReqFire) {
+        fpuState := fpuBusy
+        fpuIdx   := sel0Idx
+      }
+    }.elsewhen(fpuState === fpuBusy) {
+      when(fpuRespTake) {
+        fpuState := fpuIdle
       }
     }
   }

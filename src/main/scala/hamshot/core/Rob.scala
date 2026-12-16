@@ -26,6 +26,7 @@ class Completion extends Bundle {
   val stData = UInt(32.W)
   val stStrb = UInt(4.W)
   val stEff  = UInt(32.W)
+  val fflags = UInt(5.W)
 }
 
 /** Reorder-buffer entry. `issued` prevents duplicate issue; `done` means result/exception is final. */
@@ -47,7 +48,18 @@ class RobEntry(implicit p: HamshotParameter) extends Bundle {
   val src1Tag   = UInt(4.W)
   val src2Tag   = UInt(4.W)
 
+  val fpSrc1Ready = Bool()
+  val fpSrc2Ready = Bool()
+  val fpSrc3Ready = Bool()
+  val fpSrc1Val   = UInt(32.W)
+  val fpSrc2Val   = UInt(32.W)
+  val fpSrc3Val   = UInt(32.W)
+  val fpSrc1Tag   = UInt(4.W)
+  val fpSrc2Tag   = UInt(4.W)
+  val fpSrc3Tag   = UInt(4.W)
+
   val result = UInt(32.W)
+  val fflags = UInt(5.W)
   val nextPc = UInt(32.W)
 
   val exc   = Bool()
