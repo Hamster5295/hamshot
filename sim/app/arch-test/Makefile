@@ -1,7 +1,7 @@
 CROSS_COMPILE ?= riscv64-unknown-elf-
 OBJCOPY       := $(CROSS_COMPILE)objcopy
 
-ACT_DIR    ?= ../riscv-arch-test
+ACT_DIR    ?= repo
 ACT_CONFIG := $(abspath act/test_config.yaml)
 BUILD_DIR  ?= ../build/arch-test
 ACT_WORK   ?= $(abspath $(BUILD_DIR)/act)

@@ -9,7 +9,7 @@ simulation environment and a minimal software platform.
 Initialize the required submodules before building:
 
 ```sh
-git submodule update --init sim/lib/spike sim/lib/mini-gdbstub sim/app/riscv-arch-test
+git submodule update --init sim/lib/spike sim/lib/mini-gdbstub sim/app/arch-test/repo
 ```
 
 ## Quick start

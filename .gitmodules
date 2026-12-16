@@ -1,8 +1,8 @@
 [submodule "sim/lib/spike"]
 	path = sim/lib/spike
 	url = https://github.com/riscv-software-src/riscv-isa-sim.git
-[submodule "sim/app/riscv-arch-test"]
-	path = sim/app/riscv-arch-test
+[submodule "sim/app/arch-test/repo"]
+	path = sim/app/arch-test/repo
 	url = https://github.com/riscv/riscv-arch-test.git
 [submodule "sim/lib/mini-gdbstub"]
 	path = sim/lib/mini-gdbstub
