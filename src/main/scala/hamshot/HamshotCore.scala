@@ -321,6 +321,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     out.bits.isBranch := isBranch
     out.bits.taken    := e.taken
     out.bits.bhtIndex := e.predBhtIndex
+    out.bits.pc       := e.pc
     out
   }
 
