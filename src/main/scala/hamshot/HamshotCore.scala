@@ -121,7 +121,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val head   = RegInit(0.U(4.W))
   val tail   = RegInit(0.U(4.W))
   val count  = RegInit(0.U(5.W))
-  val archPc = RegInit(p.ResetVector.U(32.W))
+  val archPc = RegInit(p.ResetValue.U(32.W))
 
   val serializeActive = RegInit(false.B)
   val serializeId     = RegInit(0.U(4.W))

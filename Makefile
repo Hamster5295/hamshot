@@ -21,12 +21,12 @@ BACKEND_DIR = backend
 verilog-sim:
 	@echo Exporting SystemVerilog for Simulation...
 	@rm -rf sim/rtl
-	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir sim/rtl --sim
+	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir sim/rtl --config config/sim.toml
 
 verilog-synth:
 	@echo Exporting SystemVerilog for Synthesis...
 	@rm -rf build/rtl
-	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir build/rtl
+	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir build/rtl --config config/synth.toml
 
 verilog: verilog-sim
 

@@ -82,8 +82,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
 
   val liveOutstanding = RegInit(0.U(3.W))
   val epoch           = RegInit(0.U(4.W))
-  val streamPc        = RegInit(p.ResetVector.U(32.W))
-  val nextReqAddr     = RegInit((p.ResetVector & ~BigInt(7)).U(32.W))
+  val streamPc        = RegInit(p.ResetValue.U(32.W))
+  val nextReqAddr     = RegInit((p.ResetValue & ~BigInt(7)).U(32.W))
   val nextReqSkip     = RegInit(0.U(3.W))
   val haltFetch       = RegInit(false.B)
 

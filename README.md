@@ -39,11 +39,16 @@ make gdb-server
 make gdb APP=dummy
 ```
 
-Export SystemVerilog to `sim/rtl` and run a generic Yosys synthesis:
+Export SystemVerilog to `sim/rtl` and run a generic Yosys synthesis. Export
+configuration is selected with a TOML file; `config/sim.toml` enables
+simulation ports (`Sim = true`) and `config/synth.toml` disables them:
 
 ```sh
 make verilog
 make synth
+
+# Direct export
+./mill hamshot.runMain hamshot.Cli --target-dir sim/rtl --config config/sim.toml
 ```
 
 The core issues up to two instructions per cycle out of order from a 16-entry
