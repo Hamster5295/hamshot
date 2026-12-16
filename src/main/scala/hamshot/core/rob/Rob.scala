@@ -3,7 +3,7 @@ package hamshot.core.rob
 import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
-import hamshot.core.CsrFile
+import hamshot.core.exu.FpRegFile
 import hamshot.isa.OpClass
 import hamshot.utils.CoreUtils.wrapAdd
 
@@ -71,7 +71,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val frat = RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
 
   val regFile   = Module(new RegFile)
-  val fpRegFile = Module(new hamshot.fpu.FpRegFile)
+  val fpRegFile = Module(new FpRegFile)
 
   val head   = RegInit(0.U(4.W))
   val tail   = RegInit(0.U(4.W))

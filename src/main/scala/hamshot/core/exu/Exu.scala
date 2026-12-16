@@ -7,7 +7,6 @@ import hamshot.core.frontend.BpuUpdate
 import hamshot.core.rob.Completion
 import hamshot.core.rob.RobConfig
 import hamshot.core.rob.RobEntry
-import hamshot.fpu.Fpu
 import hamshot.isa.OpClass
 import hamshot.utils.CoreUtils.branchTaken
 import hamshot.utils.CoreUtils.wrapAdd
