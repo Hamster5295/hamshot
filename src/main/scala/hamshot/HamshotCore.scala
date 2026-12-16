@@ -206,6 +206,56 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   def isCtrlClass(op: OpClass.Type): Bool =
     op === OpClass.branch || op === OpClass.jal || op === OpClass.jalr
 
+  def executeSlot(
+      e:      RobEntry,
+      aluRes: UInt,
+      taken:  Bool,
+  ): (UInt, UInt, Bool) = {
+    val result = WireDefault(e.info.imm)
+    val nextPc = WireDefault(e.pc + e.len)
+    val ctrl   = WireDefault(false.B)
+    switch(e.info.opClass) {
+      is(OpClass.lui)(result   := e.info.imm)
+      is(OpClass.auipc)(result := e.pc + e.info.imm)
+      is(OpClass.jal) {
+        result := e.pc + e.len
+        nextPc := e.pc + e.info.imm
+        ctrl   := true.B
+      }
+      is(OpClass.jalr) {
+        result := e.pc + e.len
+        nextPc := (e.src1Val + e.info.imm) & "hfffffffe".U
+        ctrl   := true.B
+      }
+      is(OpClass.branch) {
+        nextPc := Mux(taken, e.pc + e.info.imm, e.pc + e.len)
+        ctrl   := taken
+      }
+      is(OpClass.alu)(result := aluRes)
+    }
+    (result, nextPc, ctrl)
+  }
+
+  def updatePredictor(e: RobEntry, taken: Bool, nextPc: UInt): Unit =
+    when(isCtrlClass(e.info.opClass)) {
+      bpuUpdate.valid       := true.B
+      bpuUpdate.bits.pc     := e.pc
+      bpuUpdate.bits.target := Mux(
+        e.info.opClass === OpClass.branch,
+        e.pc + e.info.imm,
+        nextPc,
+      )
+      bpuUpdate.bits.taken    := taken
+      bpuUpdate.bits.isBranch := e.info.opClass === OpClass.branch
+      bpuUpdate.bits.bhtIndex := e.predBhtIndex
+      bpuUpdate.bits.isCall   :=
+        (e.info.opClass === OpClass.jal || e.info.opClass === OpClass.jalr) &&
+          e.info.rd === 1.U
+      bpuUpdate.bits.isReturn := e.info.opClass === OpClass.jalr &&
+        (e.info.rs1 === 1.U || e.info.rs1 === 5.U)
+      bpuUpdate.bits.retAddr := e.pc + e.len
+    }
+
   def sourcesReady(e: RobEntry): Bool =
     (!e.info.useRs1 || e.src1Ready) && (!e.info.useRs2 || e.src2Ready)
 
@@ -335,51 +385,10 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   alu1.io.a  := e1.src1Val
   alu1.io.b  := Mux(e1.info.useImm, e1.info.imm, e1.src2Val)
 
-  val result0 = WireDefault(e0.info.imm)
-  val nextPc0 = WireDefault(e0.pc + e0.len)
-  val ctrl0   = WireDefault(false.B)
-  switch(e0.info.opClass) {
-    is(OpClass.lui)(result0   := e0.info.imm)
-    is(OpClass.auipc)(result0 := e0.pc + e0.info.imm)
-    is(OpClass.jal) {
-      result0 := e0.pc + e0.len
-      nextPc0 := e0.pc + e0.info.imm
-      ctrl0   := true.B
-    }
-    is(OpClass.jalr) {
-      result0 := e0.pc + e0.len
-      nextPc0 := (e0.src1Val + e0.info.imm) & "hfffffffe".U
-      ctrl0   := true.B
-    }
-    is(OpClass.branch) {
-      nextPc0 := Mux(branchTaken0, e0.pc + e0.info.imm, e0.pc + e0.len)
-      ctrl0   := branchTaken0
-    }
-    is(OpClass.alu)(result0 := alu0.io.result)
-  }
-
-  val result1 = WireDefault(e1.info.imm)
-  val nextPc1 = WireDefault(e1.pc + e1.len)
-  val ctrl1   = WireDefault(false.B)
-  switch(e1.info.opClass) {
-    is(OpClass.lui)(result1   := e1.info.imm)
-    is(OpClass.auipc)(result1 := e1.pc + e1.info.imm)
-    is(OpClass.jal) {
-      result1 := e1.pc + e1.len
-      nextPc1 := e1.pc + e1.info.imm
-      ctrl1   := true.B
-    }
-    is(OpClass.jalr) {
-      result1 := e1.pc + e1.len
-      nextPc1 := (e1.src1Val + e1.info.imm) & "hfffffffe".U
-      ctrl1   := true.B
-    }
-    is(OpClass.branch) {
-      nextPc1 := Mux(branchTaken1, e1.pc + e1.info.imm, e1.pc + e1.len)
-      ctrl1   := branchTaken1
-    }
-    is(OpClass.alu)(result1 := alu1.io.result)
-  }
+  val (result0, nextPc0, ctrl0) =
+    executeSlot(e0, alu0.io.result, branchTaken0)
+  val (result1, nextPc1, ctrl1) =
+    executeSlot(e1, alu1.io.result, branchTaken1)
 
   val fast0Valid = sel0Valid && sel0Fast
   val fast1Valid = sel1Valid
@@ -456,22 +465,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       branchFlushIdx    := sel0Idx
       branchFlushTarget := nextPc0
     }
-    when(isCtrlClass(e0.info.opClass)) {
-      bpuUpdate.valid       := true.B
-      bpuUpdate.bits.pc     := e0.pc
-      bpuUpdate.bits.target := Mux(
-        e0.info.opClass === OpClass.branch,
-        e0.pc + e0.info.imm,
-        nextPc0,
-      )
-      bpuUpdate.bits.taken    := ctrl0
-      bpuUpdate.bits.isBranch := e0.info.opClass === OpClass.branch
-      bpuUpdate.bits.bhtIndex := e0.predBhtIndex
-      bpuUpdate.bits.isCall := (e0.info.opClass === OpClass.jal || e0.info.opClass === OpClass.jalr) && e0.info.rd === 1.U
-      bpuUpdate.bits.isReturn := e0.info.opClass === OpClass.jalr &&
-        (e0.info.rs1 === 1.U || e0.info.rs1 === 5.U)
-      bpuUpdate.bits.retAddr := e0.pc + e0.len
-    }
+    updatePredictor(e0, ctrl0, nextPc0)
   }
   when(fast1Valid) {
     comp(1).valid  := true.B
@@ -483,22 +477,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       branchFlushIdx    := sel1Idx
       branchFlushTarget := nextPc1
     }
-    when(isCtrlClass(e1.info.opClass)) {
-      bpuUpdate.valid       := true.B
-      bpuUpdate.bits.pc     := e1.pc
-      bpuUpdate.bits.target := Mux(
-        e1.info.opClass === OpClass.branch,
-        e1.pc + e1.info.imm,
-        nextPc1,
-      )
-      bpuUpdate.bits.taken    := ctrl1
-      bpuUpdate.bits.isBranch := e1.info.opClass === OpClass.branch
-      bpuUpdate.bits.bhtIndex := e1.predBhtIndex
-      bpuUpdate.bits.isCall := (e1.info.opClass === OpClass.jal || e1.info.opClass === OpClass.jalr) && e1.info.rd === 1.U
-      bpuUpdate.bits.isReturn := e1.info.opClass === OpClass.jalr &&
-        (e1.info.rs1 === 1.U || e1.info.rs1 === 5.U)
-      bpuUpdate.bits.retAddr := e1.pc + e1.len
-    }
+    updatePredictor(e1, ctrl1, nextPc1)
   }
   when(loadMisal) {
     comp(0).valid := true.B
