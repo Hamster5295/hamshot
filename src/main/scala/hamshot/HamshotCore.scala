@@ -14,6 +14,7 @@ import hamshot.isa.DecodeInfo
 import hamshot.isa.Decoder
 import hamshot.isa.OpClass
 import hamshot.isa.SystemOp
+import hamshot.isa.TrapCause
 import hamshot.utils.CoreUtils.branchTaken
 import hamshot.utils.CoreUtils.wrapAdd
 
@@ -503,14 +504,14 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(0).valid := true.B
     comp(0).idx   := sel0Idx
     comp(0).exc   := true.B
-    comp(0).cause := 4.U
+    comp(0).cause := TrapCause.LoadAddressMisaligned.U
     comp(0).tval  := loadAddr
   }
   when(storeMisal) {
     comp(0).valid := true.B
     comp(0).idx   := sel0Idx
     comp(0).exc   := true.B
-    comp(0).cause := 6.U
+    comp(0).cause := TrapCause.StoreAddressMisaligned.U
     comp(0).tval  := storeAddr
   }
   when(storeExecStart) {
@@ -550,7 +551,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(0).nextPc := reqEntry.pc + reqEntry.len
     when(io.dmem.resp.bits.fault) {
       comp(0).exc   := true.B
-      comp(0).cause := 5.U
+      comp(0).cause := TrapCause.LoadAccessFault.U
       comp(0).tval  := memEffAddr
     }.otherwise {
       comp(0).result := loaded
@@ -577,7 +578,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(0).valid := true.B
     comp(0).idx   := head
     comp(0).exc   := true.B
-    comp(0).cause := 2.U
+    comp(0).cause := TrapCause.IllegalInstruction.U
     comp(0).tval  := headEntry.raw
   }
   when(mretNow) {
@@ -663,7 +664,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     val st = rob(memIdx)
     trapValid     := true.B
     trapInterrupt := false.B
-    trapCause     := 7.U
+    trapCause     := TrapCause.StoreAccessFault.U
     trapTval      := st.stEffAddr
     trapEpc       := st.pc
     trapInst      := st.raw
@@ -808,8 +809,12 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     f0.faultCause,
     Mux(
       firstSysTrap,
-      Mux(di0.systemOp === SystemOp.ecall, 11.U, 3.U),
-      2.U,
+      Mux(
+        di0.systemOp === SystemOp.ecall,
+        TrapCause.EcallFromM.U,
+        TrapCause.Breakpoint.U,
+      ),
+      TrapCause.IllegalInstruction.U,
     ),
   )
   entry0.tval := Mux(

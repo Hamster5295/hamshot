@@ -4,6 +4,37 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
 
+object CsrAddr {
+  val Mstatus       = "h300".U(12.W)
+  val Misa          = "h301".U(12.W)
+  val Medeleg       = "h302".U(12.W)
+  val Mideleg       = "h303".U(12.W)
+  val Mie           = "h304".U(12.W)
+  val Mtvec         = "h305".U(12.W)
+  val Mcounteren    = "h306".U(12.W)
+  val Mstatush      = "h310".U(12.W)
+  val Mcountinhibit = "h320".U(12.W)
+  val Mscratch      = "h340".U(12.W)
+  val Mepc          = "h341".U(12.W)
+  val Mcause        = "h342".U(12.W)
+  val Mtval         = "h343".U(12.W)
+  val Mip           = "h344".U(12.W)
+  val Mcycle        = "hb00".U(12.W)
+  val Mcycleh       = "hb80".U(12.W)
+  val Minstret      = "hb02".U(12.W)
+  val Minstreth     = "hb82".U(12.W)
+  val Cycle         = "hc00".U(12.W)
+  val Cycleh        = "hc80".U(12.W)
+  val Time          = "hc01".U(12.W)
+  val Timeh         = "hc81".U(12.W)
+  val Instret       = "hc02".U(12.W)
+  val Instreth      = "hc82".U(12.W)
+  val Mvendorid     = "hf11".U(12.W)
+  val Marchid       = "hf12".U(12.W)
+  val Mimpid        = "hf13".U(12.W)
+  val Mhartid       = "hf14".U(12.W)
+}
+
 class CsrWrite extends Bundle {
   val addr = UInt(12.W)
   val data = UInt(32.W)
@@ -127,133 +158,133 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
     readWrite := true.B
   }.otherwise {
     switch(io.readAddr) {
-      is("h300".U) {
+      is(CsrAddr.Mstatus) {
         readData  := mstatus
         readValid := true.B
         readWrite := true.B
       }
-      is("h301".U) {
+      is(CsrAddr.Misa) {
         readData  := misaValue
         readValid := true.B
         readWrite := true.B
       }
-      is("h302".U) {
+      is(CsrAddr.Medeleg) {
         readData  := 0.U
         readValid := true.B
         readWrite := true.B
       }
-      is("h303".U) {
+      is(CsrAddr.Mideleg) {
         readData  := 0.U
         readValid := true.B
         readWrite := true.B
       }
-      is("h304".U) {
+      is(CsrAddr.Mie) {
         readData  := mieReg
         readValid := true.B
         readWrite := true.B
       }
-      is("h305".U) {
+      is(CsrAddr.Mtvec) {
         readData  := mtvecReg
         readValid := true.B
         readWrite := true.B
       }
-      is("h306".U) {
+      is(CsrAddr.Mcounteren) {
         readData  := 0.U
         readValid := true.B
         readWrite := true.B
       }
-      is("h310".U) {
+      is(CsrAddr.Mstatush) {
         readData  := 0.U
         readValid := true.B
         readWrite := true.B
       }
-      is("h320".U) {
+      is(CsrAddr.Mcountinhibit) {
         readData  := 0.U
         readValid := true.B
         readWrite := true.B
       }
-      is("h340".U) {
+      is(CsrAddr.Mscratch) {
         readData  := mscratch
         readValid := true.B
         readWrite := true.B
       }
-      is("h341".U) {
+      is(CsrAddr.Mepc) {
         readData  := mepcReg
         readValid := true.B
         readWrite := true.B
       }
-      is("h342".U) {
+      is(CsrAddr.Mcause) {
         readData  := mcauseReg
         readValid := true.B
         readWrite := true.B
       }
-      is("h343".U) {
+      is(CsrAddr.Mtval) {
         readData  := mtvalReg
         readValid := true.B
         readWrite := true.B
       }
-      is("h344".U) {
+      is(CsrAddr.Mip) {
         readData  := mip
         readValid := true.B
         readWrite := true.B
       }
-      is("hb00".U) {
+      is(CsrAddr.Mcycle) {
         readData  := mcycle(31, 0)
         readValid := true.B
         readWrite := true.B
       }
-      is("hb80".U) {
+      is(CsrAddr.Mcycleh) {
         readData  := mcycle(63, 32)
         readValid := true.B
         readWrite := true.B
       }
-      is("hb02".U) {
+      is(CsrAddr.Minstret) {
         readData  := minstret(31, 0)
         readValid := true.B
         readWrite := true.B
       }
-      is("hb82".U) {
+      is(CsrAddr.Minstreth) {
         readData  := minstret(63, 32)
         readValid := true.B
         readWrite := true.B
       }
-      is("hc00".U) {
+      is(CsrAddr.Cycle) {
         readData  := mcycle(31, 0)
         readValid := true.B
       }
-      is("hc80".U) {
+      is(CsrAddr.Cycleh) {
         readData  := mcycle(63, 32)
         readValid := true.B
       }
-      is("hc01".U) {
+      is(CsrAddr.Time) {
         readData  := 0.U
         readValid := true.B
       }
-      is("hc81".U) {
+      is(CsrAddr.Timeh) {
         readData  := 0.U
         readValid := true.B
       }
-      is("hc02".U) {
+      is(CsrAddr.Instret) {
         readData  := minstret(31, 0)
         readValid := true.B
       }
-      is("hc82".U) {
+      is(CsrAddr.Instreth) {
         readData  := minstret(63, 32)
         readValid := true.B
       }
-      is("hf11".U) {
+      is(CsrAddr.Mvendorid) {
         readData  := 0.U
         readValid := true.B
       }
-      is("hf12".U) {
+      is(CsrAddr.Marchid) {
         readData  := 0.U
         readValid := true.B
       }
-      is("hf13".U) {
+      is(CsrAddr.Mimpid) {
         readData  := 0.U
         readValid := true.B
       }
-      is("hf14".U) {
+      is(CsrAddr.Mhartid) {
         readData  := 0.U
         readValid := true.B
       }
@@ -284,37 +315,37 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
         Mux(old(7), "h00000008".U, 0.U) | "h00000080".U | "h00001800".U)
   }.elsewhen(io.write.valid) {
     switch(io.write.bits.addr) {
-      is("h300".U) {
+      is(CsrAddr.Mstatus) {
         mstatusReg := (io.write.bits.data & "h00000088".U) | "h00001800".U
       }
-      is("h301".U) {}
-      is("h302".U) {}
-      is("h303".U) {}
-      is("h304".U) {
+      is(CsrAddr.Misa) {}
+      is(CsrAddr.Medeleg) {}
+      is(CsrAddr.Mideleg) {}
+      is(CsrAddr.Mie) {
         mieReg := io.write.bits.data & "h00000888".U
       }
-      is("h305".U) {
+      is(CsrAddr.Mtvec) {
         val mode = Mux(io.write.bits.data(1, 0) === 1.U, 1.U(2.W), 0.U(2.W))
         mtvecReg := Cat(io.write.bits.data(31, 2), mode)
       }
-      is("h306".U) {}
-      is("h310".U) {}
-      is("h320".U) {}
-      is("h340".U)(mscratch  := io.write.bits.data)
-      is("h341".U)(mepcReg   := io.write.bits.data & "hfffffffe".U)
-      is("h342".U)(mcauseReg := io.write.bits.data)
-      is("h343".U)(mtvalReg  := io.write.bits.data)
-      is("h344".U) {}
-      is("hb00".U) {
+      is(CsrAddr.Mcounteren) {}
+      is(CsrAddr.Mstatush) {}
+      is(CsrAddr.Mcountinhibit) {}
+      is(CsrAddr.Mscratch)(mscratch := io.write.bits.data)
+      is(CsrAddr.Mepc)(mepcReg      := io.write.bits.data & "hfffffffe".U)
+      is(CsrAddr.Mcause)(mcauseReg  := io.write.bits.data)
+      is(CsrAddr.Mtval)(mtvalReg    := io.write.bits.data)
+      is(CsrAddr.Mip) {}
+      is(CsrAddr.Mcycle) {
         nextMcycle := Cat(mcycle(63, 32), io.write.bits.data)
       }
-      is("hb80".U) {
+      is(CsrAddr.Mcycleh) {
         nextMcycle := Cat(io.write.bits.data, mcycle(31, 0))
       }
-      is("hb02".U) {
+      is(CsrAddr.Minstret) {
         nextMinstret := Cat(minstret(63, 32), io.write.bits.data)
       }
-      is("hb82".U) {
+      is(CsrAddr.Minstreth) {
         nextMinstret := Cat(io.write.bits.data, minstret(31, 0))
       }
     }

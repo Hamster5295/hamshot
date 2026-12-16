@@ -16,6 +16,18 @@ object SystemOp extends ChiselEnum {
   val none, ecall, ebreak, mret, wfi, fence, fencei = Value
 }
 
+object TrapCause {
+  val InstructionAddressMisaligned = 0
+  val InstructionAccessFault       = 1
+  val IllegalInstruction           = 2
+  val Breakpoint                   = 3
+  val LoadAddressMisaligned        = 4
+  val LoadAccessFault              = 5
+  val StoreAddressMisaligned       = 6
+  val StoreAccessFault             = 7
+  val EcallFromM                   = 11
+}
+
 class DecodeInfo(implicit p: HamshotParameter) extends Bundle {
   val legal    = Bool()
   val opClass  = OpClass()

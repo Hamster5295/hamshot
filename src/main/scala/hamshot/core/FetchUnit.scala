@@ -5,6 +5,7 @@ import chisel3.util._
 import hamshot.FetchPort
 import hamshot.HamshotParameter
 import hamshot.isa.RvcExpander
+import hamshot.isa.TrapCause
 
 /** Expanded instruction emitted by the fetch unit. `len` is 2 or 4 bytes. */
 class FetchInst(implicit p: HamshotParameter) extends Bundle {
@@ -165,7 +166,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     }
   }.otherwise {
     out0.fault      := true.B
-    out0.faultCause := 1.U
+    out0.faultCause := TrapCause.InstructionAccessFault.U
     out0.faultTval  := streamPc
   }
   io.out(0).bits := out0
@@ -191,7 +192,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     }
   }.otherwise {
     out1.fault      := true.B
-    out1.faultCause := 1.U
+    out1.faultCause := TrapCause.InstructionAccessFault.U
     out1.faultTval  := streamPc + firstLen
   }
   io.out(1).bits := out1
