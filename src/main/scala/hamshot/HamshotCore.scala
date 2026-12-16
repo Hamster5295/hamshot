@@ -191,6 +191,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val csrWriteData  = WireDefault(0.U(32.W))
   val csrReadAddr   = WireDefault(0.U(12.W))
   val mretExec      = WireDefault(false.B)
+  val fenceiExec    = WireDefault(false.B)
 
   val headEntry = rob(head)
   val headNext  = (head + 1.U)(3, 0)
@@ -585,6 +586,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(0).valid  := true.B
     comp(0).idx    := head
     comp(0).nextPc := headEntry.pc + headEntry.len
+    when(headEntry.info.systemOp === SystemOp.fencei) {
+      fenceiExec := true.B
+    }
   }
 
   csr.io.write.valid     := csrWriteValid && !trapValid
@@ -765,12 +769,16 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val disp2      = disp1 && !firstSerial && secondEligible && robSpace >= 2.U
   val allocCount = Cat(0.U(1.W), disp1.asUInt) + Cat(0.U(1.W), disp2.asUInt)
 
-  fetchUnit.io.pop              := allocCount
-  fetchUnit.io.redirect.valid   := trapValid || branchFlush || mretExec
+  fetchUnit.io.pop := allocCount
+  fetchUnit.io.redirect.valid := trapValid || branchFlush || mretExec || fenceiExec
   fetchUnit.io.redirect.bits.pc := Mux(
     trapValid,
     csr.io.trapPc,
-    Mux(branchFlush, branchFlushTarget, csr.io.mretPc),
+    Mux(
+      branchFlush,
+      branchFlushTarget,
+      Mux(fenceiExec, headEntry.pc + headEntry.len, csr.io.mretPc),
+    ),
   )
 
   val entry0 = WireDefault(0.U.asTypeOf(new RobEntry))
