@@ -31,7 +31,7 @@ case class TargetBufferParameters(
   val TagWidth:   Int = 32 - IndexWidth - 2
 }
 
-case class HistoryTableParameters(
+case class GshareParameters(
     val Depth:       Int = 256,
     val RecordWidth: Int = 2,
 ) {
@@ -48,5 +48,5 @@ case class HistoryTableParameters(
 case class BranchParameters(
     val Enabled:   Boolean = true,
     val TargetBuf: TargetBufferParameters = TargetBufferParameters(),
-    val HistTable: HistoryTableParameters = HistoryTableParameters(),
+    val Gshare:    GshareParameters = GshareParameters(),
 )

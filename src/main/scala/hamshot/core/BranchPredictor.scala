@@ -11,7 +11,7 @@ class BpuQuery extends Bundle {
 class BpuPrediction(implicit p: HamshotParameter) extends Bundle {
   val taken    = Bool()
   val target   = UInt(32.W)
-  val bhtIndex = UInt(p.Branch.HistTable.GhrWidth.W)
+  val bhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
 }
 
 class BpuUpdate(implicit p: HamshotParameter) extends Bundle {
@@ -21,7 +21,7 @@ class BpuUpdate(implicit p: HamshotParameter) extends Bundle {
   val isBranch = Bool()
   val isCall   = Bool()
   val isReturn = Bool()
-  val bhtIndex = UInt(p.Branch.HistTable.GhrWidth.W)
+  val bhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
 }
 
 class BtbEntry(implicit p: HamshotParameter) extends Bundle {
@@ -55,26 +55,26 @@ class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
   * remains combinational. A separate resettable valid vector initializes the
   * memory entries for simulation and reset. The saturating direction counters
   * are indexed by PC XOR speculative global branch history (gshare). BTB and
-  * history-table sizes and counter width come from `HamshotParameter.Branch`.
+  * gshare sizes and counter width come from `HamshotParameter.Branch`.
   */
 class BranchPredictor(implicit p: HamshotParameter) extends Module {
   val io = IO(new BranchPredictorIO)
 
-  val btbParam  = p.Branch.TargetBuf
-  val histParam = p.Branch.HistTable
+  val btbParam    = p.Branch.TargetBuf
+  val gshareParam = p.Branch.Gshare
 
   if (p.Branch.Enabled) {
     val btb      = Mem(btbParam.Depth, new BtbEntry)
     val btbValid = RegInit(VecInit(Seq.fill(btbParam.Depth)(false.B)))
-    val initCnt  = ((BigInt(1) << (histParam.RecordWidth - 1)) - 1)
-      .U(histParam.RecordWidth.W)
-    val bht = RegInit(VecInit(Seq.fill(histParam.Depth)(initCnt)))
-    val ghr = RegInit(0.U(histParam.GhrWidth.W))
+    val initCnt  = ((BigInt(1) << (gshareParam.RecordWidth - 1)) - 1)
+      .U(gshareParam.RecordWidth.W)
+    val bht = RegInit(VecInit(Seq.fill(gshareParam.Depth)(initCnt)))
+    val ghr = RegInit(0.U(gshareParam.GhrWidth.W))
 
     def btbIndex(pc: UInt):    UInt = pc(btbParam.IndexWidth + 1, 2)
     def btbTag(pc:   UInt):    UInt = pc(31, btbParam.IndexWidth + 2)
     def gshareIndex(pc: UInt): UInt =
-      pc(histParam.GhrWidth + 1, 2) ^ ghr
+      pc(gshareParam.GhrWidth + 1, 2) ^ ghr
 
     for (i <- 0 until 2) {
       val idx     = btbIndex(io.query(i).pc)
@@ -84,7 +84,7 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       val counter = bht(bhtIdx)
 
       io.prediction(i).taken :=
-        hit && (!entry.isBranch || counter(histParam.RecordWidth - 1))
+        hit && (!entry.isBranch || counter(gshareParam.RecordWidth - 1))
       io.prediction(i).target := Mux(
         hit,
         entry.target,
@@ -97,8 +97,8 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       when(io.update.bits.isBranch) {
         val idx    = io.update.bits.bhtIndex
         val oldCnt = bht(idx)
-        val maxCnt = ((BigInt(1) << histParam.RecordWidth) - 1)
-          .U(histParam.RecordWidth.W)
+        val maxCnt = ((BigInt(1) << gshareParam.RecordWidth) - 1)
+          .U(gshareParam.RecordWidth.W)
         val nextCnt = Mux(
           io.update.bits.taken,
           Mux(oldCnt === maxCnt, maxCnt, oldCnt + 1.U),
@@ -106,7 +106,7 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
         )
         bht(idx) := nextCnt
         val nextGhr =
-          Cat(ghr, io.update.bits.taken.asUInt)(histParam.GhrWidth - 1, 0)
+          Cat(ghr, io.update.bits.taken.asUInt)(gshareParam.GhrWidth - 1, 0)
         ghr := nextGhr
       }
 
