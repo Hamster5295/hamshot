@@ -57,10 +57,20 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val stallRobFull    = Output(Bool())
 }
 
+class FrontendSlot(implicit p: HamshotParameter) extends Bundle {
+  val valid = Bool()
+  val fetch = new FetchInst
+  val info  = new DecodeInfo
+}
+
 /**
   * Frontend: pipelined fetch, branch prediction, instruction decode and
-  * dual-slot dispatch/rename request generation. It drives the ROB allocation
-  * entries and register-file read addresses.
+  * dual-slot dispatch/rename request generation.
+  *
+  * Decode/fetch inputs are captured into a two-slot dispatch stage while the
+  * integer register file performs its synchronous read. The next-cycle read
+  * data is aligned with the registered slots; when only slot 1 survives a
+  * dispatch cycle it is shifted to slot 0 and re-read before dispatch.
   */
 class Frontend(implicit p: HamshotParameter) extends Module {
   val io = IO(new FrontendIO)
@@ -81,25 +91,22 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     info.opClass === OpClass.fp || info.writeFpRd ||
       info.useFpRs1 || info.useFpRs2 || info.useFpRs3
 
-  // --- dispatch combinational logic ---
-  val f0 = fetchUnit.io.out(0).bits
-  val f1 = fetchUnit.io.out(1).bits
-  decoder0.io.inst := f0.inst
-  decoder1.io.inst := f1.inst
-  val di0 = decoder0.io.info
-  val di1 = decoder1.io.info
+  val fetchIn0 = fetchUnit.io.out(0).bits
+  val fetchIn1 = fetchUnit.io.out(1).bits
+  decoder0.io.inst := fetchIn0.inst
+  decoder1.io.inst := fetchIn1.inst
+  val fetchInfo0 = decoder0.io.info
+  val fetchInfo1 = decoder1.io.info
 
-  io.intReadAddr(0) := di0.rs1
-  io.intReadAddr(1) := di0.rs2
-  io.intReadAddr(2) := di1.rs1
-  io.intReadAddr(3) := di1.rs2
-
-  io.fpReadAddr(0) := di0.rs1
-  io.fpReadAddr(1) := di0.rs2
-  io.fpReadAddr(2) := di0.rs3
-  io.fpReadAddr(3) := di1.rs1
-  io.fpReadAddr(4) := di1.rs2
-  io.fpReadAddr(5) := di1.rs3
+  val dispSlots = RegInit(
+    VecInit(Seq.fill(2)(0.U.asTypeOf(new FrontendSlot))),
+  )
+  val slot0 = dispSlots(0)
+  val slot1 = dispSlots(1)
+  val f0    = slot0.fetch
+  val f1    = slot1.fetch
+  val di0   = slot0.info
+  val di1   = slot1.info
 
   def resolveSource(use: Bool, addr: UInt, regData: UInt): SourceInfo = {
     val src = Wire(new SourceInfo)
@@ -183,8 +190,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val fpSrc3_1 =
     resolveFpSource(di1.useFpRs3, di1.rs3, io.fpReadData(5))
 
-  val out0Valid = fetchUnit.io.out(0).valid
-  val out1Valid = fetchUnit.io.out(1).valid
+  val out0Valid = slot0.valid
+  val out1Valid = slot1.valid
   val fpEnabled = p.ExtF.B && io.csrMstatusFS =/= 0.U
   def fpDecodeLegal(info: DecodeInfo): Bool = {
     val rmOk = !info.rmUsed ||
@@ -211,18 +218,26 @@ class Frontend(implicit p: HamshotParameter) extends Module {
           (di1.useFpRs3 && di1.rs3 === di0.rd)))
   val secondEligible = secondOk && !raw01
 
+  val redirectValid = io.trapValid || io.branchFlush ||
+    io.mretExec || io.fenceiExec
   val robSpace     = RobConfig.Depth.U - io.count
   val dispatchBase =
-    out0Valid && !io.serializeActive && !io.trapValid && !io.branchFlush &&
+    out0Valid && !io.serializeActive && !redirectValid &&
       !io.irqValid && io.lsuMemIdle && io.mduIdle
   val disp1      = dispatchBase && robSpace >= 1.U
   val disp2      = disp1 && !firstSerial && secondEligible && robSpace >= 2.U
   val allocCount = Cat(0.U(1.W), disp1.asUInt) + Cat(0.U(1.W), disp2.asUInt)
 
-  fetchUnit.io.out(0).ready   := disp1
-  fetchUnit.io.out(1).ready   := disp2
-  fetchUnit.io.redirect.valid :=
-    io.trapValid || io.branchFlush || io.mretExec || io.fenceiExec
+  val consume0        = disp1
+  val consume1        = disp2
+  val slot1Remains    = out1Valid && !consume1
+  val stageEmptyAfter =
+    !out0Valid || (consume0 && (!out1Valid || consume1))
+  val takeFetch = !redirectValid && stageEmptyAfter
+
+  fetchUnit.io.out(0).ready     := takeFetch
+  fetchUnit.io.out(1).ready     := takeFetch
+  fetchUnit.io.redirect.valid   := redirectValid
   fetchUnit.io.redirect.bits.pc := Mux(
     io.trapValid,
     io.trapPc,
@@ -232,6 +247,46 @@ class Frontend(implicit p: HamshotParameter) extends Module {
       Mux(io.fenceiExec, headEntry.pc + headEntry.len, io.mretPc),
     ),
   )
+
+  val nextSlot0 = WireDefault(0.U.asTypeOf(new FrontendSlot))
+  val nextSlot1 = WireDefault(0.U.asTypeOf(new FrontendSlot))
+  when(redirectValid) {
+    // Flush all buffered frontend instructions.
+  }.elsewhen(out0Valid && !consume0) {
+    nextSlot0 := slot0
+    nextSlot1 := slot1
+  }.elsewhen(slot1Remains) {
+    nextSlot0 := slot1
+  }.elsewhen(takeFetch) {
+    when(fetchUnit.io.out(0).valid) {
+      nextSlot0.valid := true.B
+      nextSlot0.fetch := fetchIn0
+      nextSlot0.info  := fetchInfo0
+    }
+    when(fetchUnit.io.out(1).valid) {
+      nextSlot1.valid := true.B
+      nextSlot1.fetch := fetchIn1
+      nextSlot1.info  := fetchInfo1
+    }
+  }
+  dispSlots(0) := nextSlot0
+  dispSlots(1) := nextSlot1
+
+  // Synchronous integer read address: issue the addresses for the slots that
+  // will hold the metadata on the next cycle.
+  io.intReadAddr(0) := nextSlot0.info.rs1
+  io.intReadAddr(1) := nextSlot0.info.rs2
+  io.intReadAddr(2) := nextSlot1.info.rs1
+  io.intReadAddr(3) := nextSlot1.info.rs2
+
+  // Floating-point register file reads remain combinational and track the
+  // current dispatch slots.
+  io.fpReadAddr(0) := di0.rs1
+  io.fpReadAddr(1) := di0.rs2
+  io.fpReadAddr(2) := di0.rs3
+  io.fpReadAddr(3) := di1.rs1
+  io.fpReadAddr(4) := di1.rs2
+  io.fpReadAddr(5) := di1.rs3
 
   val entry0 = WireDefault(0.U.asTypeOf(new RobEntry))
   entry0.valid        := true.B
