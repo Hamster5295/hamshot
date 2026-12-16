@@ -19,7 +19,7 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val executing = Output(Vec(2, new IssueToken))
   val active    = Output(Vec(2, Bool()))
   val operands  = Input(Vec(2, new ExecuteEntry))
-  val exBypass  = Output(Vec(2, Valid(new RegWrite)))
+  val wbBypass  = Output(Vec(3, Valid(new RegWrite)))
   val hold      = Output(Bool())
   val slowReady = Output(Bool())
   val stallMdu  = Output(Bool())
@@ -91,11 +91,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val fpuState = RegInit(fpuIdle)
   val fpuIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
 
-  // Register-read tokens, operand snapshot, and writeback completion registers.
-  val rr = RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
-  val ex = RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new ExecuteEntry)))))
-  val exIdx = RegInit(VecInit(Seq.fill(2)(0.U(RobConfig.IdxWidth.W))))
-  val exPd  = RegInit(VecInit(Seq.fill(2)(0.U(p.PhysWidth.W))))
+  // Registered issue token, combinational PRF read/execute, registered WB.
+  val rr    = RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
   val wb    = RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new Completion)))))
   val lsuWb = RegInit(0.U.asTypeOf(Valid(new Completion)))
 
@@ -187,21 +184,23 @@ class Exu(implicit p: HamshotParameter) extends Module {
       bpuUpdate.bits.retAddr    := e.pc + e.len
     }
 
-  val e0               = ex(0).bits
-  val e1               = ex(1).bits
-  val mduRespTake      = mduState === mduRsp && mdu.io.resp.valid
-  val fpuRespTake      = fpuState === fpuBusy && fpuRespValid
-  val asyncResp        = mduRespTake || fpuRespTake
-  val stage0IsLoad     = ex(0).valid && e0.info.opClass === OpClass.load
-  val stage1IsLoad     = ex(1).valid && e1.info.opClass === OpClass.load
+  val e0 = io.operands(0)
+  val e1 = io.operands(1)
+  def exIdx(i: Int): UInt = rr(i).bits.idx
+  def exPd(i:  Int): UInt = rr(i).bits.pd
+  val mduRespTake = mduState === mduRsp && mdu.io.resp.valid
+  val fpuRespTake = fpuState === fpuBusy && fpuRespValid
+  val asyncResp = mduRespTake || fpuRespTake
+  val stage0IsLoad = rr(0).valid && e0.info.opClass === OpClass.load
+  val stage1IsLoad = rr(1).valid && e1.info.opClass === OpClass.load
   val stageLoadBlocked = (stage0IsLoad || stage1IsLoad) && io.lsuLoadFull
   // A result arriving from outside the execute lanes uses the WB register
   // while EX stays frozen, so writeback never needs a third write port.
   val responseHold = asyncResp
   val stageHold    = stageLoadBlocked || responseHold
   val execEnable   = !stageHold
-  val stageValid0  = ex(0).valid && execEnable
-  val stageValid1  = ex(1).valid && execEnable
+  val stageValid0  = rr(0).valid && execEnable
+  val stageValid1  = rr(1).valid && execEnable
 
   val branchTaken0 =
     branchTaken(e0.info.funct3, alu0.io.equal, alu0.io.lt, alu0.io.ltu)
@@ -276,17 +275,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.lsuReqIdx      := Mux(lsuOnSlot1, exIdx(1), exIdx(0))
   io.lsuReqEntry    := Mux(lsuOnSlot1, lsuReq(e1), lsuReq(e0))
   io.lsuReqEntry.pd := Mux(lsuOnSlot1, exPd(1), exPd(0))
-
-  // EX-to-RR forwarding for predicted fixed-latency wakeups. Only the ALU
-  // result feeds the next instruction's operand register read.
-  for (i <- 0 until 2) {
-    val fastBypass = if (i == 0) fast0Valid else fast1Valid
-    val mulBypass  = if (i == 0) s0MduFast else false.B
-    io.exBypass(i).valid     := (fastBypass || mulBypass) && exPd(i).orR
-    io.exBypass(i).bits.addr := exPd(i)
-    io.exBypass(i).bits.data :=
-      Mux(mulBypass, mdu.io.mulFastResult, if (i == 0) result0 else result1)
-  }
 
   // Lane completion snapshot before registering into WB.
   def laneComp(i: Int): Valid[Completion] = {
@@ -407,7 +395,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   mdu.io.resp.ready  := mduState === mduRsp
   mdu.io.flush       := io.trapValid
 
-  val slowStarting = ex(0).valid &&
+  val slowStarting = rr(0).valid &&
     ((e0.info.opClass === OpClass.mdu && e0.info.funct3(2)) ||
       e0.info.opClass === OpClass.fp)
   val slowInRr = (0 until 2).map { i =>
@@ -429,49 +417,33 @@ class Exu(implicit p: HamshotParameter) extends Module {
   wb          := wbNext
   lsuWb.valid := io.lsuComp.valid && !io.trapValid
   lsuWb.bits  := io.lsuComp
-  when(io.trapValid) {
-    for (i <- 0 until 2) { rr(i).valid := false.B; ex(i).valid := false.B }
-  }.elsewhen(branchFlush) {
-    // Redirects can resolve out of order. Preserve an older RR instruction
-    // (possibly waiting behind the resolving branch) and kill younger ones.
-    for (i <- 0 until 2) {
-      val age      = (rr(i).bits.idx - io.head)(RobConfig.IdxWidth - 1, 0)
-      val flushAge = (branchFlushIdx - io.head)(RobConfig.IdxWidth - 1, 0)
-      val older    = rr(i).valid && rr(i).bits.idx =/= branchFlushIdx &&
-        age < flushAge
-      rr(i).valid := false.B
-      ex(i).valid := older
-      when(older) {
-        ex(i).bits := io.operands(i)
-        exIdx(i)   := rr(i).bits.idx
-        exPd(i)    := rr(i).bits.pd
-      }
-    }
+  when(io.trapValid || branchFlush) {
+    for (i <- 0 until 2) rr(i).valid := false.B
   }.elsewhen(!stageHold) {
     rr := io.issue
-    for (i <- 0 until 2) {
-      ex(i).valid := rr(i).valid
-      when(rr(i).valid) {
-        ex(i).bits := io.operands(i)
-        exIdx(i)   := rr(i).bits.idx
-        exPd(i)    := rr(i).bits.pd
-      }
-    }
   }
 
   for (i <- 0 until 2) {
     io.comp(i)       := wb(i).bits
     io.comp(i).valid := wb(i).valid && !io.trapValid
   }
-  io.comp(2)           := lsuWb.bits
-  io.comp(2).valid     := lsuWb.valid && !io.trapValid
-  io.branchFlush       := branchFlush
-  io.branchFlushIdx    := branchFlushIdx
-  io.branchFlushTarget := branchFlushTarget
-  io.bpuUpdate         := bpuUpdate
-  io.asyncResp         := asyncResp
-  io.issueCount        := PopCount(io.issue.map(_.valid))
-  io.branchResolved    := (fast0Valid && isCtrlClass(e0.info.opClass)) ||
+  io.comp(2)       := lsuWb.bits
+  io.comp(2).valid := lsuWb.valid && !io.trapValid
+  for (i <- 0 until 2) {
+    io.wbBypass(i).valid := wb(i).valid && !wb(i).bits.exc && wb(i).bits.pd.orR
+    io.wbBypass(i).bits.addr := wb(i).bits.pd
+    io.wbBypass(i).bits.data := wb(i).bits.result
+  }
+  io.wbBypass(2).valid := lsuWb.valid && !lsuWb.bits.exc && lsuWb.bits.pd.orR
+  io.wbBypass(2).bits.addr := lsuWb.bits.pd
+  io.wbBypass(2).bits.data := lsuWb.bits.result
+  io.branchFlush           := branchFlush
+  io.branchFlushIdx        := branchFlushIdx
+  io.branchFlushTarget     := branchFlushTarget
+  io.bpuUpdate             := bpuUpdate
+  io.asyncResp             := asyncResp
+  io.issueCount            := PopCount(io.issue.map(_.valid))
+  io.branchResolved        := (fast0Valid && isCtrlClass(e0.info.opClass)) ||
     (fast1Valid && isCtrlClass(e1.info.opClass))
   io.stallMdu            := mduState =/= mduIdle
   io.issue0              := io.issue(0).valid

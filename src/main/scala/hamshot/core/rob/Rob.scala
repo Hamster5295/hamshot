@@ -24,8 +24,8 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val ready           = Output(Bool())
   val executing       = Input(Vec(2, new IssueToken))
   val active          = Input(Vec(2, Bool()))
+  val wbBypass        = Input(Vec(3, Valid(new RegWrite)))
   val operands        = Output(Vec(2, new ExecuteEntry))
-  val executeBypass   = Input(Vec(2, Valid(new RegWrite)))
   val csrSource       = Output(UInt(32.W))
   val retire          = Output(Vec(2, new RetireEntry))
   val head            = Output(UInt(RobConfig.IdxWidth.W))
@@ -145,31 +145,16 @@ class Rob(implicit p: HamshotParameter) extends Module {
         (if (port == 0) Mux(csrHead, serialSrc, token.src(j)) else token.src(j))
     }
     def bypassed(src: UInt, data: UInt): UInt = {
-      val hit0 = io.executeBypass(0).valid &&
-        io.executeBypass(0).bits.addr === src
-      val hit1 = io.executeBypass(1).valid &&
-        io.executeBypass(1).bits.addr === src
-      val hitW0 = io.comp(0).valid && !io.comp(0).exc && io.comp(0).pd.orR &&
-        io.comp(0).pd === src
-      val hitW1 = io.comp(1).valid && !io.comp(1).exc && io.comp(1).pd.orR &&
-        io.comp(1).pd === src
-      val hitL = io.comp(2).valid && !io.comp(2).exc && io.comp(2).pd.orR &&
-        io.comp(2).pd === src
+      val hitW0 = io.wbBypass(0).valid && io.wbBypass(0).bits.addr === src
+      val hitW1 = io.wbBypass(1).valid && io.wbBypass(1).bits.addr === src
+      val hitL  = io.wbBypass(2).valid && io.wbBypass(2).bits.addr === src
       Mux(
-        hit0,
-        io.executeBypass(0).bits.data,
+        hitL,
+        io.wbBypass(2).bits.data,
         Mux(
-          hit1,
-          io.executeBypass(1).bits.data,
-          Mux(
-            hitL,
-            io.comp(2).result,
-            Mux(
-              hitW0,
-              io.comp(0).result,
-              Mux(hitW1, io.comp(1).result, data),
-            ),
-          ),
+          hitW0,
+          io.wbBypass(0).bits.data,
+          Mux(hitW1, io.wbBypass(1).bits.data, data),
         ),
       )
     }

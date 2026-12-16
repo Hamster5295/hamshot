@@ -383,7 +383,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.issue                 := robUnit.io.issue
   exu.io.operands              := robUnit.io.operands
   robUnit.io.executing         := exu.io.executing
-  robUnit.io.executeBypass     := exu.io.exBypass
+  robUnit.io.wbBypass          := exu.io.wbBypass
   exu.io.lsuComp               := lsu.io.comp
   robUnit.io.active            := exu.io.active
   robUnit.io.hold              := exu.io.hold
