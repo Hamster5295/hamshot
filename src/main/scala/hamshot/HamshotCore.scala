@@ -412,6 +412,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   bpuRecover.bits.bhtIndex := exu.io.branchFlushBhtIndex
   bpuRecover.bits.taken    := exu.io.branchFlushTaken
   bpuRecover.bits.isBranch := exu.io.branchFlushKind === 0.U
+  bpuRecover.bits.rasPtr   := exu.io.branchFlushRasPtr
   frontend.io.bpuRecover   := bpuRecover
   // --- EXU module wiring ---
   exu.io.robEntries            := rob

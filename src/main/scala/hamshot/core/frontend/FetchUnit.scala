@@ -20,6 +20,7 @@ class FetchInst(implicit p: HamshotParameter) extends Bundle {
   val predTaken    = Bool()
   val predTarget   = UInt(32.W)
   val predBhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
+  val predRasPtr   = UInt(p.Branch.RetAddrStack.PtrWidth.W)
 }
 
 /** Synchronous redirect request; target is halfword aligned. */

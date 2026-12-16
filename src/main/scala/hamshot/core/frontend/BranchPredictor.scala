@@ -50,6 +50,7 @@ class BpuRecover(implicit p: HamshotParameter) extends Bundle {
   val bhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
   val taken    = Bool()
   val isBranch = Bool()
+  val rasPtr   = UInt(p.Branch.RetAddrStack.PtrWidth.W)
 }
 
 class BtbEntry(implicit p: HamshotParameter) extends Bundle {
@@ -57,44 +58,63 @@ class BtbEntry(implicit p: HamshotParameter) extends Bundle {
   val target = UInt(32.W)
 }
 
+class TageEntry(val tagW: Int, val ctrW: Int) extends Bundle {
+  val tag = UInt(tagW.W)
+  val ctr = UInt(ctrW.W)
+  val use = UInt(2.W)
+}
+
 /**
   * Predictor interface contract.
   * - `query` and `prediction` are combinational: a prediction for the current
   *   cycle's query PCs is returned in the same cycle (zero-cycle lookup).
-  * - `bhtIndex` in the prediction is the gshare history-table index used for
-  *   that query; it must be carried with the instruction and returned in
-  *   `update` so the counter is trained at the index that was read.
+  * - `bhtIndex` in the prediction carries the fetch-time global history XORed
+  *   with a PC hash. It must be carried with the instruction and returned in
+  *   `bhtUpdate` at commit so TAGE training and mispredict recovery recover the
+  *   exact history that was used for prediction.
   * - `update` is sampled on the rising clock edge and reports control flow
-  *   resolved at the issue stage, including not-taken branches and call/return
-  *   classification. Calls push `retAddr` onto the RAS and returns pop it.
-  *   Training is performed in resolution order rather than commit order, so
-  *   out-of-order or wrong-path resolutions may transiently train the predictor;
-  *   this affects accuracy only, not architectural correctness.
+  *   resolved at the issue stage; it installs indirect BTB target data.
+  * - `bhtUpdate` trains the bimodal/TAGE direction tables in commit order; two
+  *   conditional commits in one cycle are queued so none are dropped.
+  * - `fetchUpdate` shifts predicted conditional outcomes into the speculative
+  *   GHR when instructions are consumed by the fetch unit.
+  * - `rasUpdate` pushes/pops the speculative RAS when decoded calls/returns
+  *   leave the fetch unit, and `rasCheckpoint` exports the post-instruction RAS
+  *   pointer carried with each instruction for recovery on branch flushes.
   */
 class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
-  val query       = Input(Vec(2, new BpuQuery))
-  val prediction  = Output(Vec(2, new BpuPrediction))
-  val update      = Input(Valid(new BpuUpdate))
-  val bhtUpdate   = Input(Vec(2, Valid(new BpuBhtUpdate)))
-  val fetchUpdate = Input(Vec(2, Valid(new BpuFetchUpdate)))
-  val recover     = Input(Valid(new BpuRecover))
-  val rasUpdate   = Input(Vec(2, Valid(new BpuRasUpdate)))
+  val query         = Input(Vec(2, new BpuQuery))
+  val prediction    = Output(Vec(2, new BpuPrediction))
+  val update        = Input(Valid(new BpuUpdate))
+  val bhtUpdate     = Input(Vec(2, Valid(new BpuBhtUpdate)))
+  val fetchUpdate   = Input(Vec(2, Valid(new BpuFetchUpdate)))
+  val recover       = Input(Valid(new BpuRecover))
+  val rasUpdate     = Input(Vec(2, Valid(new BpuRasUpdate)))
+  val rasCheckpoint = Output(
+    Vec(2, UInt(p.Branch.RetAddrStack.PtrWidth.W)),
+  )
 }
 
 /**
-  * Gshare branch predictor with a BTB-backed target cache.
+  * Two-table TAGE branch predictor with a bimodal base, indirect BTB and
+  * speculative RAS.
   *
-  * The BTB and RAS use asynchronous-read Chisel `Mem` intentionally to keep
+  * All lookup tables use asynchronous-read Chisel `Mem` intentionally to keep
   * the prediction lookup combinational (zero-cycle query contract); replacing
   * them with `SyncReadMem` would require adding a prediction pipeline stage.
-  * A separate resettable valid vector initializes the BTB entries for
-  * simulation and reset. The saturating direction counters
-  * are indexed by PC XOR a global history register that is updated when
-  * conditional branches resolve at the issue stage (resolution-time gshare).
-  * BTB, gshare, and return-address-stack parameters come from
-  * `HamshotParameter.Branch`. The RAS is also pushed/popped at resolution and
-  * has no flush checkpoint/restore, which can affect prediction accuracy on
-  * wrong-path or reordered call/return streams.
+  * Resettable valid vectors initialize table entries for simulation and reset
+  * without resetting the data arrays themselves.
+  *
+  * The base predictor is a 512-entry bimodal counter table. Two 1024-entry
+  * tagged tables with 24/32-bit histories provide direction prediction, with
+  * 3-bit saturating counters and 2-bit usefulness values. History is updated
+  * speculatively at fetch and recovered on mispredict from the history snapshot
+  * carried in each instruction's prediction index. Conditional, JAL and return
+  * targets are decoded directly from the fetched instruction; the BTB only
+  * supplies indirect target fallbacks. BTB entries are indexed on halfword PCs
+  * and PC bit 1 is included in all BPU hashes so RVC instructions do not alias.
+  * The RAS is updated speculatively at fetch and its pointer is restored from a
+  * per-instruction checkpoint on branch flush.
   */
 class BranchPredictor(implicit p: HamshotParameter) extends Module {
   val io = IO(new BranchPredictorIO)
@@ -112,9 +132,9 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     val maxCnt = ((BigInt(1) << gshareParam.RecordWidth) - 1).U(
       gshareParam.RecordWidth.W,
     )
-    val baseBht = RegInit(
-      VecInit(Seq.fill(gshareParam.Depth)(initCnt)),
-    )
+    val baseBht   = Mem(gshareParam.Depth, UInt(gshareParam.RecordWidth.W))
+    val baseValid =
+      RegInit(VecInit(Seq.fill(gshareParam.Depth)(false.B)))
     val ghr = RegInit(0.U(gshareParam.GhrWidth.W))
 
     val ras       = Mem(rasParam.Depth, UInt(32.W))
@@ -127,18 +147,19 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     def btbIndex(pc: UInt): UInt = pc(btbParam.IndexWidth, 1)
     def btbTag(pc:   UInt): UInt = pc(31, btbParam.IndexWidth + 1)
 
-    // Two tagged TAGE tables (512 entries each) over a 2048-entry bimodal base.
-    // History lengths are 10 and 18 bits; the 18-bit GHR is stored per branch
-    // in the encoded bhtIndex field so commit-order training can recover the
-    // exact fetch-time history.
-    val tageEntries = 512
+    // Two tagged TAGE tables (1024 entries each) over a 512-entry bimodal
+    // base. History lengths are 24 and 32 bits; the 32-bit GHR is folded with
+    // the PC and stored per branch in bhtIndex so commit-order training can
+    // recover the exact fetch-time history.
+    val tageEntries = 1024
     val tageTagW    = 8
-    val tageCw      = 2
-    val tageHist    = Seq(10, 18)
-    val tageTagMem  = Seq.fill(2)(Mem(tageEntries, UInt(tageTagW.W)))
-    val tageCtrMem  = Seq.fill(2)(Mem(tageEntries, UInt(tageCw.W)))
-    val tageUseMem  = Seq.fill(2)(Mem(tageEntries, UInt(2.W)))
-    val tageValid   = Seq.fill(2)(
+    val tageIdxW    = log2Ceil(tageEntries)
+    val tageCw      = 3
+    val tageHist    = Seq(24, 32)
+    val tageMem     = Seq.fill(2)(
+      Mem(tageEntries, new TageEntry(tageTagW, tageCw)),
+    )
+    val tageValid = Seq.fill(2)(
       RegInit(VecInit(Seq.fill(tageEntries)(false.B))),
     )
 
@@ -155,14 +176,21 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       parts.reduce(_ ^ _)
     }
 
+    def histHash(pc: UInt): UInt =
+      foldSeg(pc(31, 1), 31, gshareParam.GhrWidth)
+
     def tageIndex(pc: UInt, hist: UInt, len: Int): UInt = {
-      val f = foldSeg(hist, len, 9)
-      pc(10, 2) ^ f ^ pc(19, 11)
+      val f  = foldSeg(hist, len, tageIdxW)
+      val b1 = Cat(0.U((tageIdxW - 2).W), pc(1), 0.U(1.W))
+      pc(tageIdxW + 1, 2) ^ f ^ pc(2 * tageIdxW + 1, tageIdxW + 2) ^ b1
     }
 
     def tageTagOf(pc: UInt, hist: UInt, len: Int): UInt = {
-      val f = foldSeg(hist, len, 8)
-      pc(18, 11) ^ f ^ pc(26, 19)
+      val f  = foldSeg(hist, len, tageTagW)
+      val lo = tageIdxW + 2
+      val b1 = Cat(pc(1), 0.U((tageTagW - 1).W))
+      pc(lo + tageTagW - 1, lo) ^ f ^
+        pc(lo + 2 * tageTagW - 1, lo + tageTagW) ^ b1
     }
 
     def satCounter(c: UInt, t: Bool, max: UInt): UInt =
@@ -214,21 +242,29 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
         pc + jalImm(inst),
       )
 
-      val baseIdx  = pc(baseBits + 1, 2)
-      val basePred = baseBht(baseIdx)(gshareParam.RecordWidth - 1)
+      val baseIdx =
+        pc(baseBits + 1, 2) ^ Cat(pc(1), 0.U((baseBits - 1).W))
+      val baseVal = Mux(
+        baseValid(baseIdx),
+        baseBht.read(baseIdx),
+        initCnt,
+      )
+      val basePred = baseVal(gshareParam.RecordWidth - 1)
 
       val idx0    = tageIndex(pc, ghr, tageHist(0))
       val idx1    = tageIndex(pc, ghr, tageHist(1))
       val tg0     = tageTagOf(pc, ghr, tageHist(0))
       val tg1     = tageTagOf(pc, ghr, tageHist(1))
-      val m0      = tageValid(0)(idx0) && tageTagMem(0).read(idx0) === tg0
-      val m1      = tageValid(1)(idx1) && tageTagMem(1).read(idx1) === tg1
+      val qEntry0 = tageMem(0).read(idx0)
+      val qEntry1 = tageMem(1).read(idx1)
+      val m0      = tageValid(0)(idx0) && qEntry0.tag === tg0
+      val m1      = tageValid(1)(idx1) && qEntry1.tag === tg1
       val dirPred = Mux(
         m1,
-        tageCtrMem(1).read(idx1)(1),
+        qEntry1.ctr(tageCw - 1),
         Mux(
           m0,
-          tageCtrMem(0).read(idx0)(1),
+          qEntry0.ctr(tageCw - 1),
           basePred,
         ),
       )
@@ -244,7 +280,7 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
         directTarget,
         Mux(returnOk, rasTop, btbTarget),
       )
-      io.prediction(i).bhtIndex := pc(gshareParam.GhrWidth, 1) ^ ghr
+      io.prediction(i).bhtIndex := histHash(pc) ^ ghr
     }
 
     // Return-address stack update from early fetch classification.
@@ -279,7 +315,9 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
         io.rasUpdate(1).bits.retAddr,
       )
     }
-    rasPtr := rasPtr2
+    io.rasCheckpoint(0) := rasPtr1
+    io.rasCheckpoint(1) := rasPtr2
+    rasPtr := Mux(io.recover.valid, io.recover.bits.rasPtr, rasPtr2)
 
     // BTB tags/targets are updated when a control-flow instruction resolves.
     when(io.update.valid && io.update.bits.isIndirect) {
@@ -291,35 +329,89 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       btbValid(writeIdx) := true.B
     }
 
-    // Commit-order TAGE training. At most one conditional branch update is
-    // applied per cycle; paired conditional commits are rare.
-    val upd0      = io.bhtUpdate(0)
-    val upd1      = io.bhtUpdate(1)
-    val use0      = upd0.valid && upd0.bits.isBranch
-    val use1      = !use0 && upd1.valid && upd1.bits.isBranch
-    val updValid  = use0 || use1
-    val updPc     = Mux(use0, upd0.bits.pc, upd1.bits.pc)
-    val updTaken  = Mux(use0, upd0.bits.taken, upd1.bits.taken)
-    val updBhtIdx = Mux(use0, upd0.bits.bhtIndex, upd1.bits.bhtIndex)
-    val updGhr    = updPc(gshareParam.GhrWidth, 1) ^ updBhtIdx
+    // Commit-order TAGE training. Two conditional branches can retire in the
+    // same cycle; a two-entry pending queue preserves both updates while
+    // keeping a single training write port on the base and tagged tables.
+    val in0V   = io.bhtUpdate(0).valid && io.bhtUpdate(0).bits.isBranch
+    val in1V   = io.bhtUpdate(1).valid && io.bhtUpdate(1).bits.isBranch
+    val c0V    = in0V || in1V
+    val c0Bits = Mux(in0V, io.bhtUpdate(0).bits, io.bhtUpdate(1).bits)
+    val c1V    = in0V && in1V
+    val c1Bits = io.bhtUpdate(1).bits
 
-    val updBaseIdx = updPc(baseBits + 1, 2)
-    val updBaseOld = baseBht(updBaseIdx)
+    val qCount    = RegInit(0.U(2.W))
+    val q0        = RegInit(0.U.asTypeOf(new BpuBhtUpdate))
+    val q1        = RegInit(0.U.asTypeOf(new BpuBhtUpdate))
+    val hasQ      = qCount =/= 0.U
+    val updValid  = hasQ || c0V
+    val updBits   = Mux(hasQ, q0, c0Bits)
+    val updPc     = updBits.pc
+    val updTaken  = updBits.taken
+    val updBhtIdx = updBits.bhtIndex
+    val updGhr    = histHash(updPc) ^ updBhtIdx
+
+    val nq0    = WireDefault(0.U.asTypeOf(new BpuBhtUpdate))
+    val nq1    = WireDefault(0.U.asTypeOf(new BpuBhtUpdate))
+    val nCount = WireDefault(0.U(2.W))
+    switch(qCount) {
+      is(0.U) {
+        when(c1V) {
+          nq0    := c1Bits
+          nCount := 1.U
+        }
+      }
+      is(1.U) {
+        when(c0V) {
+          nq0 := c0Bits
+          when(c1V) {
+            nq1    := c1Bits
+            nCount := 2.U
+          }.otherwise {
+            nCount := 1.U
+          }
+        }
+      }
+      is(2.U) {
+        nq0 := q1
+        when(c0V) {
+          nq1    := c0Bits
+          nCount := 2.U
+        }.otherwise {
+          nCount := 1.U
+        }
+      }
+    }
+    qCount := nCount
+    q0     := nq0
+    q1     := nq1
+
+    val updBaseIdx =
+      updPc(baseBits + 1, 2) ^ Cat(updPc(1), 0.U((baseBits - 1).W))
+    val updBaseOld = Mux(
+      baseValid(updBaseIdx),
+      baseBht.read(updBaseIdx),
+      initCnt,
+    )
     when(updValid) {
-      baseBht(updBaseIdx) :=
-        satCounter(updBaseOld, updTaken, maxCnt)
+      baseBht.write(
+        updBaseIdx,
+        satCounter(updBaseOld, updTaken, maxCnt),
+      )
+      baseValid(updBaseIdx) := true.B
     }
 
     val uIdx0   = tageIndex(updPc, updGhr, tageHist(0))
     val uIdx1   = tageIndex(updPc, updGhr, tageHist(1))
     val uTg0    = tageTagOf(updPc, updGhr, tageHist(0))
     val uTg1    = tageTagOf(updPc, updGhr, tageHist(1))
-    val uTag0   = tageTagMem(0).read(uIdx0)
-    val uTag1   = tageTagMem(1).read(uIdx1)
-    val uCtr0   = tageCtrMem(0).read(uIdx0)
-    val uCtr1   = tageCtrMem(1).read(uIdx1)
-    val uUse0   = tageUseMem(0).read(uIdx0)
-    val uUse1   = tageUseMem(1).read(uIdx1)
+    val uEntry0 = tageMem(0).read(uIdx0)
+    val uEntry1 = tageMem(1).read(uIdx1)
+    val uTag0   = uEntry0.tag
+    val uTag1   = uEntry1.tag
+    val uCtr0   = uEntry0.ctr
+    val uCtr1   = uEntry1.ctr
+    val uUse0   = uEntry0.use
+    val uUse1   = uEntry1.use
     val uMatch0 = tageValid(0)(uIdx0) && uTag0 === uTg0
     val uMatch1 = tageValid(1)(uIdx1) && uTag1 === uTg1
     val prov1   = uMatch1
@@ -328,47 +420,50 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     val baseMsb = updBaseOld(gshareParam.RecordWidth - 1)
     val updPred = Mux(
       prov1,
-      uCtr1(1),
-      Mux(prov0, uCtr0(1), baseMsb),
+      uCtr1(tageCw - 1),
+      Mux(prov0, uCtr0(tageCw - 1), baseMsb),
     )
     val wrong = updPred =/= updTaken
 
-    val avail0   = !tageValid(0)(uIdx0) || uUse0 === 0.U
-    val avail1   = !tageValid(1)(uIdx1) || uUse1 === 0.U
-    val allocCtr = Mux(updTaken, 2.U(2.W), 1.U(2.W))
-    val alloc0   = wrong && !provAny && avail0
-    val alloc1   = wrong && !prov1 &&
+    val tageMaxCtr  = ((BigInt(1) << tageCw) - 1).U(tageCw.W)
+    val tageInitCtr = (BigInt(1) << (tageCw - 1)).U(tageCw.W)
+    val avail0      = !tageValid(0)(uIdx0) || uUse0 === 0.U
+    val avail1      = !tageValid(1)(uIdx1) || uUse1 === 0.U
+    val allocCtr    = Mux(updTaken, tageInitCtr, tageInitCtr - 1.U)
+    val alloc0      = wrong && !provAny && avail0
+    val alloc1      = wrong && !prov1 &&
       (prov0 || (!provAny && !avail0)) && avail1
 
     val wr0 = prov0 || alloc0
     val wr1 = prov1 || alloc1
 
+    val wEntry0 = Wire(new TageEntry(tageTagW, tageCw))
+    wEntry0.tag := Mux(alloc0, uTg0, uTag0)
+    wEntry0.ctr := Mux(
+      alloc0,
+      allocCtr,
+      satCounter(uCtr0, updTaken, tageMaxCtr),
+    )
+    wEntry0.use := Mux(alloc0, 0.U(2.W), satUseful(uUse0, wrong))
     when(updValid && wr0) {
-      tageCtrMem(0).write(
-        uIdx0,
-        Mux(alloc0, allocCtr, satCounter(uCtr0, updTaken, 3.U)),
-      )
-      tageUseMem(0).write(
-        uIdx0,
-        Mux(alloc0, 0.U(2.W), satUseful(uUse0, wrong)),
-      )
+      tageMem(0).write(uIdx0, wEntry0)
     }
     when(updValid && alloc0) {
-      tageTagMem(0).write(uIdx0, uTg0)
       tageValid(0)(uIdx0) := true.B
     }
+
+    val wEntry1 = Wire(new TageEntry(tageTagW, tageCw))
+    wEntry1.tag := Mux(alloc1, uTg1, uTag1)
+    wEntry1.ctr := Mux(
+      alloc1,
+      allocCtr,
+      satCounter(uCtr1, updTaken, tageMaxCtr),
+    )
+    wEntry1.use := Mux(alloc1, 0.U(2.W), satUseful(uUse1, wrong))
     when(updValid && wr1) {
-      tageCtrMem(1).write(
-        uIdx1,
-        Mux(alloc1, allocCtr, satCounter(uCtr1, updTaken, 3.U)),
-      )
-      tageUseMem(1).write(
-        uIdx1,
-        Mux(alloc1, 0.U(2.W), satUseful(uUse1, wrong)),
-      )
+      tageMem(1).write(uIdx1, wEntry1)
     }
     when(updValid && alloc1) {
-      tageTagMem(1).write(uIdx1, uTg1)
       tageValid(1)(uIdx1) := true.B
     }
 
@@ -393,8 +488,7 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       ghrAfter0,
     )
     val ghrBeforeRecover =
-      io.recover.bits.pc(gshareParam.GhrWidth, 1) ^
-        io.recover.bits.bhtIndex
+      histHash(io.recover.bits.pc) ^ io.recover.bits.bhtIndex
     val ghrRecovered = Mux(
       io.recover.bits.isBranch,
       Cat(ghrBeforeRecover, io.recover.bits.taken.asUInt)(
@@ -409,6 +503,7 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       io.prediction(i).taken    := false.B
       io.prediction(i).target   := io.query(i).pc
       io.prediction(i).bhtIndex := 0.U
+      io.rasCheckpoint(i)       := 0.U
     }
   }
 }

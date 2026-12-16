@@ -55,14 +55,14 @@ case class TargetBufferParameters(
 case class GshareParameters(
     val Depth:       Int = 512,
     val RecordWidth: Int = 2,
-    val GhrWidth:    Int = 18,
+    val GhrWidth:    Int = 32,
 ) {
   require(
     Depth >= 2 && (Depth & (Depth - 1)) == 0,
     "History table depth must be a power of 2",
   )
   require(RecordWidth >= 2, "History table record width must be at least 2")
-  require(GhrWidth >= 1 && GhrWidth + 2 < 32, "History width is out of range")
+  require(GhrWidth >= 1 && GhrWidth <= 32, "History width is out of range")
 }
 
 case class RetAddrStackParameters(

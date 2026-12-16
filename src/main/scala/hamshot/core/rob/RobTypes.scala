@@ -79,6 +79,7 @@ class RobEntry(implicit p: HamshotParameter) extends Bundle {
 
   val predTaken    = Bool()
   val predBhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
+  val predRasPtr   = UInt(p.Branch.RetAddrStack.PtrWidth.W)
 }
 
 class RatEntry extends Bundle {

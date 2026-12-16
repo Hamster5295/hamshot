@@ -64,6 +64,7 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val branchFlushPc       = Output(UInt(32.W))
   val branchFlushTaken    = Output(Bool())
   val branchFlushBhtIndex = Output(UInt(p.Branch.Gshare.GhrWidth.W))
+  val branchFlushRasPtr   = Output(UInt(p.Branch.RetAddrStack.PtrWidth.W))
 }
 
 /**
@@ -138,12 +139,16 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val branchFlushPc     = WireDefault(0.U(32.W))
   val branchFlushTaken  = WireDefault(false.B)
   val branchFlushBht    = WireDefault(0.U(p.Branch.Gshare.GhrWidth.W))
-  val flushNow          = WireDefault(false.B)
-  val flushIdxNow       = WireDefault(0.U(RobConfig.IdxWidth.W))
-  val flushTargetNow    = WireDefault(0.U(32.W))
-  val flushPcNow        = WireDefault(0.U(32.W))
-  val flushTakenNow     = WireDefault(false.B)
-  val flushBhtNow       = WireDefault(0.U(p.Branch.Gshare.GhrWidth.W))
+  val branchFlushRas    =
+    WireDefault(0.U(p.Branch.RetAddrStack.PtrWidth.W))
+  val flushNow       = WireDefault(false.B)
+  val flushIdxNow    = WireDefault(0.U(RobConfig.IdxWidth.W))
+  val flushTargetNow = WireDefault(0.U(32.W))
+  val flushPcNow     = WireDefault(0.U(32.W))
+  val flushTakenNow  = WireDefault(false.B)
+  val flushBhtNow    = WireDefault(0.U(p.Branch.Gshare.GhrWidth.W))
+  val flushRasNow    =
+    WireDefault(0.U(p.Branch.RetAddrStack.PtrWidth.W))
 
   val headEntry = rob(head)
 
@@ -399,6 +404,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
       flushPcNow     := e0.pc
       flushTakenNow  := ctrl0
       flushBhtNow    := e0.predBhtIndex
+      flushRasNow    := e0.predRasPtr
     }
     updatePredictor(e0, ctrl0, nextPc0)
   }
@@ -415,6 +421,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
       flushPcNow     := e1.pc
       flushTakenNow  := ctrl1
       flushBhtNow    := e1.predBhtIndex
+      flushRasNow    := e1.predRasPtr
     }
     updatePredictor(e1, ctrl1, nextPc1)
   }
@@ -733,6 +740,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     branchFlushPc     := flushPcNow
     branchFlushTaken  := flushTakenNow
     branchFlushBht    := flushBhtNow
+    branchFlushRas    := flushRasNow
     branchFlushType   := flushTypeNow
   }
 
@@ -780,6 +788,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.branchFlushPc       := branchFlushPc
   io.branchFlushTaken    := branchFlushTaken
   io.branchFlushBhtIndex := branchFlushBht
+  io.branchFlushRasPtr   := branchFlushRas
 
   when(io.trapValid) {
     mduState := mduIdle

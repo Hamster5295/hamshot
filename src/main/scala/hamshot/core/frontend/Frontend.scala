@@ -318,20 +318,23 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   }.elsewhen(slot1Remains) {
     nextSlot0 := slot1
     when(fetchReady0 && fetchUnit.io.out(0).valid) {
-      nextSlot1.valid := true.B
-      nextSlot1.fetch := fetchIn0
-      nextSlot1.info  := fetchInfo0
+      nextSlot1.valid            := true.B
+      nextSlot1.fetch            := fetchIn0
+      nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
+      nextSlot1.info             := fetchInfo0
     }
   }.elsewhen(takeFetch) {
     when(fetchUnit.io.out(0).valid) {
-      nextSlot0.valid := true.B
-      nextSlot0.fetch := fetchIn0
-      nextSlot0.info  := fetchInfo0
+      nextSlot0.valid            := true.B
+      nextSlot0.fetch            := fetchIn0
+      nextSlot0.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
+      nextSlot0.info             := fetchInfo0
     }
     when(fetchUnit.io.out(1).valid) {
-      nextSlot1.valid := true.B
-      nextSlot1.fetch := fetchIn1
-      nextSlot1.info  := fetchInfo1
+      nextSlot1.valid            := true.B
+      nextSlot1.fetch            := fetchIn1
+      nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(1)
+      nextSlot1.info             := fetchInfo1
     }
   }
   dispSlots(0) := nextSlot0
@@ -393,6 +396,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   entry0.targetAddr  :=
     Mux(di0.opClass === OpClass.csr, f0.raw, f0.predTarget)
   entry0.predBhtIndex := f0.predBhtIndex
+  entry0.predRasPtr   := f0.predRasPtr
   entry0.exc          := firstExc
   entry0.cause        := Mux(
     f0.fault,
@@ -433,6 +437,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   entry1.targetAddr  :=
     Mux(di1.opClass === OpClass.csr, f1.raw, f1.predTarget)
   entry1.predBhtIndex := f1.predBhtIndex
+  entry1.predRasPtr   := f1.predRasPtr
 
   io.disp1           := disp1
   io.disp2           := disp2
