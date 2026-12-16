@@ -2,6 +2,7 @@ package hamshot.core
 
 import chisel3._
 import chisel3.util._
+import hamshot.HamshotParameter
 
 class CsrWrite extends Bundle {
   val addr = UInt(12.W)
@@ -68,7 +69,7 @@ class CsrFileIO extends Bundle {
   * Counter CSRs increment every cycle/retirement and are not timing-comparable
   * with an external reference model.
   */
-class CsrFile extends Module {
+class CsrFile(implicit p: HamshotParameter) extends Module {
   val io = IO(new CsrFileIO)
 
   val misaValue = "h40001104".U(32.W)

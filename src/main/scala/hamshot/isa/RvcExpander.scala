@@ -2,16 +2,17 @@ package hamshot.isa
 
 import chisel3._
 import chisel3.util._
+import hamshot.HamshotParameter
 import hamshot.utils.InstFormat._
 
-class RvcExpanderIO extends Bundle {
+class RvcExpanderIO(implicit p: HamshotParameter) extends Bundle {
   val inst     = Input(UInt(16.W))
-  val expanded = Output(UInt(32.W))
+  val expanded = Output(UInt(p.XLEN.W))
   val legal    = Output(Bool())
 }
 
 /** Combinational 16-to-32-bit RVC expander; `expanded`/`legal` are zero-cycle outputs. */
-class RvcExpander extends Module {
+class RvcExpander(implicit p: HamshotParameter) extends Module {
   val io = IO(new RvcExpanderIO)
 
   val inst     = io.inst
@@ -66,7 +67,7 @@ class RvcExpander extends Module {
   val lui    = "b0110111".U(7.W)
   val system = "b1110011".U(7.W)
 
-  val expanded = WireDefault(0.U(32.W))
+  val expanded = WireDefault(0.U(p.XLEN.W))
   val legal    = WireDefault(false.B)
 
   def emit(value: UInt, ok: Bool = true.B): Unit = {

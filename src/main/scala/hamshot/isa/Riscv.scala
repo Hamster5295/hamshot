@@ -2,6 +2,7 @@ package hamshot.isa
 
 import chisel3._
 import chisel3.util._
+import hamshot.HamshotParameter
 
 object AluOp extends ChiselEnum {
   val add, sub, sll, slt, sltu, xor, srl, sra, or, and = Value
@@ -15,7 +16,7 @@ object SystemOp extends ChiselEnum {
   val none, ecall, ebreak, mret, wfi, fence, fencei = Value
 }
 
-class DecodeInfo extends Bundle {
+class DecodeInfo(implicit p: HamshotParameter) extends Bundle {
   val legal    = Bool()
   val opClass  = OpClass()
   val aluOp    = AluOp()
@@ -25,7 +26,7 @@ class DecodeInfo extends Bundle {
   val rs2      = UInt(5.W)
   val csrAddr  = UInt(12.W)
   val funct3   = UInt(3.W)
-  val imm      = UInt(32.W)
+  val imm      = UInt(p.XLEN.W)
   val useRs1   = Bool()
   val useRs2   = Bool()
   val useImm   = Bool()

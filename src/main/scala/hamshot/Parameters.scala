@@ -17,6 +17,8 @@ case class HamshotParameter(
   val ResetValue: BigInt =
     BigInt(ResetVector.stripPrefix("0x").stripPrefix("x"), 16)
 
+  val XRegAddrWidth: Int = log2Ceil(XLEN)
+
   require(
     ResetValue >= 0 && ResetValue < (BigInt(1) << XLEN),
     "ResetVector out of range",
