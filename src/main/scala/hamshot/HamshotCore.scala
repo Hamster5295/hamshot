@@ -6,8 +6,6 @@ import hamshot.core.Alu
 import hamshot.core.BpuUpdate
 import hamshot.core.BranchPredictor
 import hamshot.core.CsrFile
-import hamshot.core.FetchInst
-import hamshot.core.FetchRedirect
 import hamshot.core.FetchUnit
 import hamshot.core.InterruptInputs
 import hamshot.core.Mdu
@@ -100,8 +98,8 @@ class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
   *
   * Interface contract:
   * - `io.imem` is a 64-bit, ordered, multi-outstanding fetch port. `io.dmem`
-  *   is a 32-bit ordered data port. Both use Decoupled request/response channels;
-  *   response valid may depend combinationally on ready in this core.
+  *   is a 32-bit ordered data port. Both use Decoupled request/response channels
+  *   with response valid independent of ready.
   * - `io.interrupts` are level-sensitive pending bits, sampled only at an
   *   instruction boundary when the ROB is empty.
   * - When `HamshotParameter.Sim` is true, `io.sim` exposes a single [[SimPort]].
@@ -154,7 +152,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mduState = RegInit(mduIdle)
   val mduIdx   = RegInit(0.U(4.W))
 
-  // Branch resolution update bus to the predictor placeholder; sampled on clock edge.
+  // Branch resolution update bus to the branch predictor; sampled on clock edge.
   val bpuUpdate = WireDefault(0.U.asTypeOf(Valid(new BpuUpdate)))
   bpu.io.query               := fetchUnit.io.bpuQuery
   fetchUnit.io.bpuPrediction := bpu.io.prediction
@@ -415,7 +413,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       storeStrb    := "b1111".U
     }
   }
-  val storeData = e0.src2Val << Cat(storeAddr(1, 0), 0.U(3.W))
+  val storeDataShifted = e0.src2Val << Cat(storeAddr(1, 0), 0.U(3.W))
+  val storeData        = storeDataShifted(31, 0)
 
   val loadWordAddr = Cat(loadAddr(31, 2), 0.U(2.W))
   val loadDist     = (sel0Idx - head)(3, 0)
