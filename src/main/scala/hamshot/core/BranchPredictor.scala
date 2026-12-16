@@ -56,9 +56,11 @@ class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
 /**
   * Gshare branch predictor with a BTB-backed target cache.
   *
-  * The BTB is a direct-mapped, asynchronous-read Chisel `Mem` so the lookup
-  * remains combinational. A separate resettable valid vector initializes the
-  * memory entries for simulation and reset. The saturating direction counters
+  * The BTB and RAS use asynchronous-read Chisel `Mem` intentionally to keep
+  * the prediction lookup combinational (zero-cycle query contract); replacing
+  * them with `SyncReadMem` would require adding a prediction pipeline stage.
+  * A separate resettable valid vector initializes the BTB entries for
+  * simulation and reset. The saturating direction counters
   * are indexed by PC XOR a global history register that is updated when
   * conditional branches resolve at the issue stage (resolution-time gshare).
   * BTB, gshare, and return-address-stack parameters come from

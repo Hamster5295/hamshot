@@ -48,14 +48,14 @@ object `hamshot` extends SbtModule with ScalafmtModule
   /// Publish
   def pomSettings: Simple[PomSettings] = PomSettings(
     description = "Hamster's 2-Issue RISC-V CPU",
-    organization = "io.github.<user>",
+    organization = "io.github.hamster5295",
     url = "/hamster5295/hamshot",
     licenses = Seq(License.MIT),
     versionControl = VersionControl(
       browsableRepository = Some("/hamster5295/hamshot"),
       connection = Some(VersionControlConnection.gitHttps(
         "codeberg.org",
-        "<user>/<repo>",
+        "hamster5295/hamshot",
       )),
       developerConnection = Some(VersionControlConnection.gitSsh(
         "codeberg.org",
