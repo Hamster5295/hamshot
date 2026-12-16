@@ -41,9 +41,10 @@ class FetchMeta extends Bundle {
   * Fetch unit interface.
   *
   * Contract:
-  * - `imem.req` is combinational from the halfword buffer occupancy and may be
-  *   deasserted by `redirect.valid` in the same cycle. Up to four requests may
-  *   be in flight; responses are consumed in order.
+  * - `imem.req` is combinational from the halfword buffer occupancy and stays
+  *   asserted during a redirect; a request accepted in the redirect cycle is
+  *   marked stale and discarded. Up to four requests may be in flight;
+  *   responses are consumed in order.
   * - `redirect` is sampled on the rising clock edge. It flushes the halfword
   *   buffer and marks all outstanding responses stale. Stale responses are
   *   still accepted in order but discarded without appending to the buffer.
@@ -107,7 +108,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val projectedHalfwords =
     Cat(0.U(2.W), hwCount) + Cat(0.U(2.W), liveOutstanding, 0.U(2.W)) + 4.U
   val reqSpace        = metaCount < 4.U && projectedHalfwords <= 16.U
-  val requestPossible = reqSpace && !haltFetch && !io.redirect.valid
+  val requestPossible = reqSpace && !haltFetch
   io.imem.req.valid     := requestPossible
   io.imem.req.bits.addr := nextReqAddr
 
