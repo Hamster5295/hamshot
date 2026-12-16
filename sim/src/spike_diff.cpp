@@ -49,7 +49,8 @@ SpikeDiff::SpikeDiff() : impl_(std::make_unique<Impl>()) {}
 
 SpikeDiff::~SpikeDiff() = default;
 
-bool SpikeDiff::init(const std::vector<uint8_t> &image, std::string &error) {
+bool SpikeDiff::init(const std::vector<uint8_t> &image, bool extF,
+                     std::string &error) {
   impl_->main_mem = std::make_unique<mem_t>(kMemSize);
   impl_->clint_mem = std::make_unique<mem_t>(kClintSize);
   impl_->uart_mem = std::make_unique<mem_t>(0x2000);
@@ -65,7 +66,8 @@ bool SpikeDiff::init(const std::vector<uint8_t> &image, std::string &error) {
       {kSimResultBase, impl_->result_mem.get()},
   };
 
-  impl_->cfg.isa = "RV32IMC_zicsr_zifencei_zicntr";
+  impl_->cfg.isa =
+      extF ? "RV32IMFC_zicsr_zifencei_zicntr" : "RV32IMC_zicsr_zifencei_zicntr";
   impl_->cfg.priv = "M";
   impl_->cfg.mem_layout = {
       mem_cfg_t(kClintBase, kClintSize),
@@ -133,12 +135,24 @@ bool SpikeDiff::compare(const DutState &dut, std::string &error) {
     }
   }
 
+  for (int i = 0; i < 32; i++) {
+    const uint32_t ref = static_cast<uint32_t>(state->FPR[i].v[0]);
+    if (dut.fregs[i] != ref) {
+      error = format("f%d mismatch: DUT 0x%08x, REF 0x%08x", i, dut.fregs[i],
+                     ref);
+      return false;
+    }
+  }
+
   struct CsrCheck {
     uint32_t addr;
     uint32_t dut;
     const char *name;
   };
   const CsrCheck checks[] = {
+      {0x001, dut.fflags, "fflags"},
+      {0x002, dut.frm, "frm"},
+      {0x003, dut.fcsr, "fcsr"},
       {0x300, dut.mstatus, "mstatus"},
       {0x301, dut.misa, "misa"},
       {0x304, dut.mie, "mie"},

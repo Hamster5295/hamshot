@@ -24,6 +24,10 @@ struct CommitRecord {
 struct DutState {
   uint32_t pc;
   uint32_t regs[32];
+  uint32_t fregs[32];
+  uint32_t fflags;
+  uint32_t frm;
+  uint32_t fcsr;
   uint32_t mstatus;
   uint32_t misa;
   uint32_t mie;
@@ -40,7 +44,7 @@ public:
   SpikeDiff();
   ~SpikeDiff();
 
-  bool init(const std::vector<uint8_t> &image, std::string &error);
+  bool init(const std::vector<uint8_t> &image, bool extF, std::string &error);
   bool step(const CommitRecord &record, const Memory &memory,
             std::string &error);
   bool compare(const DutState &dut, std::string &error);

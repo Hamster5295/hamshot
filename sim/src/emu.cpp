@@ -119,6 +119,43 @@ struct Emulator {
     READ_REG(30);
     READ_REG(31);
 #undef READ_REG
+#define READ_FP_REG(n) state.fregs[n] = top->io_sim_state_fregs_##n
+    READ_FP_REG(0);
+    READ_FP_REG(1);
+    READ_FP_REG(2);
+    READ_FP_REG(3);
+    READ_FP_REG(4);
+    READ_FP_REG(5);
+    READ_FP_REG(6);
+    READ_FP_REG(7);
+    READ_FP_REG(8);
+    READ_FP_REG(9);
+    READ_FP_REG(10);
+    READ_FP_REG(11);
+    READ_FP_REG(12);
+    READ_FP_REG(13);
+    READ_FP_REG(14);
+    READ_FP_REG(15);
+    READ_FP_REG(16);
+    READ_FP_REG(17);
+    READ_FP_REG(18);
+    READ_FP_REG(19);
+    READ_FP_REG(20);
+    READ_FP_REG(21);
+    READ_FP_REG(22);
+    READ_FP_REG(23);
+    READ_FP_REG(24);
+    READ_FP_REG(25);
+    READ_FP_REG(26);
+    READ_FP_REG(27);
+    READ_FP_REG(28);
+    READ_FP_REG(29);
+    READ_FP_REG(30);
+    READ_FP_REG(31);
+#undef READ_FP_REG
+    state.fflags   = top->io_sim_state_csrs_fflags;
+    state.frm      = top->io_sim_state_csrs_frm;
+    state.fcsr     = top->io_sim_state_csrs_fcsr;
     state.mstatus  = top->io_sim_state_csrs_mstatus;
     state.misa     = top->io_sim_state_csrs_misa;
     state.mie      = top->io_sim_state_csrs_mie;
@@ -337,8 +374,10 @@ bool emu_load_image(const std::string &path, std::string &error_out) {
 }
 
 bool emu_enable_difftest(std::string &error_out) {
+  emu->top->eval();
+  const bool extF = (emu->top->io_sim_state_csrs_misa >> 5) & 1u;
   emu->difftest = std::make_unique<SpikeDiff>();
-  return emu->difftest->init(emu->memory.ram(), error_out);
+  return emu->difftest->init(emu->memory.ram(), extF, error_out);
 }
 
 void emu_reset() {}
