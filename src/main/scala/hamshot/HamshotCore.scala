@@ -10,6 +10,7 @@ import hamshot.core.frontend.BpuUpdate
 import hamshot.core.frontend.BranchPredictor
 import hamshot.core.frontend.Decoder
 import hamshot.core.frontend.FetchUnit
+import hamshot.core.lsu.Lsu
 import hamshot.core.rob.Completion
 import hamshot.core.rob.RatEntry
 import hamshot.core.rob.Rob
@@ -65,6 +66,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mdu       = Module(new Mdu)
   val csr       = Module(new CsrFile)
   val fpu       = Module(new Fpu)
+  val lsu       = Module(new Lsu)
 
   val rob  = robUnit.io.entries
   val rat  = robUnit.io.ratView
@@ -76,15 +78,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val archPc = robUnit.io.archPc
 
   val serializeActive = robUnit.io.serializeActive
-
-  val memIdle    = 0.U(3.W)
-  val memLoadReq = 1.U(3.W)
-  val memLoadRsp = 2.U(3.W)
-  val memStoReq  = 3.U(3.W)
-  val memStoRsp  = 4.U(3.W)
-  val memState   = RegInit(memIdle)
-  val memIdx     = RegInit(0.U(4.W))
-  val memEffAddr = RegInit(0.U(32.W))
 
   val mduIdle  = 0.U(2.W)
   val mduReq   = 1.U(2.W)
@@ -211,7 +204,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     info.opClass === OpClass.fp || info.writeFpRd ||
       info.useFpRs1 || info.useFpRs2 || info.useFpRs3
 
-  val loadRespTake = memState === memLoadRsp && io.dmem.resp.valid
+  val loadRespTake = lsu.io.loadRespTake
   val mduRespTake  = mduState === mduRsp && mdu.io.resp.valid
   val fpuRespTake  = fpuState === fpuBusy && fpu.io.resp.valid
   val asyncResp    = loadRespTake || mduRespTake || fpuRespTake
@@ -254,7 +247,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mretNow   = sysExecNow && headEntry.info.systemOp === SystemOp.mret
   val sysNopNow = sysExecNow && !mretNow
 
-  val storeRespHandshake = memState === memStoRsp && io.dmem.resp.valid
+  val storeRespHandshake = lsu.io.storeRespHandshake
   val issueEnable        = !asyncResp && !serialAtHead && !storeRespHandshake
 
   val ageIdx = Wire(Vec(robDepth, UInt(4.W)))
@@ -297,7 +290,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     val fastAllowed = base && isFast(cls) && !serialPrefix(i)
     val loadAllowed = base && isLoad && !serialPrefix(i) &&
       !ctrlPrefix(i) && !storePendingPrefix(i) && !headStoreReady &&
-      memState === memIdle
+      lsu.io.memIdle
     val mduAllowed = base && isMdu && !serialPrefix(i) &&
       !ctrlPrefix(i) && !storePrefix(i) && !pendingPrefix(i) &&
       !loadPrefix(i) && mduState === mduIdle
@@ -358,61 +351,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mispredict1 = fast1Valid && isCtrlClass(e1.info.opClass) &&
     (ctrl1 =/= e1.predTaken || (ctrl1 && nextPc1 =/= e1.predTarget))
 
-  val loadAddr    = e0.src1Val + e0.info.imm
-  val loadAligned = WireDefault(true.B)
-  switch(e0.info.funct3) {
-    is("b001".U)(loadAligned := loadAddr(0) === 0.U)
-    is("b101".U)(loadAligned := loadAddr(0) === 0.U)
-    is("b010".U)(loadAligned := loadAddr(1, 0) === 0.U)
-  }
-
-  val storeAddr    = e0.src1Val + e0.info.imm
-  val storeAligned = WireDefault(true.B)
-  val storeStrb    = WireDefault("b0001".U(4.W))
-  switch(e0.info.funct3) {
-    is("b000".U)(storeStrb := ("b0001".U(4.W) << storeAddr(1, 0)))
-    is("b001".U) {
-      storeAligned := storeAddr(0) === 0.U
-      storeStrb    := ("b0011".U(4.W) << storeAddr(1, 0))
-    }
-    is("b010".U) {
-      storeAligned := storeAddr(1, 0) === 0.U
-      storeStrb    := "b1111".U
-    }
-  }
-  val storeDataRaw     = Mux(e0.info.useFpRs2, e0.fpSrc2Val, e0.src2Val)
-  val storeDataShifted = storeDataRaw << Cat(storeAddr(1, 0), 0.U(3.W))
-  val storeData        = storeDataShifted(31, 0)
-
-  val loadWordAddr = Cat(loadAddr(31, 2), 0.U(2.W))
-  val loadDist     = (sel0Idx - head)(3, 0)
-  val fwdBytes     = Wire(Vec(4, UInt(8.W)))
-  val fwdBits      = Wire(Vec(4, Bool()))
-  for (bi <- 0 until 4) {
-    fwdBytes(bi) := 0.U
-    fwdBits(bi)  := false.B
-  }
-  for (i <- 0 until robDepth) {
-    val idx   = wrapAdd(head, i.U(4.W), 4)
-    val st    = rob(idx)
-    val older = i.U(4.W) < loadDist && st.valid && st.done &&
-      st.info.opClass === OpClass.store && st.stAddr === loadWordAddr
-    for (bi <- 0 until 4) {
-      when(older && st.stStrb(bi)) {
-        fwdBits(bi)  := true.B
-        fwdBytes(bi) := st.stData(8 * bi + 7, 8 * bi)
-      }
-    }
-  }
-  val fwdData = Cat(fwdBytes(3), fwdBytes(2), fwdBytes(1), fwdBytes(0))
-  val fwdMask = Cat(fwdBits(3), fwdBits(2), fwdBits(1), fwdBits(0))
-
-  val loadStart      = s0Load && loadAligned
-  val loadMisal      = s0Load && !loadAligned
-  val storeExecStart = s0Store && storeAligned
-  val storeMisal     = s0Store && !storeAligned
-  val mduStart       = s0Mdu
-  val s0Fp           = sel0Valid && e0.info.opClass === OpClass.fp
+  val mduStart = s0Mdu
+  val s0Fp     = sel0Valid && e0.info.opClass === OpClass.fp
 
   val fpRmResolved =
     Mux(e0.info.rm === 7.U, csr.io.frm, e0.info.rm)
@@ -451,62 +391,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     }
     updatePredictor(e1, ctrl1, nextPc1)
   }
-  when(loadMisal) {
-    comp(0).valid := true.B
-    comp(0).idx   := sel0Idx
-    comp(0).exc   := true.B
-    comp(0).cause := TrapCause.LoadAddressMisaligned.U
-    comp(0).tval  := loadAddr
-  }
-  when(storeMisal) {
-    comp(0).valid := true.B
-    comp(0).idx   := sel0Idx
-    comp(0).exc   := true.B
-    comp(0).cause := TrapCause.StoreAddressMisaligned.U
-    comp(0).tval  := storeAddr
-  }
-  when(storeExecStart) {
-    comp(0).valid  := true.B
-    comp(0).idx    := sel0Idx
-    comp(0).nextPc := e0.pc + e0.len
-    comp(0).store  := true.B
-    comp(0).stAddr := Cat(storeAddr(31, 2), 0.U(2.W))
-    comp(0).stData := storeData
-    comp(0).stStrb := storeStrb
-    comp(0).stEff  := storeAddr
-  }
-
-  when(loadRespTake) {
-    val reqEntry    = rob(memIdx)
-    val mergedBytes = Wire(Vec(4, UInt(8.W)))
-    for (bi <- 0 until 4) {
-      mergedBytes(bi) := Mux(
-        reqEntry.fwdMask(bi),
-        reqEntry.fwdData(8 * bi + 7, 8 * bi),
-        io.dmem.resp.bits.rdata(8 * bi + 7, 8 * bi),
-      )
-    }
-    val merged =
-      Cat(mergedBytes(3), mergedBytes(2), mergedBytes(1), mergedBytes(0))
-    val shifted = merged >> Cat(memEffAddr(1, 0), 0.U(3.W))
-    val loaded  = WireDefault(shifted)
-    switch(reqEntry.info.funct3) {
-      is("b000".U)(loaded := Cat(Fill(24, shifted(7)), shifted(7, 0)))
-      is("b001".U)(loaded := Cat(Fill(16, shifted(15)), shifted(15, 0)))
-      is("b010".U)(loaded := shifted)
-      is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
-      is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
-    }
-    comp(0).valid  := true.B
-    comp(0).idx    := memIdx
-    comp(0).nextPc := reqEntry.pc + reqEntry.len
-    when(io.dmem.resp.bits.fault) {
-      comp(0).exc   := true.B
-      comp(0).cause := TrapCause.LoadAccessFault.U
-      comp(0).tval  := memEffAddr
-    }.otherwise {
-      comp(0).result := loaded
-    }
+  when(lsu.io.comp.valid) {
+    comp(0) := lsu.io.comp
   }
 
   when(mduRespTake) {
@@ -579,38 +465,12 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     mdu.io.resp.ready := true.B
   }
 
-  io.dmem.req.valid      := false.B
-  io.dmem.req.bits.write := false.B
-  io.dmem.req.bits.addr  := 0.U
-  io.dmem.req.bits.wdata := 0.U
-  io.dmem.req.bits.wstrb := 0.U
-  io.dmem.resp.ready     := false.B
-
-  when(memState === memLoadReq) {
-    io.dmem.req.valid      := true.B
-    io.dmem.req.bits.write := false.B
-    io.dmem.req.bits.addr  := Cat(memEffAddr(31, 2), 0.U(2.W))
-  }.elsewhen(memState === memLoadRsp) {
-    io.dmem.resp.ready := true.B
-  }.elsewhen(memState === memStoReq) {
-    val st = rob(memIdx)
-    io.dmem.req.valid      := true.B
-    io.dmem.req.bits.write := true.B
-    io.dmem.req.bits.addr  := st.stAddr
-    io.dmem.req.bits.wdata := st.stData
-    io.dmem.req.bits.wstrb := st.stStrb
-  }.elsewhen(memState === memStoRsp) {
-    io.dmem.resp.ready := true.B
-  }
-
   // --- commit and trap combinational logic ---
   val headValid = headEntry.valid
   val headExc   = headValid && headEntry.exc
 
-  val storeFaultTrap =
-    memState === memStoRsp && io.dmem.resp.valid && io.dmem.resp.bits.fault &&
-      !headExc
-  val irqTake =
+  val storeFaultTrap = lsu.io.storeFault && !headExc
+  val irqTake        =
     csr.io.irq.valid && count === 0.U && !headExc && !branchFlush
 
   when(headExc) {
@@ -621,7 +481,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     trapEpc       := headEntry.pc
     trapInst      := headEntry.raw
   }.elsewhen(storeFaultTrap) {
-    val st = rob(memIdx)
+    val st = rob(lsu.io.storeIdx)
     trapValid     := true.B
     trapInterrupt := false.B
     trapCause     := TrapCause.StoreAccessFault.U
@@ -648,18 +508,13 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val commitCount = robUnit.io.commitCount
   val eHead1      = rob(headNext)
 
-  val storeCommitStart =
-    headStoreReady && memState === memIdle && !trapValid && !branchFlush
-
-  val storeRetire =
-    memState === memStoRsp && io.dmem.resp.valid && !io.dmem.resp.bits.fault &&
-      !trapValid
+  val storeRetire = lsu.io.storeRetire
 
   csr.io.instRetire := commitCount
 
   val fpCommit0     = canCommit0 && usesFpState(headEntry.info)
   val fpCommit1     = canCommit1 && usesFpState(eHead1.info)
-  val fpStoreCommit = storeRetire && usesFpState(rob(memIdx).info)
+  val fpStoreCommit = storeRetire && usesFpState(rob(lsu.io.storeIdx).info)
   csr.io.fpDirty := fpCommit0 || fpCommit1 || fpStoreCommit
   val fpFlagsValid0 = canCommit0 && headEntry.info.opClass === OpClass.fp
   val fpFlagsValid1 = canCommit1 && eHead1.info.opClass === OpClass.fp
@@ -794,7 +649,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val robSpace     = robDepth.U - count
   val dispatchBase =
     out0Valid && !serializeActive && !trapValid && !branchFlush &&
-      !csr.io.irq.valid && memState === memIdle && mduState === mduIdle
+      !csr.io.irq.valid && lsu.io.memIdle && mduState === mduIdle
   val disp1      = dispatchBase && robSpace >= 1.U
   val disp2      = disp1 && !firstSerial && secondEligible && robSpace >= 2.U
   val allocCount = Cat(0.U(1.W), disp1.asUInt) + Cat(0.U(1.W), disp2.asUInt)
@@ -899,7 +754,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     trace.trap      := true.B
     trace.interrupt := trapInterrupt
   }.elsewhen(storeRetire) {
-    val st = rob(memIdx)
+    val st = rob(lsu.io.storeIdx)
     trace.valid     := true.B
     trace.pc        := st.pc
     trace.inst      := st.inst
@@ -934,9 +789,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val stallRobFull    =
     out0Valid && robSpace === 0.U && !trapValid && !branchFlush
   val stallDependency = issueEnable && !sel0Valid && !serialAtHead &&
-    pendingPrefix(robDepth) && memState === memIdle && mduState === mduIdle
+    pendingPrefix(robDepth) && lsu.io.memIdle && mduState === mduIdle
   val stallSerial = serializeActive || serialAtHead
-  val stallMem    = memState =/= memIdle
+  val stallMem    = lsu.io.memBusy
   val stallMdu    = mduState =/= mduIdle
   if (p.Sim) {
     io.sim.get.trace                 := trace
@@ -960,40 +815,11 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   // --- memory/MDU/FPU state resets on trap ---
   when(trapValid) {
-    memState := memIdle
     mduState := mduIdle
     fpuState := fpuIdle
   }
 
   when(!trapValid) {
-    // Memory bus state machine.
-    when(memState === memIdle) {
-      when(storeCommitStart) {
-        memState := memStoReq
-        memIdx   := head
-      }.elsewhen(loadStart) {
-        memState   := memLoadReq
-        memIdx     := sel0Idx
-        memEffAddr := loadAddr
-      }
-    }.elsewhen(memState === memLoadReq) {
-      when(io.dmem.req.ready) {
-        memState := memLoadRsp
-      }
-    }.elsewhen(memState === memLoadRsp) {
-      when(io.dmem.resp.valid) {
-        memState := memIdle
-      }
-    }.elsewhen(memState === memStoReq) {
-      when(io.dmem.req.ready) {
-        memState := memStoRsp
-      }
-    }.elsewhen(memState === memStoRsp) {
-      when(io.dmem.resp.valid) {
-        memState := memIdle
-      }
-    }
-
     // MDU state machine.
     when(mduState === mduIdle) {
       when(mduStart) {
@@ -1030,15 +856,25 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.allocEntry0    := entry0
   robUnit.io.allocEntry1    := entry1
   robUnit.io.comp           := comp
-  robUnit.io.startValid     := loadStart || mduStart || fpuReqFire
-  robUnit.io.startIdx       := sel0Idx
-  robUnit.io.startFwdData   := Mux(loadStart, fwdData, 0.U)
-  robUnit.io.startFwdMask   := Mux(loadStart, fwdMask, 0.U)
+  robUnit.io.startValid     := lsu.io.startValid || mduStart || fpuReqFire
+  robUnit.io.startIdx       := Mux(lsu.io.startValid, lsu.io.startIdx, sel0Idx)
+  robUnit.io.startFwdData   := lsu.io.startFwdData
+  robUnit.io.startFwdMask   := lsu.io.startFwdMask
   robUnit.io.trapValid      := trapValid
   robUnit.io.trapPc         := csr.io.trapPc
   robUnit.io.branchFlush    := branchFlush
   robUnit.io.branchFlushIdx := branchFlushIdx
   robUnit.io.storeRetire    := storeRetire
-  robUnit.io.storeRetireIdx := memIdx
+  robUnit.io.storeRetireIdx := lsu.io.storeIdx
+
+  // --- LSU module wiring ---
+  io.dmem <> lsu.io.dmem
+  lsu.io.robEntries  := rob
+  lsu.io.head        := head
+  lsu.io.reqValid    := s0Load || s0Store
+  lsu.io.reqIsStore  := s0Store
+  lsu.io.reqIdx      := sel0Idx
+  lsu.io.trapValid   := trapValid
+  lsu.io.branchFlush := branchFlush
 
 }
