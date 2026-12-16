@@ -568,11 +568,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val laneCtrlP         = Wire(Vec(RobConfig.Depth, Bool()))
   val laneLoadP         = Wire(Vec(RobConfig.Depth, Bool()))
   val laneLsuP          = Wire(Vec(RobConfig.Depth, Bool()))
-  val laneMduP          = Wire(Vec(RobConfig.Depth, Bool()))
   val laneMduFastP      = Wire(Vec(RobConfig.Depth, Bool()))
   val laneMduSlowP      = Wire(Vec(RobConfig.Depth, Bool()))
   val laneFpP           = Wire(Vec(RobConfig.Depth, Bool()))
-  val laneOtherP        = Wire(Vec(RobConfig.Depth, Bool()))
 
   for (j <- 0 until RobConfig.Depth) {
     val e           = rob(j)
@@ -613,12 +611,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
     laneCtrlP(j)    := isCtrlClass(cls)
     laneLoadP(j)    := isLoad
     laneLsuP(j)     := isLoad || isStore
-    laneMduP(j)     := isMdu
     laneMduFastP(j) := isMdu && !e.info.funct3(2)
     laneMduSlowP(j) := isMdu && e.info.funct3(2)
     laneFpP(j)      := isFp
-    laneOtherP(j)   := !isFastCls && !isLoad && !isMdu && !isFp &&
-      cls =/= OpClass.csr && cls =/= OpClass.system
   }
 
   def rotRightConst(m: UInt, amt: Int): UInt =
@@ -652,11 +647,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val laneCtrl         = ageVec(laneCtrlP)
   val laneLoad         = ageVec(laneLoadP)
   val laneLsu          = ageVec(laneLsuP)
-  val laneMdu          = ageVec(laneMduP)
   val laneMduFast      = ageVec(laneMduFastP)
   val laneMduSlow      = ageVec(laneMduSlowP)
   val laneFp           = ageVec(laneFpP)
-  val laneOther        = ageVec(laneOtherP)
 
   val ctrlPrefix         = prefixBefore(ctrlCond)
   val storePendingPrefix = prefixBefore(storePendingCond)
@@ -680,7 +673,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
       } else {
         false.B
       }
-    val otherAllowed = base && laneOther(i) && !serialPrefix(i)
+    val otherAllowed =
+      base && laneLsu(i) && !laneLoad(i) && !serialPrefix(i)
     elig(i) := fastAllowed || loadAllowed || mduFastAllowed ||
       mduSlowAllowed || fpAllowed || otherAllowed
   }
@@ -698,8 +692,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val sel0Fast     = (firstElig & eligFastMask).orR
   val sel0Ctrl     = (firstElig & laneCtrl.asUInt).orR
   val sel0Lsu      = (firstElig & laneLsu.asUInt).orR
-  val sel0Mdu      = (firstElig & laneMdu.asUInt).orR
-  val sel0Fp       = (firstElig & laneFp.asUInt).orR
 
   val restFastMask    = eligFastMask & (eligFastMask - 1.U)
   val restNonCtrlFast = restFastMask & ~laneCtrl.asUInt
