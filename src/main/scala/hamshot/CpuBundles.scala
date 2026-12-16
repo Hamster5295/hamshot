@@ -10,7 +10,7 @@ class FetchReq extends Bundle {
 }
 
 class FetchResp extends Bundle {
-  val inst  = UInt(32.W)
+  val inst  = UInt(64.W)
   val fault = Bool()
 }
 

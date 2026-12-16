@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -38,9 +39,11 @@ struct Emulator {
   uint64_t branch_misses = 0;
   std::string error;
 
-  bool imem_pending = false;
-  uint32_t imem_data = 0;
-  bool imem_fault    = false;
+  struct ImemResp {
+    uint64_t data;
+    bool fault;
+  };
+  std::deque<ImemResp> imem_queue;
   bool dmem_pending  = false;
   uint32_t dmem_data = 0;
   bool dmem_fault    = false;
@@ -118,10 +121,10 @@ struct Emulator {
   void stepCycle(bool verbose) {
     top->clock = 0;
 
-    top->io_imem_req_ready       = !imem_pending;
-    top->io_imem_resp_valid      = imem_pending;
-    top->io_imem_resp_bits_inst  = imem_data;
-    top->io_imem_resp_bits_fault = imem_fault;
+    top->io_imem_req_ready       = imem_queue.size() < 4;
+    top->io_imem_resp_valid      = !imem_queue.empty();
+    top->io_imem_resp_bits_inst  = imem_queue.empty() ? 0 : imem_queue.front().data;
+    top->io_imem_resp_bits_fault = !imem_queue.empty() && imem_queue.front().fault;
 
     top->io_dmem_req_ready       = !dmem_pending;
     top->io_dmem_resp_valid      = dmem_pending;
@@ -191,16 +194,11 @@ struct Emulator {
       retired++;
     }
 
-    bool next_imem_pending  = imem_pending;
-    uint32_t next_imem_data = imem_data;
-    bool next_imem_fault    = imem_fault;
-    if (imem_resp_fire)
-      next_imem_pending = false;
+    ImemResp new_imem_resp{};
     if (imem_req_fire) {
       bool fault = false;
-      next_imem_data    = memory.fetch(top->io_imem_req_bits_addr, fault);
-      next_imem_fault   = fault;
-      next_imem_pending = true;
+      new_imem_resp.data  = memory.fetch(top->io_imem_req_bits_addr, fault);
+      new_imem_resp.fault = fault;
     }
 
     bool next_dmem_pending  = dmem_pending;
@@ -246,9 +244,10 @@ struct Emulator {
     }
 
     top->clock = 0;
-    imem_pending = next_imem_pending;
-    imem_data    = next_imem_data;
-    imem_fault   = next_imem_fault;
+    if (imem_resp_fire)
+      imem_queue.pop_front();
+    if (imem_req_fire)
+      imem_queue.push_back(new_imem_resp);
     dmem_pending = next_dmem_pending;
     dmem_data    = next_dmem_data;
     dmem_fault   = next_dmem_fault;

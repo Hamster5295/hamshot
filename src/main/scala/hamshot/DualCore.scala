@@ -3,6 +3,8 @@ package hamshot
 import chisel3._
 import chisel3.util._
 import hamshot.core.Alu
+import hamshot.core.BpuUpdate
+import hamshot.core.BranchPredictor
 import hamshot.core.CsrFile
 import hamshot.core.DualRegFile
 import hamshot.core.FetchInst
@@ -65,6 +67,9 @@ class RobEntry extends Bundle {
   val stData    = UInt(32.W)
   val stStrb    = UInt(4.W)
   val stEffAddr = UInt(32.W)
+
+  val fwdData = UInt(32.W)
+  val fwdMask = UInt(4.W)
 }
 
 class RatEntry extends Bundle {
@@ -78,6 +83,7 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   val robDepth = 16
 
   val fetchUnit = Module(new FetchUnit)
+  val bpu       = Module(new BranchPredictor)
   val regFile   = Module(new DualRegFile)
   val decoder0  = Module(new Decoder)
   val decoder1  = Module(new Decoder)
@@ -111,6 +117,11 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   val mduRsp   = 2.U(2.W)
   val mduState = RegInit(mduIdle)
   val mduIdx   = RegInit(0.U(4.W))
+
+  val bpuUpdate = WireDefault(0.U.asTypeOf(Valid(new BpuUpdate)))
+  bpu.io.query               := fetchUnit.io.bpuQuery
+  fetchUnit.io.bpuPrediction := bpu.io.prediction
+  bpu.io.update              := bpuUpdate
 
   val comp = Wire(Vec(2, new Completion))
   for (k <- 0 until 2) {
@@ -214,23 +225,26 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   val mretNow   = sysExecNow && headEntry.info.systemOp === SystemOp.mret
   val sysNopNow = sysExecNow && !mretNow
 
-  val issueEnable = !asyncResp && !serialAtHead
+  val storeRespHandshake = memState === memStoRsp && io.dmem.resp.valid
+  val issueEnable        = !asyncResp && !serialAtHead && !storeRespHandshake
 
   val ageIdx = Wire(Vec(robDepth, UInt(4.W)))
   for (i <- 0 until robDepth) {
     ageIdx(i) := addIdx(head, i.U(4.W))
   }
 
-  val ctrlPrefix    = Wire(Vec(robDepth + 1, Bool()))
-  val storePrefix   = Wire(Vec(robDepth + 1, Bool()))
-  val serialPrefix  = Wire(Vec(robDepth + 1, Bool()))
-  val pendingPrefix = Wire(Vec(robDepth + 1, Bool()))
-  val loadPrefix    = Wire(Vec(robDepth + 1, Bool()))
-  ctrlPrefix(0)    := false.B
-  storePrefix(0)   := false.B
-  serialPrefix(0)  := false.B
-  pendingPrefix(0) := false.B
-  loadPrefix(0)    := false.B
+  val ctrlPrefix         = Wire(Vec(robDepth + 1, Bool()))
+  val storePrefix        = Wire(Vec(robDepth + 1, Bool()))
+  val storePendingPrefix = Wire(Vec(robDepth + 1, Bool()))
+  val serialPrefix       = Wire(Vec(robDepth + 1, Bool()))
+  val pendingPrefix      = Wire(Vec(robDepth + 1, Bool()))
+  val loadPrefix         = Wire(Vec(robDepth + 1, Bool()))
+  ctrlPrefix(0)         := false.B
+  storePrefix(0)        := false.B
+  storePendingPrefix(0) := false.B
+  serialPrefix(0)       := false.B
+  pendingPrefix(0)      := false.B
+  loadPrefix(0)         := false.B
 
   val elig = Wire(Vec(robDepth, Bool()))
   for (i <- 0 until robDepth) {
@@ -241,7 +255,9 @@ class DualCore(implicit p: HamshotParameter) extends Module {
     val isMdu   = cls === OpClass.mdu
     ctrlPrefix(i + 1) := ctrlPrefix(i) ||
       (e.valid && !e.done && isCtrlClass(cls))
-    storePrefix(i + 1)  := storePrefix(i) || (e.valid && isStore)
+    storePrefix(i + 1)        := storePrefix(i) || (e.valid && isStore)
+    storePendingPrefix(i + 1) := storePendingPrefix(i) ||
+      (e.valid && isStore && !e.done)
     serialPrefix(i + 1) := serialPrefix(i) ||
       (e.valid && (e.exc || cls === OpClass.csr || cls === OpClass.system))
     pendingPrefix(i + 1) := pendingPrefix(i) || (e.valid && !e.done)
@@ -250,7 +266,7 @@ class DualCore(implicit p: HamshotParameter) extends Module {
     val base = e.valid && !e.done && !e.issued && !e.exc && sourcesReady(e)
     val fastAllowed = base && isFast(cls) && !serialPrefix(i)
     val loadAllowed = base && isLoad && !serialPrefix(i) &&
-      !ctrlPrefix(i) && !storePrefix(i) && memState === memIdle
+      !ctrlPrefix(i) && !storePendingPrefix(i) && memState === memIdle
     val mduAllowed = base && isMdu && !serialPrefix(i) &&
       !ctrlPrefix(i) && !storePrefix(i) && !pendingPrefix(i) &&
       !loadPrefix(i) && mduState === mduIdle
@@ -368,6 +384,29 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   }
   val storeData = e0.src2Val << Cat(storeAddr(1, 0), 0.U(3.W))
 
+  val loadWordAddr = Cat(loadAddr(31, 2), 0.U(2.W))
+  val loadDist     = (sel0Idx - head)(3, 0)
+  val fwdBytes     = Wire(Vec(4, UInt(8.W)))
+  val fwdBits      = Wire(Vec(4, Bool()))
+  for (bi <- 0 until 4) {
+    fwdBytes(bi) := 0.U
+    fwdBits(bi)  := false.B
+  }
+  for (i <- 0 until robDepth) {
+    val idx   = addIdx(head, i.U(4.W))
+    val st    = rob(idx)
+    val older = i.U(4.W) < loadDist && st.valid && st.done &&
+      st.info.opClass === OpClass.store && st.stAddr === loadWordAddr
+    for (bi <- 0 until 4) {
+      when(older && st.stStrb(bi)) {
+        fwdBits(bi)  := true.B
+        fwdBytes(bi) := st.stData(8 * bi + 7, 8 * bi)
+      }
+    }
+  }
+  val fwdData = Cat(fwdBytes(3), fwdBytes(2), fwdBytes(1), fwdBytes(0))
+  val fwdMask = Cat(fwdBits(3), fwdBits(2), fwdBits(1), fwdBits(0))
+
   val loadStart      = s0Load && loadAligned
   val loadMisal      = s0Load && !loadAligned
   val storeExecStart = s0Store && storeAligned
@@ -384,6 +423,19 @@ class DualCore(implicit p: HamshotParameter) extends Module {
       branchFlushIdx    := sel0Idx
       branchFlushTarget := nextPc0
     }
+    when(isCtrlClass(e0.info.opClass)) {
+      bpuUpdate.valid       := true.B
+      bpuUpdate.bits.pc     := e0.pc
+      bpuUpdate.bits.target := Mux(
+        e0.info.opClass === OpClass.branch,
+        e0.pc + e0.info.imm,
+        nextPc0,
+      )
+      bpuUpdate.bits.taken := ctrl0
+      bpuUpdate.bits.isCall := (e0.info.opClass === OpClass.jal || e0.info.opClass === OpClass.jalr) && e0.info.rd === 1.U
+      bpuUpdate.bits.isReturn := e0.info.opClass === OpClass.jalr &&
+        (e0.info.rs1 === 1.U || e0.info.rs1 === 5.U)
+    }
   }
   when(fast1Valid) {
     comp(1).valid  := true.B
@@ -394,6 +446,19 @@ class DualCore(implicit p: HamshotParameter) extends Module {
       branchFlush       := true.B
       branchFlushIdx    := sel1Idx
       branchFlushTarget := nextPc1
+    }
+    when(isCtrlClass(e1.info.opClass)) {
+      bpuUpdate.valid       := true.B
+      bpuUpdate.bits.pc     := e1.pc
+      bpuUpdate.bits.target := Mux(
+        e1.info.opClass === OpClass.branch,
+        e1.pc + e1.info.imm,
+        nextPc1,
+      )
+      bpuUpdate.bits.taken := ctrl1
+      bpuUpdate.bits.isCall := (e1.info.opClass === OpClass.jal || e1.info.opClass === OpClass.jalr) && e1.info.rd === 1.U
+      bpuUpdate.bits.isReturn := e1.info.opClass === OpClass.jalr &&
+        (e1.info.rs1 === 1.U || e1.info.rs1 === 5.U)
     }
   }
   when(loadMisal) {
@@ -422,9 +487,19 @@ class DualCore(implicit p: HamshotParameter) extends Module {
   }
 
   when(loadRespTake) {
-    val reqEntry = rob(memIdx)
-    val shifted  = io.dmem.resp.bits.rdata >> Cat(memEffAddr(1, 0), 0.U(3.W))
-    val loaded   = WireDefault(shifted)
+    val reqEntry    = rob(memIdx)
+    val mergedBytes = Wire(Vec(4, UInt(8.W)))
+    for (bi <- 0 until 4) {
+      mergedBytes(bi) := Mux(
+        reqEntry.fwdMask(bi),
+        reqEntry.fwdData(8 * bi + 7, 8 * bi),
+        io.dmem.resp.bits.rdata(8 * bi + 7, 8 * bi),
+      )
+    }
+    val merged =
+      Cat(mergedBytes(3), mergedBytes(2), mergedBytes(1), mergedBytes(0))
+    val shifted = merged >> Cat(memEffAddr(1, 0), 0.U(3.W))
+    val loaded  = WireDefault(shifted)
     switch(reqEntry.info.funct3) {
       is("b000".U)(loaded := Cat(Fill(24, shifted(7)), shifted(7, 0)))
       is("b001".U)(loaded := Cat(Fill(16, shifted(15)), shifted(15, 0)))
@@ -844,7 +919,9 @@ class DualCore(implicit p: HamshotParameter) extends Module {
       rob(tailNext) := entry1
     }
     when(loadStart) {
-      rob(sel0Idx).issued := true.B
+      rob(sel0Idx).issued  := true.B
+      rob(sel0Idx).fwdData := fwdData
+      rob(sel0Idx).fwdMask := fwdMask
     }
     when(mduStart) {
       rob(sel0Idx).issued := true.B

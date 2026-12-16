@@ -21,316 +21,200 @@ class FetchRedirect extends Bundle {
   val pc = UInt(32.W)
 }
 
+class Halfword extends Bundle {
+  val data  = UInt(16.W)
+  val fault = Bool()
+}
+
+class FetchMeta extends Bundle {
+  val epoch = UInt(4.W)
+  val skip  = UInt(3.W)
+}
+
 class FetchUnitIO extends Bundle {
-  val imem     = new FetchPort
-  val redirect = Flipped(Valid(new FetchRedirect))
-  val out      = Output(Vec(2, new FetchInst))
-  val outValid = Output(Vec(2, Bool()))
-  val pop      = Input(UInt(2.W))
+  val imem          = new FetchPort
+  val redirect      = Flipped(Valid(new FetchRedirect))
+  val out           = Output(Vec(2, new FetchInst))
+  val outValid      = Output(Vec(2, Bool()))
+  val pop           = Input(UInt(2.W))
+  val bpuQuery      = Output(Vec(2, new BpuQuery))
+  val bpuPrediction = Input(Vec(2, new BpuPrediction))
 }
 
 class FetchUnit(implicit p: HamshotParameter) extends Module {
   val io = IO(new FetchUnitIO)
 
-  object FState extends ChiselEnum {
-    val idle, waitReq0, waitResp0, align, waitReq1, waitResp1, halted = Value
-  }
+  val hwEntries = RegInit(VecInit(Seq.fill(16)(0.U.asTypeOf(new Halfword))))
+  val hwHead    = RegInit(0.U(4.W))
+  val hwTail    = RegInit(0.U(4.W))
+  val hwCount   = RegInit(0.U(5.W))
 
-  import FState._
+  val metaEntries = RegInit(VecInit(Seq.fill(4)(0.U.asTypeOf(new FetchMeta))))
+  val metaHead    = RegInit(0.U(2.W))
+  val metaTail    = RegInit(0.U(2.W))
+  val metaCount   = RegInit(0.U(3.W))
 
-  val state = RegInit(idle)
-
-  val fetchPc         = RegInit(p.resetVector.U(32.W))
-  val wordReg         = RegInit(0.U(32.W))
-  val redirectPending = RegInit(false.B)
-  val redirectTarget  = RegInit(0.U(32.W))
-
-  val entries = RegInit(VecInit(Seq.fill(4)(0.U.asTypeOf(new FetchInst))))
-  val qHead   = RegInit(0.U(2.W))
-  val qTail   = RegInit(0.U(2.W))
-  val qCount  = RegInit(0.U(3.W))
+  val liveOutstanding = RegInit(0.U(3.W))
+  val epoch           = RegInit(0.U(4.W))
+  val streamPc        = RegInit(p.resetVector.U(32.W))
+  val nextReqAddr     = RegInit((p.resetVector & ~BigInt(7)).U(32.W))
+  val nextReqSkip     = RegInit(0.U(3.W))
+  val haltFetch       = RegInit(false.B)
 
   val rvc0 = Module(new RvcExpander)
   val rvc1 = Module(new RvcExpander)
-  rvc0.io.inst := wordReg(15, 0)
-  rvc1.io.inst := wordReg(31, 16)
 
-  val popCount = io.pop
-  val postPop  = qCount - popCount
-  val freeOne  = postPop <= 3.U
-  val freeTwo  = postPop <= 2.U
+  // Fetch packet request pipeline.
+  val reqSpace = metaCount < 4.U &&
+    (hwCount + Cat(liveOutstanding, 0.U(2.W)) + 4.U) <= 16.U
+  val requestPossible = reqSpace && !haltFetch && !io.redirect.valid
+  io.imem.req.valid     := requestPossible
+  io.imem.req.bits.addr := nextReqAddr
 
-  val head1Idx = Mux(qHead === "b11".U(2.W), 0.U(2.W), qHead + 1.U)
+  io.imem.resp.ready := metaCount =/= 0.U
 
-  io.out(0)      := entries(qHead)
-  io.out(1)      := entries(head1Idx)
-  io.outValid(0) := qCount =/= 0.U && !io.redirect.valid
-  io.outValid(1) := qCount > 1.U && !io.redirect.valid
+  val reqFire     = requestPossible && io.imem.req.ready
+  val respFire    = io.imem.resp.valid && io.imem.resp.ready
+  val metaFront   = metaEntries(metaHead)
+  val respCurrent = respFire && metaFront.epoch === epoch
+  val respAppend  = respCurrent && !io.redirect.valid
+  val addCount    = Mux(respAppend, 4.U - metaFront.skip, 0.U(3.W))
 
-  io.imem.req.valid     := false.B
-  io.imem.req.bits.addr := Cat(fetchPc(31, 2), 0.U(2.W))
-  io.imem.resp.ready    := false.B
-
-  val enqValid0 = WireDefault(false.B)
-  val enqValid1 = WireDefault(false.B)
-  val enq0      = WireDefault(0.U.asTypeOf(new FetchInst))
-  val enq1      = WireDefault(0.U.asTypeOf(new FetchInst))
-
-  def makeInst(
-      pcV:    UInt,
-      instV:  UInt,
-      rawV:   UInt,
-      lenV:   UInt,
-      legalV: Bool,
-      faultV: Bool,
-      causeV: UInt,
-      tvalV:  UInt,
-  ): FetchInst = {
-    val result = Wire(new FetchInst)
-    result.pc         := pcV
-    result.inst       := instV
-    result.raw        := rawV
-    result.len        := lenV
-    result.legal      := legalV
-    result.fault      := faultV
-    result.faultCause := causeV
-    result.faultTval  := tvalV
-    result
-  }
-
-  switch(state) {
-    is(idle) {
-      when(redirectPending) {
-        fetchPc         := redirectTarget
-        redirectPending := false.B
-      }.elsewhen(!io.redirect.valid && freeOne) {
-        when(fetchPc(0)) {
-          enqValid0 := true.B
-          enq0      := makeInst(
-            fetchPc,
-            0.U,
-            0.U,
-            2.U,
-            false.B,
-            true.B,
-            0.U,
-            fetchPc,
-          )
-          state := halted
-        }.otherwise {
-          state := waitReq0
-        }
-      }
-    }
-
-    is(waitReq0) {
-      io.imem.req.valid     := true.B
-      io.imem.req.bits.addr := Cat(fetchPc(31, 2), 0.U(2.W))
-      when(io.imem.req.ready) {
-        state := waitResp0
-      }
-    }
-
-    is(waitResp0) {
-      io.imem.resp.ready := true.B
-      when(io.imem.resp.valid) {
-        when(redirectPending) {
-          fetchPc         := redirectTarget
-          redirectPending := false.B
-          state           := idle
-        }.otherwise {
-          wordReg := io.imem.resp.bits.inst
-          when(io.imem.resp.bits.fault) {
-            enqValid0 := true.B
-            enq0      := makeInst(
-              fetchPc,
-              0.U,
-              0.U,
-              2.U,
-              false.B,
-              true.B,
-              1.U,
-              fetchPc,
-            )
-            state := halted
-          }.otherwise {
-            state := align
-          }
-        }
-      }
-    }
-
-    is(align) {
-      when(redirectPending) {
-        fetchPc         := redirectTarget
-        redirectPending := false.B
-        state           := idle
-      }.elsewhen(!io.redirect.valid) {
-        val lowCompressed  = wordReg(1, 0) =/= "b11".U
-        val highCompressed = wordReg(17, 16) =/= "b11".U
-
-        when(!fetchPc(1)) {
-          when(lowCompressed) {
-            when(highCompressed && freeTwo) {
-              enqValid0 := true.B
-              enqValid1 := true.B
-              enq0      := makeInst(
-                fetchPc,
-                rvc0.io.expanded,
-                wordReg(15, 0),
-                2.U,
-                rvc0.io.legal,
-                false.B,
-                0.U,
-                0.U,
-              )
-              enq1 := makeInst(
-                fetchPc + 2.U,
-                rvc1.io.expanded,
-                wordReg(31, 16),
-                2.U,
-                rvc1.io.legal,
-                false.B,
-                0.U,
-                0.U,
-              )
-              fetchPc := fetchPc + 4.U
-              state   := idle
-            }.elsewhen(freeOne) {
-              enqValid0 := true.B
-              enq0      := makeInst(
-                fetchPc,
-                rvc0.io.expanded,
-                wordReg(15, 0),
-                2.U,
-                rvc0.io.legal,
-                false.B,
-                0.U,
-                0.U,
-              )
-              fetchPc := fetchPc + 2.U
-              state   := idle
-            }
-          }.elsewhen(freeOne) {
-            enqValid0 := true.B
-            enq0      := makeInst(
-              fetchPc,
-              wordReg,
-              wordReg,
-              4.U,
-              true.B,
-              false.B,
-              0.U,
-              0.U,
-            )
-            fetchPc := fetchPc + 4.U
-            state   := idle
-          }
-        }.otherwise {
-          when(highCompressed) {
-            when(freeOne) {
-              enqValid0 := true.B
-              enq0      := makeInst(
-                fetchPc,
-                rvc1.io.expanded,
-                wordReg(31, 16),
-                2.U,
-                rvc1.io.legal,
-                false.B,
-                0.U,
-                0.U,
-              )
-              fetchPc := fetchPc + 2.U
-              state   := idle
-            }
-          }.otherwise {
-            when(freeOne) {
-              state := waitReq1
-            }
-          }
-        }
-      }
-    }
-
-    is(waitReq1) {
-      io.imem.req.valid     := true.B
-      io.imem.req.bits.addr := Cat(fetchPc(31, 2), 0.U(2.W)) + 4.U
-      when(io.imem.req.ready) {
-        state := waitResp1
-      }
-    }
-
-    is(waitResp1) {
-      io.imem.resp.ready := true.B
-      when(io.imem.resp.valid) {
-        when(redirectPending) {
-          fetchPc         := redirectTarget
-          redirectPending := false.B
-          state           := idle
-        }.elsewhen(io.imem.resp.bits.fault) {
-          enqValid0 := true.B
-          enq0      := makeInst(
-            fetchPc,
-            0.U,
-            0.U,
-            2.U,
-            false.B,
-            true.B,
-            1.U,
-            fetchPc + 2.U,
-          )
-          state := halted
-        }.otherwise {
-          val raw = Cat(io.imem.resp.bits.inst(15, 0), wordReg(31, 16))
-          enqValid0 := true.B
-          enq0      := makeInst(
-            fetchPc,
-            raw,
-            raw,
-            4.U,
-            true.B,
-            false.B,
-            0.U,
-            0.U,
-          )
-          fetchPc := fetchPc + 4.U
-          state   := idle
-        }
-      }
-    }
-
-    is(halted) {
-      when(redirectPending) {
-        fetchPc         := redirectTarget
-        redirectPending := false.B
-        state           := idle
+  when(respAppend) {
+    for (j <- 0 until 4) {
+      when(j.U(3.W) >= metaFront.skip) {
+        val dst = (hwTail + (j.U(3.W) - metaFront.skip))(3, 0)
+        hwEntries(dst).data := Mux(
+          io.imem.resp.bits.fault,
+          0.U,
+          io.imem.resp.bits.inst(16 * j + 15, 16 * j),
+        )
+        hwEntries(dst).fault := io.imem.resp.bits.fault
       }
     }
   }
 
-  when(io.redirect.valid) {
-    redirectPending := true.B
-    redirectTarget  := io.redirect.bits.pc
-    enqValid0       := false.B
-    enqValid1       := false.B
-  }
+  // Halfword stream extraction: up to two instructions per cycle.
+  val h0 = hwEntries(hwHead)
+  val h1 = hwEntries((hwHead + 1.U)(3, 0))
+  val h2 = hwEntries((hwHead + 2.U)(3, 0))
+  val h3 = hwEntries((hwHead + 3.U)(3, 0))
 
-  val enqCount = Cat(0.U(1.W), enqValid0.asUInt) +
-    Cat(0.U(1.W), enqValid1.asUInt)
+  rvc0.io.inst := h0.data
 
-  when(io.redirect.valid) {
-    qHead  := 0.U
-    qTail  := 0.U
-    qCount := 0.U
+  val first32    = h0.data(1, 0) === "b11".U
+  val firstNeed  = Mux(first32, 2.U(3.W), 1.U(3.W))
+  val haveFirst  = hwCount >= firstNeed
+  val faultFirst = Mux(first32, h0.fault || h1.fault, h0.fault)
+
+  val secondData = Mux(first32, h2.data, h1.data)
+  rvc1.io.inst := secondData
+  val second32      = secondData(1, 0) === "b11".U
+  val secondHalfIdx = Mux(first32, 2.U(3.W), 1.U(3.W))
+  val secondNeed    = Mux(second32, 2.U(3.W), 1.U(3.W))
+  val haveSecond    = hwCount >= (secondHalfIdx + secondNeed)
+  val faultSecond   = Mux(
+    second32,
+    Mux(first32, h2.fault || h3.fault, h1.fault || h2.fault),
+    Mux(first32, h2.fault, h1.fault),
+  )
+
+  val firstLen  = Mux(first32, 4.U(4.W), 2.U(4.W))
+  val secondLen = Mux(second32, 4.U(4.W), 2.U(4.W))
+
+  val outValid0 = !io.redirect.valid && haveFirst
+  val outValid1 = outValid0 && !faultFirst && haveSecond
+  io.outValid(0) := outValid0
+  io.outValid(1) := outValid1
+
+  val out0 = WireDefault(0.U.asTypeOf(new FetchInst))
+  out0.pc := streamPc
+  when(!faultFirst) {
+    when(first32) {
+      out0.inst  := Cat(h1.data, h0.data)
+      out0.raw   := Cat(h1.data, h0.data)
+      out0.len   := 4.U
+      out0.legal := true.B
+    }.otherwise {
+      out0.inst  := rvc0.io.expanded
+      out0.raw   := h0.data
+      out0.len   := 2.U
+      out0.legal := rvc0.io.legal
+    }
   }.otherwise {
-    when(enqValid0) {
-      entries(qTail) := enq0
-      when(enqValid1) {
-        entries((qTail + 1.U)(1, 0)) := enq1
-      }
-    }
-    qHead  := (qHead + popCount)(1, 0)
-    qTail  := (qTail + enqCount)(1, 0)
-    qCount := postPop + enqCount
+    out0.fault      := true.B
+    out0.faultCause := 1.U
+    out0.faultTval  := streamPc
   }
+  io.out(0) := out0
+
+  val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
+  out1.pc := streamPc + firstLen
+  when(!faultSecond) {
+    when(second32) {
+      when(first32) {
+        out1.inst := Cat(h3.data, h2.data)
+        out1.raw  := Cat(h3.data, h2.data)
+      }.otherwise {
+        out1.inst := Cat(h2.data, h1.data)
+        out1.raw  := Cat(h2.data, h1.data)
+      }
+      out1.len   := 4.U
+      out1.legal := true.B
+    }.otherwise {
+      out1.inst  := rvc1.io.expanded
+      out1.raw   := Mux(first32, h2.data, h1.data)
+      out1.len   := 2.U
+      out1.legal := rvc1.io.legal
+    }
+  }.otherwise {
+    out1.fault      := true.B
+    out1.faultCause := 1.U
+    out1.faultTval  := streamPc + firstLen
+  }
+  io.out(1) := out1
+
+  io.bpuQuery(0).pc := streamPc
+  io.bpuQuery(1).pc := streamPc + firstLen
+
+  val pop0     = io.pop =/= 0.U && !io.redirect.valid
+  val pop1     = io.pop === 2.U && outValid1 && !io.redirect.valid
+  val popBytes = Mux(pop1, firstLen + secondLen, Mux(pop0, firstLen, 0.U(4.W)))
+  val popHalf  = popBytes >> 1
+  val nextHwCount = (hwCount - popHalf + addCount)(4, 0)
+
+  // Metadata FIFO and halfword FIFO updates.
+  when(reqFire) {
+    metaEntries(metaTail).epoch := epoch
+    metaEntries(metaTail).skip  := nextReqSkip
+    metaTail                    := (metaTail + 1.U)(1, 0)
+    nextReqAddr                 := (nextReqAddr + 8.U)(31, 0)
+    nextReqSkip                 := 0.U
+  }
+  when(respFire) {
+    metaHead := (metaHead + 1.U)(1, 0)
+  }
+  metaCount := metaCount - respFire.asUInt + reqFire.asUInt
+
+  when(io.redirect.valid) {
+    hwHead          := 0.U
+    hwTail          := 0.U
+    hwCount         := 0.U
+    streamPc        := io.redirect.bits.pc
+    nextReqAddr     := Cat(io.redirect.bits.pc(31, 3), 0.U(3.W))
+    nextReqSkip     := Cat(0.U(1.W), io.redirect.bits.pc(2, 1))
+    epoch           := epoch + 1.U
+    liveOutstanding := 0.U
+    haltFetch       := false.B
+  }.otherwise {
+    hwHead          := (hwHead + popHalf)(3, 0)
+    hwTail          := (hwTail + addCount)(3, 0)
+    hwCount         := nextHwCount
+    streamPc        := streamPc + popBytes
+    liveOutstanding := liveOutstanding + reqFire.asUInt - respCurrent.asUInt
+    when(respAppend && io.imem.resp.bits.fault) {
+      haltFetch := true.B
+    }
+  }
+
 }

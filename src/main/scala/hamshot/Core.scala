@@ -255,7 +255,7 @@ class Core(implicit p: HamshotParameter) extends Module {
   when(state === fetchResp) {
     io.imem.resp.ready := true.B
     when(io.imem.resp.valid) {
-      fetchWordReg := io.imem.resp.bits.inst
+      fetchWordReg := io.imem.resp.bits.inst(31, 0)
       instLegalReg := true.B
       when(io.imem.resp.bits.fault) {
         takeTrap  := true.B

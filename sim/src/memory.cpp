@@ -54,16 +54,16 @@ bool Memory::loadImage(const std::string &path, std::string &error) {
   return true;
 }
 
-uint32_t Memory::fetch(uint32_t addr, bool &fault) {
-  fault = !isRam(addr) || ((addr & 3u) != 0) || !isRam(addr + 3);
+uint64_t Memory::fetch(uint32_t addr, bool &fault) {
+  fault = !isRam(addr) || !isRam(addr + 7) || ((addr & 3u) != 0);
   if (fault)
     return 0;
 
   const auto offset = addr - kResetVector;
-  return static_cast<uint32_t>(ram_[offset]) |
-         (static_cast<uint32_t>(ram_[offset + 1]) << 8) |
-         (static_cast<uint32_t>(ram_[offset + 2]) << 16) |
-         (static_cast<uint32_t>(ram_[offset + 3]) << 24);
+  uint64_t value = 0;
+  for (int i = 0; i < 8; i++)
+    value |= static_cast<uint64_t>(ram_[offset + i]) << (8 * i);
+  return value;
 }
 
 uint32_t Memory::read(uint32_t addr, bool &fault) {

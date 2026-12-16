@@ -19,7 +19,7 @@ public:
   bool loadImage(const std::string &path, std::string &error);
   const std::vector<uint8_t> &ram() const { return ram_; }
 
-  uint32_t fetch(uint32_t addr, bool &fault);
+  uint64_t fetch(uint32_t addr, bool &fault);
   uint32_t read(uint32_t addr, bool &fault);
   bool write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
              int &result);
