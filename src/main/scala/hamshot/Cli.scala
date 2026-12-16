@@ -1,6 +1,6 @@
 package hamshot
 
-import circt.stage.ChiselStage
+import hammer._
 import java.io.File
 import scala.io.Source
 import toml.derivation.auto._
@@ -41,10 +41,10 @@ object Cli {
 
     println(p)
 
-    ChiselStage.emitSystemVerilogFile(
+    Export(
       new Hamshot(),
       Array("--target-dir", targetDir),
-      firtoolOpts = Array("--lowering-options=disallowLocalVariables"),
+      p.FirOpts.toArray,
     )
   }
 }

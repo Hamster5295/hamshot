@@ -1,0 +1,2 @@
+Sim = false
+FirOpts = ["--lowering-options=mitigateVivadoArrayIndexConstPropBug"]

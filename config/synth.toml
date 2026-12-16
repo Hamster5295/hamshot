@@ -1,1 +1,2 @@
 Sim = false
+FirOpts = ["--lowering-options=disallowLocalVariables"]

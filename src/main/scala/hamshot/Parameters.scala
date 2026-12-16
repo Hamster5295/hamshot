@@ -20,6 +20,9 @@ case class HamshotParameter(
 
     // Floating-point unit
     val Fpu: FpuParameters = FpuParameters(),
+
+    // Firtool options
+    val FirOpts: List[String] = List(),
 ) {
   require(XLEN == 32, "XLEN is limited to 32")
   require(AddrWidth == 32, "AddrWidth is limited to 32")
