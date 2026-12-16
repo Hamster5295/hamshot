@@ -37,6 +37,19 @@ struct Emulator {
   uint64_t cycles  = 0;
   uint64_t branches = 0;
   uint64_t branch_misses = 0;
+  uint64_t redirects = 0;
+  uint64_t issues = 0;
+  uint64_t dispatches = 0;
+  uint64_t stall_fetch_empty = 0;
+  uint64_t stall_rob_full = 0;
+  uint64_t stall_dependency = 0;
+  uint64_t stall_serial = 0;
+  uint64_t stall_mem = 0;
+  uint64_t stall_mdu = 0;
+  uint64_t imem_reqs = 0;
+  uint64_t imem_resps = 0;
+  uint64_t dmem_reqs = 0;
+  uint64_t dmem_resps = 0;
   std::string error;
 
   struct ImemResp {
@@ -141,6 +154,22 @@ struct Emulator {
       branches++;
     if (top->io_sim_stats_branchMiss)
       branch_misses++;
+    if (top->io_sim_stats_redirect)
+      redirects++;
+    issues += top->io_sim_stats_issue;
+    dispatches += top->io_sim_stats_dispatch;
+    if (top->io_sim_stats_stallFetchEmpty)
+      stall_fetch_empty++;
+    if (top->io_sim_stats_stallRobFull)
+      stall_rob_full++;
+    if (top->io_sim_stats_stallDependency)
+      stall_dependency++;
+    if (top->io_sim_stats_stallSerial)
+      stall_serial++;
+    if (top->io_sim_stats_stallMem)
+      stall_mem++;
+    if (top->io_sim_stats_stallMdu)
+      stall_mdu++;
 
     const bool imem_req_fire =
         top->io_imem_req_valid && top->io_imem_req_ready;
@@ -149,6 +178,14 @@ struct Emulator {
     const bool dmem_req_fire = top->io_dmem_req_valid && top->io_dmem_req_ready;
     const bool dmem_resp_fire =
         top->io_dmem_resp_valid && top->io_dmem_resp_ready;
+    if (imem_req_fire)
+      imem_reqs++;
+    if (imem_resp_fire)
+      imem_resps++;
+    if (dmem_req_fire)
+      dmem_reqs++;
+    if (dmem_resp_fire)
+      dmem_resps++;
 
     CommitRecord records[2];
     int num_records = 0;
@@ -415,6 +452,29 @@ uint64_t emu_cycles() { return emu->cycles; }
 uint64_t emu_retired() { return emu->retired; }
 uint64_t emu_branches() { return emu->branches; }
 uint64_t emu_branch_misses() { return emu->branch_misses; }
+EmuStats emu_stats() {
+  EmuStats stats{};
+  if (!emu)
+    return stats;
+  stats.cycles             = emu->cycles;
+  stats.retired            = emu->retired;
+  stats.branches           = emu->branches;
+  stats.branch_misses      = emu->branch_misses;
+  stats.redirects          = emu->redirects;
+  stats.issues             = emu->issues;
+  stats.dispatches         = emu->dispatches;
+  stats.stall_fetch_empty  = emu->stall_fetch_empty;
+  stats.stall_rob_full     = emu->stall_rob_full;
+  stats.stall_dependency   = emu->stall_dependency;
+  stats.stall_serial       = emu->stall_serial;
+  stats.stall_mem          = emu->stall_mem;
+  stats.stall_mdu          = emu->stall_mdu;
+  stats.imem_reqs          = emu->imem_reqs;
+  stats.imem_resps         = emu->imem_resps;
+  stats.dmem_reqs          = emu->dmem_reqs;
+  stats.dmem_resps         = emu->dmem_resps;
+  return stats;
+}
 bool emu_mem_mapped(uint32_t addr) { return emu->memory.debugMapped(addr); }
 uint8_t emu_read_mem(uint32_t addr) { return emu->memory.debugRead8(addr); }
 bool emu_write_mem(uint32_t addr, uint8_t value) {

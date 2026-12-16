@@ -16,6 +16,7 @@ struct Options {
   uint64_t max_cycles = 10000000;
   bool difftest       = true;
   bool verbose        = false;
+  bool stats          = false;
 };
 
 bool parseOptions(int argc, char **argv, Options &options) {
@@ -37,9 +38,11 @@ bool parseOptions(int argc, char **argv, Options &options) {
       options.difftest = false;
     } else if (arg == "--verbose") {
       options.verbose = true;
+    } else if (arg == "--stats") {
+      options.stats = true;
     } else if (arg == "--help") {
       std::printf("Usage: emu [-b<image>] [-n<cycles>] [-t<wave.fst>] "
-                  "[--no-diff] [--verbose]\n");
+                  "[--no-diff] [--verbose] [--stats]\n");
       return false;
     } else {
       std::fprintf(stderr, "Unknown argument: %s\n", arg.c_str());
@@ -49,13 +52,14 @@ bool parseOptions(int argc, char **argv, Options &options) {
   return true;
 }
 
-void printStats() {
-  const uint64_t retired = emu_retired();
-  const uint64_t cycles  = emu_cycles();
-  const uint64_t branches = emu_branches();
+void printStats(bool detailed) {
+  const EmuStats stats = emu_stats();
+  const uint64_t retired = stats.retired;
+  const uint64_t cycles  = stats.cycles;
   const double ipc = cycles ? static_cast<double>(retired) / cycles : 0.0;
-  const double miss_rate =
-      branches ? static_cast<double>(emu_branch_misses()) / branches : 0.0;
+  const double miss_rate = stats.branches
+      ? static_cast<double>(stats.branch_misses) / stats.branches
+      : 0.0;
   INFO("Simulation PASSED: %llu instructions in %llu cycles",
        static_cast<unsigned long long>(retired),
        static_cast<unsigned long long>(cycles));
@@ -63,8 +67,49 @@ void printStats() {
        static_cast<unsigned long long>(retired),
        static_cast<unsigned long long>(cycles), ipc);
   INFO("Branch miss: %llu / %llu = %.4f",
-       static_cast<unsigned long long>(emu_branch_misses()),
-       static_cast<unsigned long long>(branches), miss_rate);
+       static_cast<unsigned long long>(stats.branch_misses),
+       static_cast<unsigned long long>(stats.branches), miss_rate);
+  if (!detailed)
+    return;
+
+  const auto pct = [cycles](uint64_t v) {
+    return cycles ? 100.0 * static_cast<double>(v) / cycles : 0.0;
+  };
+  const auto perCycle = [cycles](uint64_t v) {
+    return cycles ? static_cast<double>(v) / cycles : 0.0;
+  };
+  INFO("Detailed performance stats:");
+  INFO("  Dispatch: %llu instructions (%.3f/cycle)",
+       static_cast<unsigned long long>(stats.dispatches),
+       perCycle(stats.dispatches));
+  INFO("  Issue:    %llu instructions (%.3f/cycle)",
+       static_cast<unsigned long long>(stats.issues),
+       perCycle(stats.issues));
+  INFO("  Branch:   %llu resolved, %llu misses, %llu redirects",
+       static_cast<unsigned long long>(stats.branches),
+       static_cast<unsigned long long>(stats.branch_misses),
+       static_cast<unsigned long long>(stats.redirects));
+  INFO("  Fetch:    %llu requests, %llu responses",
+       static_cast<unsigned long long>(stats.imem_reqs),
+       static_cast<unsigned long long>(stats.imem_resps));
+  INFO("  Memory:   %llu requests, %llu responses",
+       static_cast<unsigned long long>(stats.dmem_reqs),
+       static_cast<unsigned long long>(stats.dmem_resps));
+  INFO("  Stalls:   fetch-empty=%llu (%.1f%%), rob-full=%llu (%.1f%%)",
+       static_cast<unsigned long long>(stats.stall_fetch_empty),
+       pct(stats.stall_fetch_empty),
+       static_cast<unsigned long long>(stats.stall_rob_full),
+       pct(stats.stall_rob_full));
+  INFO("            dependency=%llu (%.1f%%), serial=%llu (%.1f%%)",
+       static_cast<unsigned long long>(stats.stall_dependency),
+       pct(stats.stall_dependency),
+       static_cast<unsigned long long>(stats.stall_serial),
+       pct(stats.stall_serial));
+  INFO("            mem-busy=%llu (%.1f%%), mdu-busy=%llu (%.1f%%)",
+       static_cast<unsigned long long>(stats.stall_mem),
+       pct(stats.stall_mem),
+       static_cast<unsigned long long>(stats.stall_mdu),
+       pct(stats.stall_mdu));
 }
 } // namespace
 
@@ -92,7 +137,7 @@ int main(int argc, char **argv) {
       emu_finish();
       return 1;
     }
-    printStats();
+    printStats(options.stats);
   } else {
     INFO("GDB Server running at %s", HOST);
     target_ops ops = gdb_get_ops();

@@ -857,13 +857,32 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val branchResolved = (fast0Valid && isCtrlClass(e0.info.opClass)) ||
     (fast1Valid && isCtrlClass(e1.info.opClass))
+  val issueCount =
+    Cat(0.U(1.W), sel0Valid.asUInt) + Cat(0.U(1.W), sel1Valid.asUInt)
+  val stallFetchEmpty = !out0Valid && !trapValid && !branchFlush
+  val stallRobFull    =
+    out0Valid && robSpace === 0.U && !trapValid && !branchFlush
+  val stallDependency = issueEnable && !sel0Valid && !serialAtHead &&
+    pendingPrefix(robDepth) && memState === memIdle && mduState === mduIdle
+  val stallSerial = serializeActive || serialAtHead
+  val stallMem    = memState =/= memIdle
+  val stallMdu    = mduState =/= mduIdle
   if (p.Sim) {
-    io.sim.get.trace            := trace
-    io.sim.get.state.pc         := archPc
-    io.sim.get.state.regs       := regFile.io.regs
-    io.sim.get.state.csrs       := csr.io.state
-    io.sim.get.stats.branch     := branchResolved
-    io.sim.get.stats.branchMiss := branchFlush
+    io.sim.get.trace                 := trace
+    io.sim.get.state.pc              := archPc
+    io.sim.get.state.regs            := regFile.io.regs
+    io.sim.get.state.csrs            := csr.io.state
+    io.sim.get.stats.branch          := branchResolved
+    io.sim.get.stats.branchMiss      := branchFlush
+    io.sim.get.stats.redirect        := branchFlush
+    io.sim.get.stats.issue           := issueCount
+    io.sim.get.stats.dispatch        := allocCount
+    io.sim.get.stats.stallFetchEmpty := stallFetchEmpty
+    io.sim.get.stats.stallRobFull    := stallRobFull
+    io.sim.get.stats.stallDependency := stallDependency
+    io.sim.get.stats.stallSerial     := stallSerial
+    io.sim.get.stats.stallMem        := stallMem
+    io.sim.get.stats.stallMdu        := stallMdu
   }
   io.imem <> fetchUnit.io.imem
 

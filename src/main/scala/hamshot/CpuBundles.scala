@@ -91,10 +91,29 @@ class SimState extends Bundle {
   val csrs = new CsrState
 }
 
-/** Single-cycle branches and branch-miss pulses for performance accounting. */
+/**
+  * Single-cycle performance event pulses and counts.
+  *
+  * `branch` pulses when a control instruction resolves; `branchMiss` and
+  * `redirect` pulse on a prediction mismatch that flushes the pipeline.
+  * `issue` and `dispatch` are the numbers of instructions issued and allocated
+  * in the cycle (0..2). Stall flags may overlap and count the cycles in which
+  * the named condition is present.
+  */
 class SimStats extends Bundle {
   val branch     = Bool()
   val branchMiss = Bool()
+  val redirect   = Bool()
+
+  val issue    = UInt(2.W)
+  val dispatch = UInt(2.W)
+
+  val stallFetchEmpty = Bool()
+  val stallRobFull    = Bool()
+  val stallDependency = Bool()
+  val stallSerial     = Bool()
+  val stallMem        = Bool()
+  val stallMdu        = Bool()
 }
 
 /**

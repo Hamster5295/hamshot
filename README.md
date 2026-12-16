@@ -21,6 +21,9 @@ make sim APP=dummy
 
 # Disable Spike difftest (enabled by default)
 make sim APP=dummy DIFF=0
+
+# Print detailed pipeline performance counters
+make sim APP=dummy STATS=1
 ```
 
 Generate an FST waveform at `sim/app/build/dummy/dummy.fst`:

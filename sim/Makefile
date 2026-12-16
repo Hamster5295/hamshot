@@ -21,6 +21,9 @@ endif
 ifdef VERBOSE
 SIMFLAGS += --verbose
 endif
+ifdef STATS
+SIMFLAGS += --stats
+endif
 
 LIB = lib
 LIB_LIST += libgdbstub.a libriscv.so

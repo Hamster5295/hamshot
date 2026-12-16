@@ -9,6 +9,26 @@ struct EmuRunOptions {
   bool verbose        = false;
 };
 
+struct EmuStats {
+  uint64_t cycles         = 0;
+  uint64_t retired        = 0;
+  uint64_t branches       = 0;
+  uint64_t branch_misses  = 0;
+  uint64_t redirects      = 0;
+  uint64_t issues         = 0;
+  uint64_t dispatches     = 0;
+  uint64_t stall_fetch_empty = 0;
+  uint64_t stall_rob_full    = 0;
+  uint64_t stall_dependency  = 0;
+  uint64_t stall_serial      = 0;
+  uint64_t stall_mem         = 0;
+  uint64_t stall_mdu         = 0;
+  uint64_t imem_reqs         = 0;
+  uint64_t imem_resps        = 0;
+  uint64_t dmem_reqs         = 0;
+  uint64_t dmem_resps        = 0;
+};
+
 bool emu_init(const std::string &trace_path, std::string &error);
 bool emu_load_image(const std::string &path, std::string &error);
 bool emu_enable_difftest(std::string &error);
@@ -33,6 +53,7 @@ uint64_t emu_cycles();
 uint64_t emu_retired();
 uint64_t emu_branches();
 uint64_t emu_branch_misses();
+EmuStats emu_stats();
 
 bool emu_mem_mapped(uint32_t addr);
 uint8_t emu_read_mem(uint32_t addr);
