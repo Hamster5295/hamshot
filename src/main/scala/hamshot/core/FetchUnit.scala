@@ -102,9 +102,12 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     inst(6, 0) === "b1100011".U || inst(6, 0) === "b1101111".U ||
       inst(6, 0) === "b1100111".U
 
-  // Fetch packet request pipeline.
-  val reqSpace = metaCount < 4.U &&
-    (hwCount + Cat(liveOutstanding, 0.U(2.W)) + 4.U) <= 16.U
+  // Fetch packet request pipeline. Each outstanding response can add up to
+  // four halfwords; widen the arithmetic explicitly so the projected occupancy
+  // cannot wrap in 5 bits.
+  val projectedHalfwords =
+    Cat(0.U(2.W), hwCount) + Cat(0.U(2.W), liveOutstanding, 0.U(2.W)) + 4.U
+  val reqSpace        = metaCount < 4.U && projectedHalfwords <= 16.U
   val requestPossible = reqSpace && !haltFetch && !io.redirect.valid
   io.imem.req.valid     := requestPossible
   io.imem.req.bits.addr := nextReqAddr
