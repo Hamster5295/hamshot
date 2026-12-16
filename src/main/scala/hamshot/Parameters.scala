@@ -16,6 +16,12 @@ case class HamshotParameter(
 
   val ResetValue: BigInt =
     BigInt(ResetVector.stripPrefix("0x").stripPrefix("x"), 16)
+
+  require(
+    ResetValue >= 0 && ResetValue < (BigInt(1) << XLEN),
+    "ResetVector out of range",
+  )
+  require((ResetValue & 1) == 0, "ResetVector must be 2-byte aligned")
 }
 
 case class TargetBufferParameters(
