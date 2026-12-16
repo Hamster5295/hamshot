@@ -1073,16 +1073,12 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       serializeActive := false.B
     }
 
-    when((canCommit0 && headEntry.nextPc =/= 0.U) ||
-      (canCommit1 && eHead1.nextPc =/= 0.U)) {
-      when(canCommit1) {
-        archPc := eHead1.nextPc
-      }.otherwise {
-        archPc := headEntry.nextPc
-      }
-    }
     when(storeRetire) {
       archPc := rob(memIdx).nextPc
+    }.elsewhen(canCommit1) {
+      archPc := eHead1.nextPc
+    }.elsewhen(canCommit0) {
+      archPc := headEntry.nextPc
     }
 
   }
