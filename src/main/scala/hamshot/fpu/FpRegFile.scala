@@ -3,7 +3,7 @@ package hamshot.fpu
 import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
-import hamshot.core.RegWrite
+import hamshot.core.rob.RegWrite
 
 class FpRegFileIO(implicit p: HamshotParameter) extends Bundle {
   val readAddr = Vec(6, Input(UInt(5.W)))

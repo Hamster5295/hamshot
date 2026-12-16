@@ -1,10 +1,9 @@
-package hamshot.core
+package hamshot.core.frontend
 
 import chisel3._
 import chisel3.util._
 import hamshot.FetchPort
 import hamshot.HamshotParameter
-import hamshot.isa.RvcExpander
 import hamshot.isa.TrapCause
 
 /** Expanded instruction emitted by the fetch unit. `len` is 2 or 4 bytes. */

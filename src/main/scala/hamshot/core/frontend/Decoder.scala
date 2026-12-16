@@ -1,8 +1,9 @@
-package hamshot.isa
+package hamshot.core.frontend
 
 import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
+import hamshot.isa._
 
 class DecoderIO(implicit p: HamshotParameter) extends Bundle {
   val inst = Input(UInt(32.W))

@@ -1,4 +1,4 @@
-package hamshot.isa
+package hamshot.core.frontend
 
 import chisel3._
 import chisel3.util._
