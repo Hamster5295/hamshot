@@ -265,7 +265,10 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val slot1Remains    = out1Valid && !consume1
   val stageEmptyAfter =
     !out0Valid || (consume0 && (!out1Valid || consume1))
-  val takeFetch = !redirectValid && stageEmptyAfter
+  val takeFetch   = !redirectValid && stageEmptyAfter
+  val shiftFetch  = !redirectValid && consume0 && slot1Remains
+  val fetchReady0 = takeFetch || shiftFetch
+  val fetchReady1 = takeFetch
 
   val earlyRas = WireDefault(0.U.asTypeOf(Vec(2, Valid(new BpuRasUpdate))))
   def rasCall(inst: UInt): Bool =
@@ -274,9 +277,9 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   def rasReturn(inst: UInt): Bool =
     inst(6, 0) === "b1100111".U &&
       (inst(19, 15) === 1.U || inst(19, 15) === 5.U)
-  val rasPop0 = fetchUnit.io.out(0).valid && takeFetch &&
+  val rasPop0 = fetchUnit.io.out(0).valid && fetchReady0 &&
     !fetchIn0.fault && fetchIn0.legal
-  val rasPop1 = rasPop0 && fetchUnit.io.out(1).valid &&
+  val rasPop1 = rasPop0 && fetchReady1 && fetchUnit.io.out(1).valid &&
     !fetchIn1.fault && fetchIn1.legal
   earlyRas(0).valid         := rasPop0
   earlyRas(0).bits.isCall   := rasCall(fetchIn0.inst)
@@ -288,8 +291,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   earlyRas(1).bits.retAddr  := fetchIn1.pc + fetchIn1.len
   bpu.io.rasUpdate          := earlyRas
 
-  fetchUnit.io.out(0).ready     := takeFetch
-  fetchUnit.io.out(1).ready     := takeFetch
+  fetchUnit.io.out(0).ready     := fetchReady0
+  fetchUnit.io.out(1).ready     := fetchReady1
   fetchUnit.io.redirect.valid   := redirectValid
   fetchUnit.io.redirect.bits.pc := Mux(
     io.trapValid,
@@ -310,6 +313,11 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     nextSlot1 := slot1
   }.elsewhen(slot1Remains) {
     nextSlot0 := slot1
+    when(fetchReady0 && fetchUnit.io.out(0).valid) {
+      nextSlot1.valid := true.B
+      nextSlot1.fetch := fetchIn0
+      nextSlot1.info  := fetchInfo0
+    }
   }.elsewhen(takeFetch) {
     when(fetchUnit.io.out(0).valid) {
       nextSlot0.valid := true.B

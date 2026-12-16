@@ -635,14 +635,13 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   val restFastMask    = eligFastMask & (eligFastMask - 1.U)
   val restNonCtrlFast = restFastMask & ~laneCtrl.asUInt
-  val nonCtrlFastMask = eligFastMask & ~laneCtrl.asUInt
   val eligLsuMask     = eligMask & laneLsu.asUInt
   val lsuCandMask     =
     Mux(sel0Lsu || sel0Ctrl, 0.U(RobConfig.Depth.W), eligLsuMask)
   val sel1CandMask = Mux(
     sel0Fast,
     Mux(sel0Ctrl, restNonCtrlFast, restFastMask),
-    nonCtrlFastMask,
+    eligFastMask,
   ) | lsuCandMask
   val sel1Valid   = sel0Valid && sel1CandMask.orR
   val sel1Off     = PriorityEncoder(sel1CandMask)
