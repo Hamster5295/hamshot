@@ -62,7 +62,6 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
 class FrontendSlot(implicit p: HamshotParameter) extends Bundle {
   val valid = Bool()
   val fetch = new FetchInst
-  val info  = new DecodeInfo
 }
 
 /**
@@ -97,10 +96,6 @@ class Frontend(implicit p: HamshotParameter) extends Module {
 
   val fetchIn0 = fetchUnit.io.out(0).bits
   val fetchIn1 = fetchUnit.io.out(1).bits
-  decoder0.io.inst := fetchIn0.inst
-  decoder1.io.inst := fetchIn1.inst
-  val fetchInfo0 = decoder0.io.info
-  val fetchInfo1 = decoder1.io.info
 
   val dispSlots = RegInit(
     VecInit(Seq.fill(2)(0.U.asTypeOf(new FrontendSlot))),
@@ -109,8 +104,13 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val slot1 = dispSlots(1)
   val f0    = slot0.fetch
   val f1    = slot1.fetch
-  val di0   = slot0.info
-  val di1   = slot1.info
+  decoder0.io.inst := f0.inst
+  decoder1.io.inst := f1.inst
+  val di0 = decoder0.io.info
+  val di1 = decoder1.io.info
+
+  def rawInst(f: FetchInst): UInt =
+    Mux(f.len === 4.U, f.inst, Cat(0.U(16.W), f.raw))
 
   def resolveSource(
       use:        Bool,
@@ -237,11 +237,14 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val out0Valid = slot0.valid
   val out1Valid = slot1.valid
   val fpEnabled = p.ExtF.B && io.csrMstatusFS =/= 0.U
-  def fpDecodeLegal(info: DecodeInfo): Bool = {
-    val rmOk = !info.rmUsed ||
-      Mux(info.rm === 7.U, io.csrFrm <= 4.U, info.rm <= 4.U)
-    !usesFpState(info) || (fpEnabled && rmOk)
-  }
+  def fpDecodeLegal(info: DecodeInfo): Bool =
+    if (!p.ExtF) {
+      true.B
+    } else {
+      val rmOk = !info.rmUsed ||
+        Mux(info.rm === 7.U, io.csrFrm <= 4.U, info.rm <= 4.U)
+      !usesFpState(info) || (fpEnabled && rmOk)
+    }
   val fpLegal0      = fpDecodeLegal(di0)
   val fpLegal1      = fpDecodeLegal(di1)
   val firstFetchExc = f0.fault || !f0.legal || !di0.legal || !fpLegal0
@@ -320,29 +323,17 @@ class Frontend(implicit p: HamshotParameter) extends Module {
       nextSlot1.valid            := true.B
       nextSlot1.fetch            := fetchIn0
       nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
-      nextSlot1.info             := fetchInfo0
-      if (!p.Sim) {
-        nextSlot1.fetch.inst := 0.U(32.W)
-      }
     }
   }.elsewhen(takeFetch) {
     when(fetchUnit.io.out(0).valid) {
       nextSlot0.valid            := true.B
       nextSlot0.fetch            := fetchIn0
       nextSlot0.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
-      nextSlot0.info             := fetchInfo0
-      if (!p.Sim) {
-        nextSlot0.fetch.inst := 0.U(32.W)
-      }
     }
     when(fetchUnit.io.out(1).valid) {
       nextSlot1.valid            := true.B
       nextSlot1.fetch            := fetchIn1
       nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(1)
-      nextSlot1.info             := fetchInfo1
-      if (!p.Sim) {
-        nextSlot1.fetch.inst := 0.U(32.W)
-      }
     }
   }
   dispSlots(0) := nextSlot0
@@ -383,7 +374,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     Mux(
       firstSysTrap,
       Mux(di0.systemOp === SystemOp.ebreak, f0.pc, 0.U),
-      f0.raw,
+      rawInst(f0),
     ),
   )
   entry0.src1Val     := src1_0.value
@@ -402,13 +393,13 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   entry0.fpSrc3Tag   := fpSrc3_0.tag
   entry0.predTaken   := f0.predTaken
   entry0.targetAddr  :=
-    Mux(di0.opClass === OpClass.csr, f0.raw, f0.predTarget)
+    Mux(di0.opClass === OpClass.csr, rawInst(f0), f0.predTarget)
   entry0.predBhtIndex := f0.predBhtIndex
   entry0.predRasPtr   := f0.predRasPtr
   entry0.exc          := firstExc
   entry0.cause        := Mux(
     f0.fault,
-    f0.faultCause,
+    TrapCause.InstructionAccessFault.U,
     Mux(
       firstSysTrap,
       Mux(
@@ -443,7 +434,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   entry1.fpSrc3Tag   := fpSrc3_1.tag
   entry1.predTaken   := f1.predTaken
   entry1.targetAddr  :=
-    Mux(di1.opClass === OpClass.csr, f1.raw, f1.predTarget)
+    Mux(di1.opClass === OpClass.csr, rawInst(f1), f1.predTarget)
   entry1.predBhtIndex := f1.predBhtIndex
   entry1.predRasPtr   := f1.predRasPtr
 

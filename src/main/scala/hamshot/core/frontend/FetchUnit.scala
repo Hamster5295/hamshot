@@ -4,17 +4,15 @@ import chisel3._
 import chisel3.util._
 import hamshot.FetchPort
 import hamshot.HamshotParameter
-import hamshot.isa.TrapCause
 
 /** Expanded instruction emitted by the fetch unit. `len` is 2 or 4 bytes. */
 class FetchInst(implicit p: HamshotParameter) extends Bundle {
-  val pc         = UInt(32.W)
-  val inst       = UInt(32.W)
-  val raw        = UInt(32.W)
-  val len        = UInt(3.W)
-  val legal      = Bool()
-  val fault      = Bool()
-  val faultCause = UInt(6.W)
+  val pc    = UInt(32.W)
+  val inst  = UInt(32.W)
+  val raw   = UInt(16.W)
+  val len   = UInt(3.W)
+  val legal = Bool()
+  val fault = Bool()
 
   val predTaken    = Bool()
   val predTarget   = UInt(32.W)
@@ -185,20 +183,18 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val out0 = WireDefault(0.U.asTypeOf(new FetchInst))
   out0.pc := streamPc
   when(!faultFirst) {
+    out0.raw := h0.data
     when(first32) {
       out0.inst  := Cat(h1.data, h0.data)
-      out0.raw   := Cat(h1.data, h0.data)
       out0.len   := 4.U
       out0.legal := true.B
     }.otherwise {
       out0.inst  := rvc0.io.expanded
-      out0.raw   := h0.data
       out0.len   := 2.U
       out0.legal := rvc0.io.legal
     }
   }.otherwise {
-    out0.fault      := true.B
-    out0.faultCause := TrapCause.InstructionAccessFault.U
+    out0.fault := true.B
   }
   io.out(0).bits      := out0
   io.bpuQuery(0).inst := out0.inst
@@ -206,25 +202,22 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
   out1.pc := streamPc + firstLen
   when(!faultSecond) {
+    out1.raw := secondData
     when(second32) {
       when(first32) {
         out1.inst := Cat(h3.data, h2.data)
-        out1.raw  := Cat(h3.data, h2.data)
       }.otherwise {
         out1.inst := Cat(h2.data, h1.data)
-        out1.raw  := Cat(h2.data, h1.data)
       }
       out1.len   := 4.U
       out1.legal := true.B
     }.otherwise {
       out1.inst  := rvc1.io.expanded
-      out1.raw   := Mux(first32, h2.data, h1.data)
       out1.len   := 2.U
       out1.legal := rvc1.io.legal
     }
   }.otherwise {
-    out1.fault      := true.B
-    out1.faultCause := TrapCause.InstructionAccessFault.U
+    out1.fault := true.B
   }
   io.out(1).bits      := out1
   io.bpuQuery(1).inst := out1.inst
