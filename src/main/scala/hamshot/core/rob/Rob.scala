@@ -137,8 +137,11 @@ class Rob(implicit p: HamshotParameter) extends Module {
   fpRegFile.io.write(1).bits.data := eHead1.result
 
   // RAT rebuild for branch flush.
-  val branchDist = (io.branchFlushIdx - head)(3, 0)
-  val survivors  = Cat(0.U(1.W), branchDist) + 1.U
+  val branchDist        = (io.branchFlushIdx - head)(3, 0)
+  val survivors         = Cat(0.U(1.W), branchDist) + 1.U
+  val serializeDist     = (serializeId - head)(3, 0)
+  val serializeSurvives =
+    serializeActive && serializeDist <= branchDist
 
   val ratFlushed =
     WireDefault(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
@@ -305,9 +308,11 @@ class Rob(implicit p: HamshotParameter) extends Module {
     }
   }.elsewhen(io.branchFlush) {
     val newTail = (io.branchFlushIdx + 1.U)(3, 0)
-    tail            := newTail
-    count           := survivors
-    serializeActive := false.B
+    tail  := newTail
+    count := survivors
+    when(!serializeSurvives) {
+      serializeActive := false.B
+    }
   }.otherwise {
     head := (head + commitCount)(3, 0)
     tail :=
@@ -320,8 +325,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     when(io.disp1 && io.firstSerial) {
       serializeActive := true.B
       serializeId     := tail
-    }
-    when((canCommit0 && head === serializeId) ||
+    }.elsewhen((canCommit0 && head === serializeId) ||
       (canCommit1 && headNext === serializeId)) {
       serializeActive := false.B
     }

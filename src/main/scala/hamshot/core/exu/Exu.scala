@@ -82,6 +82,14 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val issEntry0 = RegInit(0.U.asTypeOf(new RobEntry))
   val issEntry1 = RegInit(0.U.asTypeOf(new RobEntry))
 
+  val pendValid0 = RegInit(false.B)
+  val pendValid1 = RegInit(false.B)
+  val pendIdx0   = RegInit(0.U(4.W))
+  val pendIdx1   = RegInit(0.U(4.W))
+  val pendLsu0   = RegInit(false.B)
+  val pendMdu0   = RegInit(false.B)
+  val pendFp0    = RegInit(false.B)
+
   val bpuUpdate = WireDefault(0.U.asTypeOf(Valid(new BpuUpdate)))
 
   val comp = Wire(Vec(3, new Completion))
@@ -305,9 +313,13 @@ class Exu(implicit p: HamshotParameter) extends Module {
       (e0.info.opClass === OpClass.load ||
         e0.info.opClass === OpClass.store)) ||
       (issValid1 &&
-        (e1.info.opClass === OpClass.load || e1.info.opClass === OpClass.store))
-  val pipeMduBusy = issValid0 && e0.info.opClass === OpClass.mdu
-  val pipeFpBusy  = issValid0 && e0.info.opClass === OpClass.fp
+        (e1.info.opClass === OpClass.load ||
+          e1.info.opClass === OpClass.store)) ||
+      (pendValid0 && pendLsu0)
+  val pipeMduBusy =
+    (issValid0 && e0.info.opClass === OpClass.mdu) || (pendValid0 && pendMdu0)
+  val pipeFpBusy =
+    (issValid0 && e0.info.opClass === OpClass.fp) || (pendValid0 && pendFp0)
 
   val issueEnable =
     !stageHold && !serialAtHead && !io.lsuStoreRespHandshake && !io.trapValid &&
@@ -356,6 +368,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val laneFast         = Wire(Vec(RobConfig.Depth, Bool()))
   val laneCtrl         = Wire(Vec(RobConfig.Depth, Bool()))
   val laneLoad         = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneLsu          = Wire(Vec(RobConfig.Depth, Bool()))
   val laneMdu          = Wire(Vec(RobConfig.Depth, Bool()))
   val laneFp           = Wire(Vec(RobConfig.Depth, Bool()))
   val laneOther        = Wire(Vec(RobConfig.Depth, Bool()))
@@ -378,13 +391,17 @@ class Exu(implicit p: HamshotParameter) extends Module {
     pendingCond(i) := e.valid && !e.done
     loadCond(i)    := e.valid && !e.done && isLoad
 
-    val inIssuePipe = (issValid0 && idx === issIdx0) ||
-      (issValid1 && idx === issIdx1)
+    val inIssuePipe =
+      (issValid0 && idx === issIdx0) ||
+        (issValid1 && idx === issIdx1) ||
+        (pendValid0 && idx === pendIdx0) ||
+        (pendValid1 && idx === pendIdx1)
     laneBase(i) := e.valid && !e.done && !e.issued && !inIssuePipe &&
       !e.exc && sourcesReady(e)
     laneFast(i)  := isFastCls
     laneCtrl(i)  := isCtrlClass(cls)
     laneLoad(i)  := isLoad
+    laneLsu(i)   := isLoad || isStore
     laneMdu(i)   := isMdu
     laneFp(i)    := isFp
     laneOther(i) := !isFastCls && !isLoad && !isMdu && !isFp &&
@@ -419,9 +436,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val sel0Valid = issueEnable && eligMask.orR
   val sel0Off   = PriorityEncoder(eligMask)
   val sel0Idx   = wrapAdd(head, sel0Off, 4)
-  val sel0Entry = rob(sel0Idx)
   val sel0Fast  = laneFast(sel0Off)
   val sel0Ctrl  = laneCtrl(sel0Off)
+  val sel0Lsu   = laneLsu(sel0Off)
+  val sel0Mdu   = laneMdu(sel0Off)
+  val sel0Fp    = laneFp(sel0Off)
 
   val eligFast = Wire(Vec(RobConfig.Depth, Bool()))
   for (i <- 0 until RobConfig.Depth) {
@@ -432,7 +451,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val sel1Valid    = sel0Valid && sel0Fast && !sel0Ctrl && restFastMask.orR
   val sel1Off      = PriorityEncoder(restFastMask)
   val sel1Idx      = wrapAdd(head, sel1Off, 4)
-  val sel1Entry    = rob(sel1Idx)
+
+  val pendEntry0 = rob(pendIdx0)
+  val pendEntry1 = rob(pendIdx1)
 
   branchFlush := false.B
   when(!io.trapValid && flushNow) {
@@ -442,15 +463,25 @@ class Exu(implicit p: HamshotParameter) extends Module {
   }
 
   when(io.trapValid || branchFlush) {
-    issValid0 := false.B
-    issValid1 := false.B
+    issValid0  := false.B
+    issValid1  := false.B
+    pendValid0 := false.B
+    pendValid1 := false.B
   }.elsewhen(!stageHold) {
-    issValid0 := sel0Valid
-    issIdx0   := sel0Idx
-    issEntry0 := sel0Entry
-    issValid1 := sel1Valid
-    issIdx1   := sel1Idx
-    issEntry1 := sel1Entry
+    issValid0 := pendValid0
+    issIdx0   := pendIdx0
+    issEntry0 := pendEntry0
+    issValid1 := pendValid1
+    issIdx1   := pendIdx1
+    issEntry1 := pendEntry1
+
+    pendValid0 := sel0Valid
+    pendIdx0   := sel0Idx
+    pendLsu0   := sel0Lsu
+    pendMdu0   := sel0Mdu
+    pendFp0    := sel0Fp
+    pendValid1 := sel1Valid
+    pendIdx1   := sel1Idx
   }
 
   io.comp              := comp
