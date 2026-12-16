@@ -197,6 +197,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val headNext  = (head + 1.U)(3, 0)
   val tailNext  = (tail + 1.U)(3, 0)
 
+  val headStoreReady = headEntry.valid && headEntry.done && !headEntry.exc &&
+    headEntry.info.opClass === OpClass.store
+
   def isFast(op: OpClass.Type): Bool =
     op === OpClass.alu || op === OpClass.lui || op === OpClass.auipc ||
       op === OpClass.jal || op === OpClass.jalr || op === OpClass.branch
@@ -289,7 +292,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     val base = e.valid && !e.done && !e.issued && !e.exc && sourcesReady(e)
     val fastAllowed = base && isFast(cls) && !serialPrefix(i)
     val loadAllowed = base && isLoad && !serialPrefix(i) &&
-      !ctrlPrefix(i) && !storePendingPrefix(i) && memState === memIdle
+      !ctrlPrefix(i) && !storePendingPrefix(i) && !headStoreReady &&
+      memState === memIdle
     val mduAllowed = base && isMdu && !serialPrefix(i) &&
       !ctrlPrefix(i) && !storePrefix(i) && !pendingPrefix(i) &&
       !loadPrefix(i) && mduState === mduIdle
@@ -689,9 +693,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       eHead1.info.opClass =/= OpClass.store
 
   val storeCommitStart =
-    headValid && headEntry.done && !headEntry.exc &&
-      headEntry.info.opClass === OpClass.store &&
-      memState === memIdle && !trapValid && !branchFlush
+    headStoreReady && memState === memIdle && !trapValid && !branchFlush
 
   val storeRetire =
     memState === memStoRsp && io.dmem.resp.valid && !io.dmem.resp.bits.fault &&
@@ -1086,13 +1088,13 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   when(!trapValid) {
     // Memory bus state machine.
     when(memState === memIdle) {
-      when(loadStart) {
+      when(storeCommitStart) {
+        memState := memStoReq
+        memIdx   := head
+      }.elsewhen(loadStart) {
         memState   := memLoadReq
         memIdx     := sel0Idx
         memEffAddr := loadAddr
-      }.elsewhen(storeCommitStart) {
-        memState := memStoReq
-        memIdx   := head
       }
     }.elsewhen(memState === memLoadReq) {
       when(io.dmem.req.ready) {
