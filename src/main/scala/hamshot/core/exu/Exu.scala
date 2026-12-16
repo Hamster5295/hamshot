@@ -45,8 +45,13 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
 
 /**
   * Execution unit: dual ALU/control slots, MDU, FPU and the out-of-order issue
-  * selector over the ROB view. Completions are returned on three ports; load
-  * and store completions are produced by the LSU and merged at the core top.
+  * selector over the ROB view. Issue selection and execution are separated by a
+  * pipeline register: the selector chooses up to two ROB entries, captures their
+  * index/entry snapshot, and the ALU/MDU/FPU/load-store start logic executes
+  * them on the following cycle. Async memory/MDU/FPU responses stall the
+  * execution stage for that cycle so completion ports never collide.
+  * Completions are returned on three ports; load and store completions are
+  * produced by the LSU and merged at the core top.
   */
 class Exu(implicit p: HamshotParameter) extends Module {
   val io = IO(new ExuIO)
@@ -69,6 +74,13 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val fpuBusy  = 1.U(1.W)
   val fpuState = RegInit(fpuIdle)
   val fpuIdx   = RegInit(0.U(4.W))
+
+  val issValid0 = RegInit(false.B)
+  val issValid1 = RegInit(false.B)
+  val issIdx0   = RegInit(0.U(4.W))
+  val issIdx1   = RegInit(0.U(4.W))
+  val issEntry0 = RegInit(0.U.asTypeOf(new RobEntry))
+  val issEntry1 = RegInit(0.U.asTypeOf(new RobEntry))
 
   val bpuUpdate = WireDefault(0.U.asTypeOf(Valid(new BpuUpdate)))
 
@@ -169,82 +181,17 @@ class Exu(implicit p: HamshotParameter) extends Module {
     (headEntry.info.opClass === OpClass.csr ||
       headEntry.info.opClass === OpClass.system)
 
-  val issueEnable =
-    !asyncResp && !serialAtHead && !io.lsuStoreRespHandshake
+  // Execute stage (registered issue selection).
+  val e0 = issEntry0
+  val e1 = issEntry1
 
-  val ageIdx = Wire(Vec(RobConfig.Depth, UInt(4.W)))
-  for (i <- 0 until RobConfig.Depth) {
-    ageIdx(i) := wrapAdd(head, i.U(4.W), 4)
-  }
-
-  val ctrlPrefix         = Wire(Vec(RobConfig.Depth + 1, Bool()))
-  val storePrefix        = Wire(Vec(RobConfig.Depth + 1, Bool()))
-  val storePendingPrefix = Wire(Vec(RobConfig.Depth + 1, Bool()))
-  val serialPrefix       = Wire(Vec(RobConfig.Depth + 1, Bool()))
-  val pendingPrefix      = Wire(Vec(RobConfig.Depth + 1, Bool()))
-  val loadPrefix         = Wire(Vec(RobConfig.Depth + 1, Bool()))
-  ctrlPrefix(0)         := false.B
-  storePrefix(0)        := false.B
-  storePendingPrefix(0) := false.B
-  serialPrefix(0)       := false.B
-  pendingPrefix(0)      := false.B
-  loadPrefix(0)         := false.B
-
-  val elig = Wire(Vec(RobConfig.Depth, Bool()))
-  for (i <- 0 until RobConfig.Depth) {
-    val e       = rob(ageIdx(i))
-    val cls     = e.info.opClass
-    val isLoad  = cls === OpClass.load
-    val isStore = cls === OpClass.store
-    val isMdu   = cls === OpClass.mdu
-    val isFp    = cls === OpClass.fp
-    ctrlPrefix(i + 1) := ctrlPrefix(i) ||
-      (e.valid && !e.done && isCtrlClass(cls))
-    storePrefix(i + 1)        := storePrefix(i) || (e.valid && isStore)
-    storePendingPrefix(i + 1) := storePendingPrefix(i) ||
-      (e.valid && isStore && !e.done)
-    serialPrefix(i + 1) := serialPrefix(i) ||
-      (e.valid && (e.exc || cls === OpClass.csr || cls === OpClass.system))
-    pendingPrefix(i + 1) := pendingPrefix(i) || (e.valid && !e.done)
-    loadPrefix(i + 1)    := loadPrefix(i) || (e.valid && !e.done && isLoad)
-
-    val base = e.valid && !e.done && !e.issued && !e.exc && sourcesReady(e)
-    val fastAllowed = base && isFast(cls) && !serialPrefix(i)
-    val loadAllowed = base && isLoad && !serialPrefix(i) &&
-      !ctrlPrefix(i) && !storePendingPrefix(i) && !headStoreReady &&
-      io.lsuMemIdle
-    val mduAllowed = base && isMdu && !serialPrefix(i) &&
-      !ctrlPrefix(i) && !storePrefix(i) && !pendingPrefix(i) &&
-      !loadPrefix(i) && mduState === mduIdle
-    val fpAllowed = base && isFp && !serialPrefix(i) && !ctrlPrefix(i) &&
-      fpuState === fpuIdle
-    val otherAllowed = base && !isFast(cls) && !isLoad && !isMdu && !isFp &&
-      cls =/= OpClass.csr && cls =/= OpClass.system && !serialPrefix(i)
-    elig(i) := fastAllowed || loadAllowed || mduAllowed || fpAllowed ||
-      otherAllowed
-  }
-
-  val eligMask  = elig.asUInt
-  val sel0Valid = issueEnable && eligMask.orR
-  val sel0Off   = PriorityEncoder(eligMask)
-  val sel0Idx   = wrapAdd(head, sel0Off, 4)
-  val e0        = rob(sel0Idx)
-  val sel0Fast  = isFast(e0.info.opClass)
-  val sel0Ctrl  = isCtrlClass(e0.info.opClass)
-
-  val elig2 = Wire(Vec(RobConfig.Depth, Bool()))
-  for (i <- 0 until RobConfig.Depth) {
-    val e = rob(ageIdx(i))
-    elig2(i) := elig(i) && sel0Valid && sel0Fast && !sel0Ctrl &&
-      sel0Off =/= i.U(4.W) && isFast(e.info.opClass) &&
-      !(e.valid &&
-        (e.exc || e.info.opClass === OpClass.csr ||
-          e.info.opClass === OpClass.system))
-  }
-  val sel1Valid = sel0Valid && sel0Fast && !sel0Ctrl && elig2.asUInt.orR
-  val sel1Off   = PriorityEncoder(elig2.asUInt)
-  val sel1Idx   = wrapAdd(head, sel1Off, 4)
-  val e1        = rob(sel1Idx)
+  val stage0IsLoad     = issValid0 && e0.info.opClass === OpClass.load
+  val stageLoadBlocked = stage0IsLoad && (headStoreReady || !io.lsuMemIdle)
+  val stageHold        =
+    asyncResp || stageLoadBlocked || io.lsuStoreRespHandshake
+  val execEnable  = !stageHold
+  val stageValid0 = issValid0 && execEnable
+  val stageValid1 = issValid1 && execEnable
 
   val branchTaken0 =
     branchTaken(e0.info.funct3, alu0.io.equal, alu0.io.lt, alu0.io.ltu)
@@ -263,11 +210,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val (result1, nextPc1, ctrl1) =
     executeSlot(e1, alu1.io.result, branchTaken1)
 
-  val fast0Valid = sel0Valid && sel0Fast
-  val fast1Valid = sel1Valid
-  val s0Load     = sel0Valid && e0.info.opClass === OpClass.load
-  val s0Store    = sel0Valid && e0.info.opClass === OpClass.store
-  val s0Mdu      = sel0Valid && e0.info.opClass === OpClass.mdu
+  val fast0Valid = stageValid0 && isFast(e0.info.opClass)
+  val fast1Valid = stageValid1 && isFast(e1.info.opClass)
+  val s0Load     = stageValid0 && e0.info.opClass === OpClass.load
+  val s0Store    = stageValid0 && e0.info.opClass === OpClass.store
+  val s0Mdu      = stageValid0 && e0.info.opClass === OpClass.mdu
+  val s0Fp       = stageValid0 && e0.info.opClass === OpClass.fp
 
   val mispredict0 = fast0Valid && isCtrlClass(e0.info.opClass) &&
     (ctrl0 =/= e0.predTaken || (ctrl0 && nextPc0 =/= e0.predTarget))
@@ -275,7 +223,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
     (ctrl1 =/= e1.predTaken || (ctrl1 && nextPc1 =/= e1.predTarget))
 
   val mduStart = s0Mdu
-  val s0Fp     = sel0Valid && e0.info.opClass === OpClass.fp
 
   val fpRmResolved = Mux(e0.info.rm === 7.U, io.csrFrm, e0.info.rm)
   val fpStart      = s0Fp && fpuState === fpuIdle
@@ -290,28 +237,28 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val fpuReqFire = fpu.io.req.valid && fpu.io.req.ready
 
   io.lsuReqValid := s0Load || s0Store
-  io.lsuReqIdx   := sel0Idx
+  io.lsuReqIdx   := issIdx0
 
   when(fast0Valid) {
     comp(0).valid  := true.B
-    comp(0).idx    := sel0Idx
+    comp(0).idx    := issIdx0
     comp(0).result := result0
     comp(0).nextPc := nextPc0
     when(mispredict0) {
       branchFlush       := true.B
-      branchFlushIdx    := sel0Idx
+      branchFlushIdx    := issIdx0
       branchFlushTarget := nextPc0
     }
     updatePredictor(e0, ctrl0, nextPc0)
   }
   when(fast1Valid) {
     comp(1).valid  := true.B
-    comp(1).idx    := sel1Idx
+    comp(1).idx    := issIdx1
     comp(1).result := result1
     comp(1).nextPc := nextPc1
     when(mispredict1) {
       branchFlush       := true.B
-      branchFlushIdx    := sel1Idx
+      branchFlushIdx    := issIdx1
       branchFlushTarget := nextPc1
     }
     updatePredictor(e1, ctrl1, nextPc1)
@@ -349,21 +296,169 @@ class Exu(implicit p: HamshotParameter) extends Module {
     mdu.io.resp.ready := true.B
   }
 
+  // Issue selection stage.
+  val pipeLsuBusy =
+    (issValid0 &&
+      (e0.info.opClass === OpClass.load ||
+        e0.info.opClass === OpClass.store)) ||
+      (issValid1 &&
+        (e1.info.opClass === OpClass.load || e1.info.opClass === OpClass.store))
+  val pipeMduBusy = issValid0 && e0.info.opClass === OpClass.mdu
+  val pipeFpBusy  = issValid0 && e0.info.opClass === OpClass.fp
+
+  val issueEnable =
+    !stageHold && !serialAtHead && !io.lsuStoreRespHandshake && !io.trapValid
+
+  def prefixOr(v: Vec[Bool]): Vec[Bool] = {
+    var p = Wire(Vec(RobConfig.Depth, Bool()))
+    for (i <- 0 until RobConfig.Depth) {
+      p(i) := v(i)
+    }
+    for (shift <- Seq(1, 2, 4, 8)) {
+      val next = Wire(Vec(RobConfig.Depth, Bool()))
+      for (i <- 0 until RobConfig.Depth) {
+        next(i) := p(i)
+        if (i >= shift) {
+          next(i) := p(i) || p(i - shift)
+        }
+      }
+      p = next
+    }
+    p
+  }
+
+  def prefixBefore(v: Vec[Bool]): Vec[Bool] = {
+    val inclusive = prefixOr(v)
+    val out       = Wire(Vec(RobConfig.Depth, Bool()))
+    out(0) := false.B
+    for (i <- 1 until RobConfig.Depth) {
+      out(i) := inclusive(i - 1)
+    }
+    out
+  }
+
+  val ageIdx = Wire(Vec(RobConfig.Depth, UInt(4.W)))
+  for (i <- 0 until RobConfig.Depth) {
+    ageIdx(i) := wrapAdd(head, i.U(4.W), 4)
+  }
+
+  val ctrlCond         = Wire(Vec(RobConfig.Depth, Bool()))
+  val storeCond        = Wire(Vec(RobConfig.Depth, Bool()))
+  val storePendingCond = Wire(Vec(RobConfig.Depth, Bool()))
+  val serialCond       = Wire(Vec(RobConfig.Depth, Bool()))
+  val pendingCond      = Wire(Vec(RobConfig.Depth, Bool()))
+  val loadCond         = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneBase         = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneFast         = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneCtrl         = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneLoad         = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneMdu          = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneFp           = Wire(Vec(RobConfig.Depth, Bool()))
+  val laneOther        = Wire(Vec(RobConfig.Depth, Bool()))
+
+  for (i <- 0 until RobConfig.Depth) {
+    val idx       = ageIdx(i)
+    val e         = rob(idx)
+    val cls       = e.info.opClass
+    val isLoad    = cls === OpClass.load
+    val isStore   = cls === OpClass.store
+    val isMdu     = cls === OpClass.mdu
+    val isFp      = cls === OpClass.fp
+    val isFastCls = isFast(cls)
+    ctrlCond(i)         := e.valid && !e.done && isCtrlClass(cls)
+    storeCond(i)        := e.valid && isStore
+    storePendingCond(i) := e.valid && isStore && !e.done
+    serialCond(i)       := e.valid &&
+      (e.exc || cls === OpClass.csr ||
+        cls === OpClass.system)
+    pendingCond(i) := e.valid && !e.done
+    loadCond(i)    := e.valid && !e.done && isLoad
+
+    val inIssuePipe = (issValid0 && idx === issIdx0) ||
+      (issValid1 && idx === issIdx1)
+    laneBase(i) := e.valid && !e.done && !e.issued && !inIssuePipe &&
+      !e.exc && sourcesReady(e)
+    laneFast(i)  := isFastCls
+    laneCtrl(i)  := isCtrlClass(cls)
+    laneLoad(i)  := isLoad
+    laneMdu(i)   := isMdu
+    laneFp(i)    := isFp
+    laneOther(i) := !isFastCls && !isLoad && !isMdu && !isFp &&
+      cls =/= OpClass.csr && cls =/= OpClass.system
+  }
+
+  val ctrlPrefix         = prefixBefore(ctrlCond)
+  val storePrefix        = prefixBefore(storeCond)
+  val storePendingPrefix = prefixBefore(storePendingCond)
+  val serialPrefix       = prefixBefore(serialCond)
+  val pendingPrefix      = prefixBefore(pendingCond)
+  val loadPrefix         = prefixBefore(loadCond)
+
+  val elig = Wire(Vec(RobConfig.Depth, Bool()))
+  for (i <- 0 until RobConfig.Depth) {
+    val base        = laneBase(i)
+    val fastAllowed = base && laneFast(i) && !serialPrefix(i)
+    val loadAllowed = base && laneLoad(i) && !serialPrefix(i) &&
+      !ctrlPrefix(i) && !storePendingPrefix(i) && !headStoreReady &&
+      io.lsuMemIdle && !pipeLsuBusy
+    val mduAllowed = base && laneMdu(i) && !serialPrefix(i) &&
+      !ctrlPrefix(i) && !storePrefix(i) && !pendingPrefix(i) &&
+      !loadPrefix(i) && mduState === mduIdle && !pipeMduBusy
+    val fpAllowed = base && laneFp(i) && !serialPrefix(i) &&
+      !ctrlPrefix(i) && fpuState === fpuIdle && !pipeFpBusy
+    val otherAllowed = base && laneOther(i) && !serialPrefix(i)
+    elig(i) := fastAllowed || loadAllowed || mduAllowed || fpAllowed ||
+      otherAllowed
+  }
+
+  val eligMask  = elig.asUInt
+  val sel0Valid = issueEnable && eligMask.orR
+  val sel0Off   = PriorityEncoder(eligMask)
+  val sel0Idx   = wrapAdd(head, sel0Off, 4)
+  val sel0Entry = rob(sel0Idx)
+  val sel0Fast  = laneFast(sel0Off)
+  val sel0Ctrl  = laneCtrl(sel0Off)
+
+  val eligFast = Wire(Vec(RobConfig.Depth, Bool()))
+  for (i <- 0 until RobConfig.Depth) {
+    eligFast(i) := elig(i) && laneFast(i)
+  }
+  val eligFastMask = eligFast.asUInt
+  val restFastMask = eligFastMask & (eligFastMask - 1.U)
+  val sel1Valid    = sel0Valid && sel0Fast && !sel0Ctrl && restFastMask.orR
+  val sel1Off      = PriorityEncoder(restFastMask)
+  val sel1Idx      = wrapAdd(head, sel1Off, 4)
+  val sel1Entry    = rob(sel1Idx)
+
+  when(io.trapValid || branchFlush) {
+    issValid0 := false.B
+    issValid1 := false.B
+  }.elsewhen(!stageHold) {
+    issValid0 := sel0Valid
+    issIdx0   := sel0Idx
+    issEntry0 := sel0Entry
+    issValid1 := sel1Valid
+    issIdx1   := sel1Idx
+    issEntry1 := sel1Entry
+  }
+
   io.comp              := comp
   io.branchFlush       := branchFlush
   io.branchFlushIdx    := branchFlushIdx
   io.branchFlushTarget := branchFlushTarget
   io.bpuUpdate         := bpuUpdate
   io.startValid        := mduStart || fpuReqFire
-  io.startIdx          := sel0Idx
+  io.startIdx          := issIdx0
   io.mduIdle           := mduState === mduIdle
   io.asyncResp         := asyncResp
   io.issueCount        :=
-    Cat(0.U(1.W), sel0Valid.asUInt) + Cat(0.U(1.W), sel1Valid.asUInt)
+    Cat(0.U(1.W), (sel0Valid && !io.trapValid).asUInt) +
+      Cat(0.U(1.W), (sel1Valid && !io.trapValid).asUInt)
   io.branchResolved := (fast0Valid && isCtrlClass(e0.info.opClass)) ||
     (fast1Valid && isCtrlClass(e1.info.opClass))
   io.stallDependency := issueEnable && !sel0Valid && !serialAtHead &&
-    pendingPrefix(RobConfig.Depth) && io.lsuMemIdle && mduState === mduIdle
+    (pendingPrefix(RobConfig.Depth - 1) || pendingCond(RobConfig.Depth - 1)) &&
+    io.lsuMemIdle && mduState === mduIdle
   io.stallMdu := mduState =/= mduIdle
 
   when(io.trapValid) {
@@ -373,7 +468,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     when(mduState === mduIdle) {
       when(mduStart) {
         mduState := mduReq
-        mduIdx   := sel0Idx
+        mduIdx   := issIdx0
       }
     }.elsewhen(mduState === mduReq) {
       when(mdu.io.req.ready) {
@@ -388,7 +483,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     when(fpuState === fpuIdle) {
       when(fpuReqFire) {
         fpuState := fpuBusy
-        fpuIdx   := sel0Idx
+        fpuIdx   := issIdx0
       }
     }.elsewhen(fpuState === fpuBusy) {
       when(fpuRespTake) {
