@@ -18,7 +18,7 @@ NETLIST = $(SYN_DIR)/$(TOP).netlist.v
 DEFAULT_GOAL := all
 
 syn: $(NETLIST)
-$(NETLIST):
+$(NETLIST): $(VSRCS)
 	@rm -rf $(SYN_DIR)
 	@mkdir -p $(SYN_DIR)
 	@echo tcl script/syn.tcl $(TOP) $(PDK) $(PDK_DIR) \"$(VSRCS)\" $(NETLIST) | \
@@ -41,4 +41,4 @@ all: syn sta
 clean:
 	@rm -rf build $(REPORT_DIR)
 
-.PHONY: syn sta all clean $(NETLIST)
+.PHONY: syn sta all clean

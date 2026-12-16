@@ -116,7 +116,80 @@ if {[llength $reg_data_pins] > 0} {
   report_checks -path_delay max -to $reg_data_pins -format full_clock_expanded -digits 4 > $RESULT_DIR/timing.max.rpt
 }
 
-report_power -digits 4 > $RESULT_DIR/power.rpt
+# OpenSTA 2.0.17's aggregate report_power can abort on a NaN cell power.
+# Fall back to summing the per-instance report so the flow still emits a
+# usable power summary.
+proc sum_power_report {path} {
+  set internal 0.0
+  set switching 0.0
+  set leakage 0.0
+  set total 0.0
+  set count 0
+  set fh [open $path r]
+  while {[gets $fh line] >= 0} {
+    set fields [regexp -all -inline {\S+} $line]
+    if {[llength $fields] < 5} {
+      continue
+    }
+    set ok 1
+    foreach field [lrange $fields 0 3] {
+      if {![regexp {^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$} $field]} {
+        set ok 0
+        break
+      }
+    }
+    if {!$ok} {
+      continue
+    }
+    set internal  [expr {$internal + [lindex $fields 0]}]
+    set switching [expr {$switching + [lindex $fields 1]}]
+    set leakage   [expr {$leakage + [lindex $fields 2]}]
+    set total     [expr {$total + [lindex $fields 3]}]
+    incr count
+  }
+  close $fh
+  return [list $count $internal $switching $leakage $total]
+}
+
+set pwr_tmp "$RESULT_DIR/power.instances.tmp"
+set pwr_complete 1
+if {[catch {report_power -instances [get_cells *] -digits 4 > $pwr_tmp} pwr_err]} {
+  set pwr_complete 0
+  puts "Warning: OpenSTA per-instance power report stopped early: $pwr_err"
+}
+lassign [sum_power_report $pwr_tmp] pwr_count pwr_int pwr_sw pwr_leak pwr_total
+file delete -force $pwr_tmp
+
+set reg_tmp "$RESULT_DIR/power.registers.tmp"
+set reg_complete 1
+if {[catch {report_power -instances [all_registers] -digits 4 > $reg_tmp} reg_err]} {
+  set reg_complete 0
+  puts "Warning: OpenSTA register power report stopped early: $reg_err"
+}
+lassign [sum_power_report $reg_tmp] reg_count reg_int reg_sw reg_leak reg_total
+file delete -force $reg_tmp
+set comb_int  [expr {$pwr_int - $reg_int}]
+set comb_sw   [expr {$pwr_sw - $reg_sw}]
+set comb_leak [expr {$pwr_leak - $reg_leak}]
+set comb_total [expr {$pwr_total - $reg_total}]
+
+set pwr_fh [open $RESULT_DIR/power.rpt w]
+puts $pwr_fh "Group                  Internal  Switching    Leakage      Total"
+puts $pwr_fh "                          Power      Power      Power      Power"
+puts $pwr_fh "----------------------------------------------------------------"
+puts $pwr_fh [format "Sequential         %.4e %.4e %.4e %.4e  (%d cells)" \
+  $reg_int $reg_sw $reg_leak $reg_total $reg_count]
+puts $pwr_fh [format "Combinational      %.4e %.4e %.4e %.4e  (%d cells)" \
+  $comb_int $comb_sw $comb_leak $comb_total [expr {$pwr_count - $reg_count}]]
+puts $pwr_fh "----------------------------------------------------------------"
+puts $pwr_fh [format "Total              %.4e %.4e %.4e %.4e  (%d cells)" \
+  $pwr_int $pwr_sw $pwr_leak $pwr_total $pwr_count]
+if {!$pwr_complete || !$reg_complete} {
+  puts $pwr_fh ""
+  puts $pwr_fh "Note: OpenSTA per-instance report stopped early on a NaN cell power."
+  puts $pwr_fh "      Totals sum the reported cells only."
+}
+close $pwr_fh
 
 set summary [open $RESULT_DIR/sta.rpt w]
 puts $summary "OpenSTA summary for $DESIGN"
