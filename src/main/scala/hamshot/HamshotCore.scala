@@ -135,7 +135,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   csrReadAddr := Mux(
     serialAtHead && headEntry.info.opClass === OpClass.csr,
-    headEntry.inst(31, 20),
+    headEntry.targetAddr(31, 20),
     0.U,
   )
   csr.io.readAddr := csrReadAddr
@@ -188,9 +188,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     csrPendingResult := csrOld
     csrPendingNextPc := headEntry.pc + headEntry.len
     csrPendingExc    := !csrLegal
-    csrPendingTval   := headEntry.inst
+    csrPendingTval   := headEntry.targetAddr
     csrPendingWrite  := csrLegal && csrDoWrite
-    csrPendingAddr   := headEntry.inst(31, 20)
+    csrPendingAddr   := headEntry.targetAddr(31, 20)
     csrPendingData   := csrNew
   }
   when(mretNow) {

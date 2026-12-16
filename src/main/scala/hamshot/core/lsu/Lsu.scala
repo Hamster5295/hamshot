@@ -91,13 +91,13 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val memFwdData  = RegInit(0.U(32.W))
   val memFwdMask  = RegInit(0.U(4.W))
 
-  val lqDepth   = 8
+  val lqDepth   = 4
   val lqEntries = RegInit(
     VecInit(Seq.fill(lqDepth)(0.U.asTypeOf(new LoadQueueEntry))),
   )
-  val lqHead  = RegInit(0.U(3.W))
-  val lqTail  = RegInit(0.U(3.W))
-  val lqCount = RegInit(0.U(4.W))
+  val lqHead  = RegInit(0.U(2.W))
+  val lqTail  = RegInit(0.U(2.W))
+  val lqCount = RegInit(0.U(3.W))
   val lqEmpty = lqCount === 0.U
   val lqFull  = lqCount === lqDepth.U
 
@@ -387,10 +387,10 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   }.otherwise {
     when(lqPush) {
       lqEntries(lqTail) := lqPushEntry
-      lqTail            := (lqTail + 1.U)(2, 0)
+      lqTail            := (lqTail + 1.U)(1, 0)
     }
     when(lqPop) {
-      lqHead := (lqHead + 1.U)(2, 0)
+      lqHead := (lqHead + 1.U)(1, 0)
     }
     lqCount := lqCount + lqPush.asUInt - lqPop.asUInt
   }

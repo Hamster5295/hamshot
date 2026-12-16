@@ -362,7 +362,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   entry0.valid     := true.B
   entry0.done      := false.B
   entry0.pc        := f0.pc
-  entry0.inst      := f0.inst
+  entry0.inst      := (if (p.Sim) f0.inst else 0.U(32.W))
   entry0.len       := f0.len
   entry0.info      := di0
   entry0.src1Ready := src1_0.ready
@@ -376,22 +376,23 @@ class Frontend(implicit p: HamshotParameter) extends Module {
       f0.raw,
     ),
   )
-  entry0.src1Val      := src1_0.value
-  entry0.result       := initialTval
-  entry0.src2Val      := src2_0.value
-  entry0.src1Tag      := src1_0.tag
-  entry0.src2Tag      := src2_0.tag
-  entry0.fpSrc1Ready  := fpSrc1_0.ready
-  entry0.fpSrc2Ready  := fpSrc2_0.ready
-  entry0.fpSrc3Ready  := fpSrc3_0.ready
-  entry0.fpSrc1Val    := fpSrc1_0.value
-  entry0.fpSrc2Val    := fpSrc2_0.value
-  entry0.fpSrc3Val    := fpSrc3_0.value
-  entry0.fpSrc1Tag    := fpSrc1_0.tag
-  entry0.fpSrc2Tag    := fpSrc2_0.tag
-  entry0.fpSrc3Tag    := fpSrc3_0.tag
-  entry0.predTaken    := f0.predTaken
-  entry0.targetAddr   := f0.predTarget
+  entry0.src1Val     := src1_0.value
+  entry0.result      := initialTval
+  entry0.src2Val     := src2_0.value
+  entry0.src1Tag     := src1_0.tag
+  entry0.src2Tag     := src2_0.tag
+  entry0.fpSrc1Ready := fpSrc1_0.ready
+  entry0.fpSrc2Ready := fpSrc2_0.ready
+  entry0.fpSrc3Ready := fpSrc3_0.ready
+  entry0.fpSrc1Val   := fpSrc1_0.value
+  entry0.fpSrc2Val   := fpSrc2_0.value
+  entry0.fpSrc3Val   := fpSrc3_0.value
+  entry0.fpSrc1Tag   := fpSrc1_0.tag
+  entry0.fpSrc2Tag   := fpSrc2_0.tag
+  entry0.fpSrc3Tag   := fpSrc3_0.tag
+  entry0.predTaken   := f0.predTaken
+  entry0.targetAddr  :=
+    Mux(di0.opClass === OpClass.csr, f0.raw, f0.predTarget)
   entry0.predBhtIndex := f0.predBhtIndex
   entry0.exc          := firstExc
   entry0.cause        := Mux(
@@ -409,28 +410,29 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   )
 
   val entry1 = WireDefault(0.U.asTypeOf(new RobEntry))
-  entry1.valid        := true.B
-  entry1.pc           := f1.pc
-  entry1.inst         := f1.inst
-  entry1.len          := f1.len
-  entry1.info         := di1
-  entry1.src1Ready    := src1_1.ready
-  entry1.src2Ready    := src2_1.ready
-  entry1.src1Val      := src1_1.value
-  entry1.src2Val      := src2_1.value
-  entry1.src1Tag      := src1_1.tag
-  entry1.src2Tag      := src2_1.tag
-  entry1.fpSrc1Ready  := fpSrc1_1.ready
-  entry1.fpSrc2Ready  := fpSrc2_1.ready
-  entry1.fpSrc3Ready  := fpSrc3_1.ready
-  entry1.fpSrc1Val    := fpSrc1_1.value
-  entry1.fpSrc2Val    := fpSrc2_1.value
-  entry1.fpSrc3Val    := fpSrc3_1.value
-  entry1.fpSrc1Tag    := fpSrc1_1.tag
-  entry1.fpSrc2Tag    := fpSrc2_1.tag
-  entry1.fpSrc3Tag    := fpSrc3_1.tag
-  entry1.predTaken    := f1.predTaken
-  entry1.targetAddr   := f1.predTarget
+  entry1.valid       := true.B
+  entry1.pc          := f1.pc
+  entry1.inst        := (if (p.Sim) f1.inst else 0.U(32.W))
+  entry1.len         := f1.len
+  entry1.info        := di1
+  entry1.src1Ready   := src1_1.ready
+  entry1.src2Ready   := src2_1.ready
+  entry1.src1Val     := src1_1.value
+  entry1.src2Val     := src2_1.value
+  entry1.src1Tag     := src1_1.tag
+  entry1.src2Tag     := src2_1.tag
+  entry1.fpSrc1Ready := fpSrc1_1.ready
+  entry1.fpSrc2Ready := fpSrc2_1.ready
+  entry1.fpSrc3Ready := fpSrc3_1.ready
+  entry1.fpSrc1Val   := fpSrc1_1.value
+  entry1.fpSrc2Val   := fpSrc2_1.value
+  entry1.fpSrc3Val   := fpSrc3_1.value
+  entry1.fpSrc1Tag   := fpSrc1_1.tag
+  entry1.fpSrc2Tag   := fpSrc2_1.tag
+  entry1.fpSrc3Tag   := fpSrc3_1.tag
+  entry1.predTaken   := f1.predTaken
+  entry1.targetAddr  :=
+    Mux(di1.opClass === OpClass.csr, f1.raw, f1.predTarget)
   entry1.predBhtIndex := f1.predBhtIndex
 
   io.disp1           := disp1
