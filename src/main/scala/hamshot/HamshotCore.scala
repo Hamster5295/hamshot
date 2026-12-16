@@ -63,7 +63,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val comp = Wire(Vec(3, new Completion))
   comp(0) := exu.io.comp(0)
   comp(1) := exu.io.comp(1)
-  comp(2) := lsu.io.comp
+  comp(2) := exu.io.comp(2)
 
   val branchFlush       = exu.io.branchFlush
   val branchFlushIdx    = exu.io.branchFlushIdx
@@ -139,6 +139,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val csrDeliver = csrPending && !trapValid
   when(csrDeliver) {
     comp(0).valid  := true.B
+    comp(0).pd     := 0.U
     comp(0).idx    := csrPendingIdx
     comp(0).result := csrPendingResult
     comp(0).nextPc := csrPendingNextPc
@@ -166,6 +167,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   }
   when(mretNow) {
     comp(0).valid  := true.B
+    comp(0).pd     := 0.U
+    comp(0).result := 0.U
     comp(0).taken  := true.B
     comp(0).idx    := head
     comp(0).nextPc := csr.io.mretPc
@@ -173,6 +176,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   }
   when(sysNopNow) {
     comp(0).valid  := true.B
+    comp(0).pd     := 0.U
+    comp(0).result := 0.U
     comp(0).idx    := head
     comp(0).nextPc := headEntry.pc + headEntry.len
     when(headEntry.info.systemOp === SystemOp.fencei) {
@@ -377,15 +382,16 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   // --- EXU module wiring ---
   exu.io.issue                 := robUnit.io.issue
   exu.io.operands              := robUnit.io.operands
-  exu.io.draining              := robUnit.io.draining
   robUnit.io.executing         := exu.io.executing
+  robUnit.io.executeBypass     := exu.io.exBypass
+  exu.io.lsuComp               := lsu.io.comp
   robUnit.io.active            := exu.io.active
   robUnit.io.hold              := exu.io.hold
   robUnit.io.slowReady         := exu.io.slowReady
   robUnit.io.loadReady         := !lsu.io.loadFull
   exu.io.csrFrm                := csr.io.frm
   exu.io.trapValid             := trapValid
-  exu.io.lsuLateValid          := lsu.io.lateValid
+  exu.io.head                  := head
   exu.io.lsuStoreRespHandshake := lsu.io.storeRespHandshake
   exu.io.lsuLoadFull           := lsu.io.loadFull
   exu.io.lsuSync               := lsu.io.sync
@@ -398,6 +404,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.alloc(1).bits  := frontend.io.allocEntry1
   robUnit.io.firstSerial    := frontend.io.firstSerial
   robUnit.io.comp           := comp
+  robUnit.io.lsuComp        := lsu.io.comp
   robUnit.io.trapValid      := trapValid
   robUnit.io.trapPc         := csr.io.trapPc
   robUnit.io.branchFlush    := branchFlush

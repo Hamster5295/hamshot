@@ -12,6 +12,7 @@ class RenameIO(implicit p: HamshotParameter) extends Bundle {
   val retire     = Input(Vec(2, Valid(new RenameRecord)))
   val undo       = Input(Vec(2, Valid(new RenameRecord)))
   val recovering = Input(Bool())
+  val reclaim    = Output(UInt(p.PhysCount.W))
 }
 
 /** Two-wide speculative map. In-order retirement frees the previous mapping;
@@ -41,6 +42,7 @@ class Rename(implicit p: HamshotParameter) extends Module {
     rec.old := Mux(writes, lookup(dst), 0.U)
     val t = io.token(i)
     t.idx    := io.tail + i.U
+    t.pd     := rec.pd
     t.src(0) :=
       Mux(d.useRs1 || d.useFpRs1, lookup(arch(d.rs1, d.useFpRs1)), 0.U)
     t.src(1) :=
@@ -61,6 +63,13 @@ class Rename(implicit p: HamshotParameter) extends Module {
     )
     UIntToOH(id, p.PhysCount)
   }.reduce(_ | _)
+  io.reclaim := Mux(
+    io.recovering,
+    (0 until 2).map(i =>
+      Mux(io.undo(i).valid, UIntToOH(io.undo(i).bits.pd, p.PhysCount), 0.U),
+    ).reduce(_ | _),
+    0.U(p.PhysCount.W),
+  )
   val used = (0 until 2).map(i =>
     Mux(io.record(i).pd.orR, grant(i), 0.U),
   ).reduce(_ | _)

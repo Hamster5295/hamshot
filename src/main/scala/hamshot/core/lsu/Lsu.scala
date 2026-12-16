@@ -18,12 +18,13 @@ class LsuSync extends Bundle {
 }
 
 /** Narrow execution snapshot handed from the issue stage to the LSU. */
-class LsuReq extends Bundle {
+class LsuReq(implicit p: HamshotParameter) extends Bundle {
   val src1Val = UInt(32.W)
   val src2Val = UInt(32.W)
   val imm     = UInt(32.W)
   val funct3  = UInt(3.W)
   val opClass = OpClass()
+  val pd      = UInt(p.PhysWidth.W)
 }
 
 class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
@@ -32,6 +33,7 @@ class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
   val fwdData = UInt(32.W)
   val fwdMask = UInt(4.W)
   val funct3  = UInt(3.W)
+  val pd      = UInt(p.PhysWidth.W)
 }
 
 class LsuIO(implicit p: HamshotParameter) extends Bundle {
@@ -82,17 +84,17 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val memDrain   = 5.U(3.W)
   val memState   = RegInit(memIdle)
   val memIdx     = RegInit(0.U(RobConfig.IdxWidth.W))
+  val memPd      = RegInit(0.U(p.PhysWidth.W))
   val memEffAddr = RegInit(0.U(32.W))
   val memFunct3  = RegInit(0.U(3.W))
   val reqAddrReg = RegInit(0.U(32.W))
   val memFwdData = RegInit(0.U(32.W))
   val memFwdMask = RegInit(0.U(4.W))
 
-  val lqDepth   = 4
-  val lqEntries = Mem(lqDepth, new LoadQueueEntry)
-  val lqHead    = RegInit(0.U(2.W))
-  val lqTail    = RegInit(0.U(2.W))
-  val lqCount   = RegInit(0.U(3.W))
+  val lqDepth   = 8
+  val lqPtrW    = log2Ceil(lqDepth)
+  val lqEntries = Reg(Vec(lqDepth, new LoadQueueEntry))
+  val lqCount   = RegInit(0.U(log2Ceil(lqDepth + 1).W))
   val lqEmpty   = lqCount === 0.U
   val lqFull    = lqCount === lqDepth.U
 
@@ -163,8 +165,15 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   sq.io.write.bits.data := storeData
   sq.io.write.bits.strb := byteMask
 
+  def age(idx: UInt) = (idx - io.head)(RobConfig.IdxWidth - 1, 0)
+  val branchAge      = age(io.branchFlushIdx)
+  val killedReq      = io.branchFlush && memState === memLoadReq &&
+    age(memIdx) > branchAge
+  val killedResp = io.branchFlush && memState === memLoadRsp &&
+    age(memIdx) > branchAge
+  val memKilled    = RegInit(false.B)
   val loadRespTake =
-    memState === memLoadRsp && io.dmem.resp.valid
+    memState === memLoadRsp && io.dmem.resp.valid && !memKilled
   val storeRespHandshake =
     memState === memStoRsp && io.dmem.resp.valid && !io.branchFlush
   val storeRetire =
@@ -179,16 +188,15 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val headStoreReady =
     RegNext(io.headStore.ready && !storeRetire && !io.trapValid, false.B)
   val storeCommitStart =
-    headStoreReady && memState === memIdle && !io.trapValid &&
-      !io.branchFlush
+    headStoreReady && memState === memIdle && !io.trapValid
 
   val respDone = io.dmem.resp.fire
-  val qHead    = lqEntries(lqHead)
+  val qHead    = lqEntries(0)
 
   val idleQueuedLoadReq = memState === memIdle && !storeCommitStart &&
-    !lqEmpty && !io.trapValid
+    !lqEmpty && !io.trapValid && !io.branchFlush
   val idleDirectLoadReq = memState === memIdle && !storeCommitStart &&
-    lqEmpty && !io.trapValid && loadMissStart
+    lqEmpty && !io.trapValid && !io.branchFlush && loadMissStart
   val directLoadAddr =
     Mux(idleQueuedLoadReq, Cat(qHead.eff(31, 2), 0.U(2.W)), wordAddr)
 
@@ -201,6 +209,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   lqPushEntry.fwdData := fwdData
   lqPushEntry.fwdMask := fwdMask
   lqPushEntry.funct3  := e0.funct3
+  lqPushEntry.pd      := e0.pd
 
   val comp = WireDefault(0.U.asTypeOf(new Completion))
   val sync = WireDefault(0.U.asTypeOf(new LsuSync))
@@ -236,6 +245,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   when(loadRespTake) {
     comp.valid := true.B
     comp.idx   := memIdx
+    comp.pd    := memPd
     when(io.dmem.resp.bits.fault) {
       comp.exc   := true.B
       comp.cause := TrapCause.LoadAccessFault.U
@@ -255,7 +265,6 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.lateValid  :=
     memState === memLoadRsp && io.dmem.resp.valid &&
       !io.dmem.resp.bits.fault
-
   io.memBusy            := memState =/= memIdle
   io.storeRespHandshake := storeRespHandshake
   io.storeRetire        := storeRetire
@@ -265,7 +274,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   // The SQ head remains stable through request backpressure and response.
   val storeReq = storeCommitStart || memState === memStoReq
   val loadReq  = idleQueuedLoadReq || idleDirectLoadReq ||
-    memState === memLoadReq
+    (memState === memLoadReq && !killedReq)
   io.dmem.req.valid      := storeReq || loadReq
   io.dmem.req.bits.write := storeReq
   io.dmem.req.bits.addr  := Mux(
@@ -276,7 +285,8 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.dmem.req.bits.wdata := Mux(storeReq, io.headStore.result, 0.U)
   io.dmem.req.bits.wstrb := Mux(storeReq, io.headStore.stStrb, 0.U)
   io.dmem.resp.ready     := memState === memDrain ||
-    memState === memLoadRsp || (memState === memStoRsp && !io.branchFlush)
+    memState === memLoadRsp ||
+    (memState === memStoRsp && !io.branchFlush)
 
   val nextMemState = WireDefault(memState)
   // Responses are untagged. A killed load, even one accepted on the trap
@@ -289,30 +299,36 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     val pendingLoad = (memState === memLoadReq && io.dmem.req.fire) ||
       (memState === memLoadRsp && !io.dmem.resp.fire)
     nextMemState := Mux(pendingLoad, memDrain, memIdle)
+  }.elsewhen(killedReq) {
+    // Cancel a redirected load before its request is accepted. An accepted
+    // request is recorded as killed and its response is later drained.
+    nextMemState := memIdle
   }.otherwise {
     when(memState === memIdle) {
       when(storeCommitStart) {
         memIdx       := io.head
-        nextMemState := Mux(io.dmem.req.ready, memStoRsp, memStoReq)
-      }.elsewhen(!lqEmpty) {
+        nextMemState := Mux(io.dmem.req.fire, memStoRsp, memStoReq)
+      }.elsewhen(idleQueuedLoadReq) {
         memIdx       := qHead.idx
+        memPd        := qHead.pd
         memEffAddr   := qHead.eff
         memFunct3    := qHead.funct3
         reqAddrReg   := Cat(qHead.eff(31, 2), 0.U(2.W))
         memFwdData   := qHead.fwdData
         memFwdMask   := qHead.fwdMask
-        nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
-      }.elsewhen(loadMissStart) {
+        nextMemState := Mux(io.dmem.req.fire, memLoadRsp, memLoadReq)
+      }.elsewhen(idleDirectLoadReq) {
         memIdx       := io.reqIdx
+        memPd        := e0.pd
         memEffAddr   := effAddr
         memFunct3    := e0.funct3
         reqAddrReg   := wordAddr
         memFwdData   := fwdData
         memFwdMask   := fwdMask
-        nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
+        nextMemState := Mux(io.dmem.req.fire, memLoadRsp, memLoadReq)
       }
     }.elsewhen(memState === memLoadReq) {
-      when(io.dmem.req.ready) {
+      when(io.dmem.req.fire) {
         nextMemState := memLoadRsp
       }
     }.elsewhen(memState === memLoadRsp) {
@@ -320,7 +336,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
         nextMemState := memIdle
       }
     }.elsewhen(memState === memStoReq) {
-      when(io.dmem.req.ready) {
+      when(io.dmem.req.fire) {
         nextMemState := memStoRsp
       }
     }.elsewhen(memState === memStoRsp) {
@@ -331,18 +347,44 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   }
   memState := nextMemState
 
-  when(io.trapValid) {
-    lqHead  := 0.U
-    lqTail  := 0.U
-    lqCount := 0.U
-  }.otherwise {
-    when(lqPush) {
-      lqEntries.write(lqTail, lqPushEntry)
-      lqTail := (lqTail + 1.U)(1, 0)
+  // Compact the small LQ every cycle: retire the selected head, discard
+  // redirected entries and append a newly missed load in program order.
+  val candidates     = Wire(Vec(lqDepth + 1, new LoadQueueEntry))
+  val candidateValid = Wire(Vec(lqDepth + 1, Bool()))
+  for (i <- 0 until lqDepth) {
+    candidates(i)     := lqEntries(i)
+    candidateValid(i) := i.U < lqCount
+  }
+  candidates(lqDepth)     := lqPushEntry
+  candidateValid(lqDepth) := lqPush
+  val keep = Wire(Vec(lqDepth + 1, Bool()))
+  for (i <- 0 until lqDepth + 1) {
+    val redirected = io.branchFlush && age(candidates(i).idx) > branchAge
+    keep(i) := !io.trapValid && candidateValid(i) && !redirected &&
+      !(lqPop && i.U === 0.U)
+  }
+  val nextEntries = WireDefault(lqEntries)
+  val prefix      = Wire(Vec(lqDepth + 2, UInt(log2Ceil(lqDepth + 1).W)))
+  prefix(0) := 0.U
+  for (i <- 0 until lqDepth + 1) {
+    prefix(i + 1) := prefix(i) + keep(i).asUInt
+    when(keep(i)) {
+      if (p.Sim) assert(prefix(i) < lqDepth.U)
+      when(prefix(i) < lqDepth.U) {
+        nextEntries(prefix(i)(lqPtrW - 1, 0)) := candidates(i)
+      }
     }
-    when(lqPop) {
-      lqHead := (lqHead + 1.U)(1, 0)
-    }
-    lqCount := lqCount + lqPush.asUInt - lqPop.asUInt
+  }
+  val nextCount = prefix(lqDepth + 1)
+  lqEntries := nextEntries
+  lqCount   := Mux(io.trapValid, 0.U, nextCount)
+  when(io.trapValid ||
+    (memState === memIdle &&
+      (storeCommitStart || loadMissStart || idleQueuedLoadReq))) {
+    memKilled := false.B
+  }.elsewhen(killedResp) {
+    memKilled := true.B
+  }.elsewhen(memState === memLoadRsp && io.dmem.resp.fire) {
+    memKilled := false.B
   }
 }
