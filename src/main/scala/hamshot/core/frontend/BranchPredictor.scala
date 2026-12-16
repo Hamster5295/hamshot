@@ -59,9 +59,10 @@ class BtbEntry(implicit p: HamshotParameter) extends Bundle {
 }
 
 class TageEntry(val tagW: Int, val ctrW: Int) extends Bundle {
-  val tag = UInt(tagW.W)
-  val ctr = UInt(ctrW.W)
-  val use = UInt(2.W)
+  val valid = Bool()
+  val tag   = UInt(tagW.W)
+  val ctr   = UInt(ctrW.W)
+  val use   = UInt(2.W)
 }
 
 /**
@@ -132,17 +133,28 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     val maxCnt = ((BigInt(1) << gshareParam.RecordWidth) - 1).U(
       gshareParam.RecordWidth.W,
     )
-    val baseBht   = Mem(gshareParam.Depth, UInt(gshareParam.RecordWidth.W))
-    val baseValid =
-      RegInit(VecInit(Seq.fill(gshareParam.Depth)(false.B)))
-    val ghr = RegInit(0.U(gshareParam.GhrWidth.W))
+    // Base counters are stored XORed with the reset value so zero-initialized
+    // LUTRAM decodes to weak-not-taken from cycle 0.
+    val baseBht = Mem(gshareParam.Depth, UInt(gshareParam.RecordWidth.W))
+    val ghr     = RegInit(0.U(gshareParam.GhrWidth.W))
 
-    val ras       = Mem(rasParam.Depth, UInt(32.W))
+    // Even/odd banking gives each RAS bank a single write port so synthesis can
+    // map the stack to distributed RAM; two consecutive pushes hit opposite banks.
+    val rasHalf   = rasParam.Depth / 2
+    val rasEven   = Mem(rasHalf, UInt(32.W))
+    val rasOdd    = Mem(rasHalf, UInt(32.W))
     val rasPtr    = RegInit(0.U(rasParam.PtrWidth.W))
     val rasEmpty  = rasPtr === 0.U
     val rasFull   = rasPtr(rasParam.PtrWidth - 1)
     val rasTopIdx = (rasPtr - 1.U)(rasParam.IndexWidth - 1, 0)
-    val rasTop    = ras.read(rasTopIdx)
+    def rasBankIdx(idx: UInt): UInt =
+      if (rasParam.IndexWidth == 1) 0.U
+      else idx(rasParam.IndexWidth - 1, 1)
+    val rasTop = Mux(
+      rasTopIdx(0),
+      rasOdd.read(rasBankIdx(rasTopIdx)),
+      rasEven.read(rasBankIdx(rasTopIdx)),
+    )
 
     def btbIndex(pc: UInt): UInt = pc(btbParam.IndexWidth, 1)
     def btbTag(pc:   UInt): UInt = pc(31, btbParam.IndexWidth + 1)
@@ -159,10 +171,6 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     val tageMem     = Seq.fill(2)(
       Mem(tageEntries, new TageEntry(tageTagW, tageCw)),
     )
-    val tageValid = Seq.fill(2)(
-      RegInit(VecInit(Seq.fill(tageEntries)(false.B))),
-    )
-
     def foldSeg(h: UInt, len: Int, outBits: Int): UInt = {
       val chunks = (len + outBits - 1) / outBits
       val parts  = (0 until chunks).map { c =>
@@ -244,11 +252,7 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
 
       val baseIdx =
         pc(baseBits + 1, 2) ^ Cat(pc(1), 0.U((baseBits - 1).W))
-      val baseVal = Mux(
-        baseValid(baseIdx),
-        baseBht.read(baseIdx),
-        initCnt,
-      )
+      val baseVal  = baseBht.read(baseIdx) ^ initCnt
       val basePred = baseVal(gshareParam.RecordWidth - 1)
 
       val idx0    = tageIndex(pc, ghr, tageHist(0))
@@ -257,8 +261,8 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       val tg1     = tageTagOf(pc, ghr, tageHist(1))
       val qEntry0 = tageMem(0).read(idx0)
       val qEntry1 = tageMem(1).read(idx1)
-      val m0      = tageValid(0)(idx0) && qEntry0.tag === tg0
-      val m1      = tageValid(1)(idx1) && qEntry1.tag === tg1
+      val m0      = qEntry0.valid && qEntry0.tag === tg0
+      val m1      = qEntry1.valid && qEntry1.tag === tg1
       val dirPred = Mux(
         m1,
         qEntry1.ctr(tageCw - 1),
@@ -293,27 +297,39 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       (rasPtr + 1.U)(rasParam.PtrWidth - 1, 0),
       Mux(pop0, (rasPtr - 1.U)(rasParam.PtrWidth - 1, 0), rasPtr),
     )
-    when(push0) {
-      ras.write(
-        rasPtr(rasParam.IndexWidth - 1, 0),
-        io.rasUpdate(0).bits.retAddr,
-      )
-    }
-    val empty1 = rasPtr1 === 0.U
-    val full1  = rasPtr1(rasParam.PtrWidth - 1)
-    val push1  = io.rasUpdate(1).valid && io.rasUpdate(1).bits.isCall && !full1
-    val pop1   = io.rasUpdate(1).valid && io.rasUpdate(1).bits.isReturn &&
+    val rasIdx0 = rasPtr(rasParam.IndexWidth - 1, 0)
+    val empty1  = rasPtr1 === 0.U
+    val full1   = rasPtr1(rasParam.PtrWidth - 1)
+    val push1   = io.rasUpdate(1).valid && io.rasUpdate(1).bits.isCall && !full1
+    val pop1    = io.rasUpdate(1).valid && io.rasUpdate(1).bits.isReturn &&
       !empty1 && !push1
     val rasPtr2 = Mux(
       push1,
       (rasPtr1 + 1.U)(rasParam.PtrWidth - 1, 0),
       Mux(pop1, (rasPtr1 - 1.U)(rasParam.PtrWidth - 1, 0), rasPtr1),
     )
-    when(push1) {
-      ras.write(
-        rasPtr1(rasParam.IndexWidth - 1, 0),
-        io.rasUpdate(1).bits.retAddr,
-      )
+    val rasIdx1     = rasPtr1(rasParam.IndexWidth - 1, 0)
+    val push0Even   = push0 && !rasIdx0(0)
+    val push0Odd    = push0 && rasIdx0(0)
+    val push1Even   = push1 && !rasIdx1(0)
+    val push1Odd    = push1 && rasIdx1(0)
+    val rasEvenIdx  = Mux(push0Even, rasBankIdx(rasIdx0), rasBankIdx(rasIdx1))
+    val rasEvenData = Mux(
+      push0Even,
+      io.rasUpdate(0).bits.retAddr,
+      io.rasUpdate(1).bits.retAddr,
+    )
+    val rasOddIdx  = Mux(push0Odd, rasBankIdx(rasIdx0), rasBankIdx(rasIdx1))
+    val rasOddData = Mux(
+      push0Odd,
+      io.rasUpdate(0).bits.retAddr,
+      io.rasUpdate(1).bits.retAddr,
+    )
+    when(push0Even || push1Even) {
+      rasEven.write(rasEvenIdx, rasEvenData)
+    }
+    when(push0Odd || push1Odd) {
+      rasOdd.write(rasOddIdx, rasOddData)
     }
     io.rasCheckpoint(0) := rasPtr1
     io.rasCheckpoint(1) := rasPtr2
@@ -385,19 +401,14 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     q0     := nq0
     q1     := nq1
 
-    val updBaseIdx =
-      updPc(baseBits + 1, 2) ^ Cat(updPc(1), 0.U((baseBits - 1).W))
-    val updBaseOld = Mux(
-      baseValid(updBaseIdx),
-      baseBht.read(updBaseIdx),
-      initCnt,
-    )
+    val updBaseIdx = updPc(baseBits + 1, 2) ^
+      Cat(updPc(1), 0.U((baseBits - 1).W))
+    val updBaseOld = baseBht.read(updBaseIdx) ^ initCnt
     when(updValid) {
       baseBht.write(
         updBaseIdx,
-        satCounter(updBaseOld, updTaken, maxCnt),
+        satCounter(updBaseOld, updTaken, maxCnt) ^ initCnt,
       )
-      baseValid(updBaseIdx) := true.B
     }
 
     val uIdx0   = tageIndex(updPc, updGhr, tageHist(0))
@@ -412,8 +423,10 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     val uCtr1   = uEntry1.ctr
     val uUse0   = uEntry0.use
     val uUse1   = uEntry1.use
-    val uMatch0 = tageValid(0)(uIdx0) && uTag0 === uTg0
-    val uMatch1 = tageValid(1)(uIdx1) && uTag1 === uTg1
+    val uValid0 = uEntry0.valid
+    val uValid1 = uEntry1.valid
+    val uMatch0 = uValid0 && uTag0 === uTg0
+    val uMatch1 = uValid1 && uTag1 === uTg1
     val prov1   = uMatch1
     val prov0   = uMatch0 && !uMatch1
     val provAny = uMatch0 || uMatch1
@@ -427,8 +440,8 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
 
     val tageMaxCtr  = ((BigInt(1) << tageCw) - 1).U(tageCw.W)
     val tageInitCtr = (BigInt(1) << (tageCw - 1)).U(tageCw.W)
-    val avail0      = !tageValid(0)(uIdx0) || uUse0 === 0.U
-    val avail1      = !tageValid(1)(uIdx1) || uUse1 === 0.U
+    val avail0      = !uValid0 || uUse0 === 0.U
+    val avail1      = !uValid1 || uUse1 === 0.U
     val allocCtr    = Mux(updTaken, tageInitCtr, tageInitCtr - 1.U)
     val alloc0      = wrong && !provAny && avail0
     val alloc1      = wrong && !prov1 &&
@@ -438,8 +451,9 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     val wr1 = prov1 || alloc1
 
     val wEntry0 = Wire(new TageEntry(tageTagW, tageCw))
-    wEntry0.tag := Mux(alloc0, uTg0, uTag0)
-    wEntry0.ctr := Mux(
+    wEntry0.valid := true.B
+    wEntry0.tag   := Mux(alloc0, uTg0, uTag0)
+    wEntry0.ctr   := Mux(
       alloc0,
       allocCtr,
       satCounter(uCtr0, updTaken, tageMaxCtr),
@@ -448,13 +462,11 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     when(updValid && wr0) {
       tageMem(0).write(uIdx0, wEntry0)
     }
-    when(updValid && alloc0) {
-      tageValid(0)(uIdx0) := true.B
-    }
 
     val wEntry1 = Wire(new TageEntry(tageTagW, tageCw))
-    wEntry1.tag := Mux(alloc1, uTg1, uTag1)
-    wEntry1.ctr := Mux(
+    wEntry1.valid := true.B
+    wEntry1.tag   := Mux(alloc1, uTg1, uTag1)
+    wEntry1.ctr   := Mux(
       alloc1,
       allocCtr,
       satCounter(uCtr1, updTaken, tageMaxCtr),
@@ -462,9 +474,6 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     wEntry1.use := Mux(alloc1, 0.U(2.W), satUseful(uUse1, wrong))
     when(updValid && wr1) {
       tageMem(1).write(uIdx1, wEntry1)
-    }
-    when(updValid && alloc1) {
-      tageValid(1)(uIdx1) := true.B
     }
 
     val fetch0Valid =
