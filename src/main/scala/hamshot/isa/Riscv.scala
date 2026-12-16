@@ -31,8 +31,3 @@ class DecodeInfo extends Bundle {
   val useImm   = Bool()
   val writeRd  = Bool()
 }
-
-class DecodeIO extends Bundle {
-  val inst = Input(UInt(32.W))
-  val info = Output(new DecodeInfo)
-}

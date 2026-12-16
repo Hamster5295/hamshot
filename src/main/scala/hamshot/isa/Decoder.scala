@@ -3,9 +3,14 @@ package hamshot.isa
 import chisel3._
 import chisel3.util._
 
+class DecoderIO extends Bundle {
+  val inst = Input(UInt(32.W))
+  val info = Output(new DecodeInfo)
+}
+
 /** Combinational instruction decoder; `info` is valid in the same cycle as `inst`. */
 class Decoder extends Module {
-  val io = IO(new DecodeIO)
+  val io = IO(new DecoderIO)
 
   val inst   = io.inst
   val opcode = inst(6, 0)

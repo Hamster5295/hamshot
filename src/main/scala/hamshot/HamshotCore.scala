@@ -9,6 +9,7 @@ import hamshot.core.CsrFile
 import hamshot.core.FetchInst
 import hamshot.core.FetchRedirect
 import hamshot.core.FetchUnit
+import hamshot.core.InterruptInputs
 import hamshot.core.Mdu
 import hamshot.core.RegFile
 import hamshot.isa.DecodeInfo
@@ -80,6 +81,14 @@ class RobEntry extends Bundle {
 class RatEntry extends Bundle {
   val valid = Bool()
   val id    = UInt(4.W)
+}
+
+/** Core top-level interface. All memory and interrupt inputs are sampled in the cycle they are high. */
+class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
+  val imem       = new FetchPort
+  val dmem       = new DataPort
+  val interrupts = Input(new InterruptInputs)
+  val sim        = if (p.Sim) Some(Output(new SimPort)) else None
 }
 
 /**

@@ -108,19 +108,3 @@ class SimPort extends Bundle {
   val state = new SimState
   val stats = new SimStats
 }
-
-/** Core top-level interface. All memory and interrupt inputs are sampled in the cycle they are high. */
-class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
-  val imem       = new FetchPort
-  val dmem       = new DataPort
-  val interrupts = Input(new InterruptInputs)
-  val sim        = if (p.Sim) Some(Output(new SimPort)) else None
-}
-
-/** Chip-level core interface with the same port contracts as [[HamshotCoreIO]]. */
-class HamshotIO(implicit p: HamshotParameter) extends Bundle {
-  val imem       = new FetchPort
-  val dmem       = new DataPort
-  val interrupts = Input(new InterruptInputs)
-  val sim        = if (p.Sim) Some(Output(new SimPort)) else None
-}
