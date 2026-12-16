@@ -3,6 +3,7 @@ package hamshot
 import chisel3._
 import chisel3.util._
 import hamshot.core.Alu
+import hamshot.core.BpuConfig
 import hamshot.core.BpuUpdate
 import hamshot.core.BranchPredictor
 import hamshot.core.CsrFile
@@ -76,6 +77,10 @@ class RobEntry extends Bundle {
 
   val fwdData = UInt(32.W)
   val fwdMask = UInt(4.W)
+
+  val predTaken    = Bool()
+  val predTarget   = UInt(32.W)
+  val predBhtIndex = UInt(BpuConfig.BhtIndexWidth.W)
 }
 
 class RatEntry extends Bundle {
@@ -378,6 +383,11 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val s0Store    = sel0Valid && e0.info.opClass === OpClass.store
   val s0Mdu      = sel0Valid && e0.info.opClass === OpClass.mdu
 
+  val mispredict0 = fast0Valid && isCtrlClass(e0.info.opClass) &&
+    (ctrl0 =/= e0.predTaken || (ctrl0 && nextPc0 =/= e0.predTarget))
+  val mispredict1 = fast1Valid && isCtrlClass(e1.info.opClass) &&
+    (ctrl1 =/= e1.predTaken || (ctrl1 && nextPc1 =/= e1.predTarget))
+
   val loadAddr    = e0.src1Val + e0.info.imm
   val loadAligned = WireDefault(true.B)
   switch(e0.info.funct3) {
@@ -436,7 +446,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(0).idx    := sel0Idx
     comp(0).result := result0
     comp(0).nextPc := nextPc0
-    when(ctrl0) {
+    when(mispredict0) {
       branchFlush       := true.B
       branchFlushIdx    := sel0Idx
       branchFlushTarget := nextPc0
@@ -449,7 +459,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
         e0.pc + e0.info.imm,
         nextPc0,
       )
-      bpuUpdate.bits.taken := ctrl0
+      bpuUpdate.bits.taken    := ctrl0
+      bpuUpdate.bits.isBranch := e0.info.opClass === OpClass.branch
+      bpuUpdate.bits.bhtIndex := e0.predBhtIndex
       bpuUpdate.bits.isCall := (e0.info.opClass === OpClass.jal || e0.info.opClass === OpClass.jalr) && e0.info.rd === 1.U
       bpuUpdate.bits.isReturn := e0.info.opClass === OpClass.jalr &&
         (e0.info.rs1 === 1.U || e0.info.rs1 === 5.U)
@@ -460,7 +472,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(1).idx    := sel1Idx
     comp(1).result := result1
     comp(1).nextPc := nextPc1
-    when(ctrl1) {
+    when(mispredict1) {
       branchFlush       := true.B
       branchFlushIdx    := sel1Idx
       branchFlushTarget := nextPc1
@@ -473,7 +485,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
         e1.pc + e1.info.imm,
         nextPc1,
       )
-      bpuUpdate.bits.taken := ctrl1
+      bpuUpdate.bits.taken    := ctrl1
+      bpuUpdate.bits.isBranch := e1.info.opClass === OpClass.branch
+      bpuUpdate.bits.bhtIndex := e1.predBhtIndex
       bpuUpdate.bits.isCall := (e1.info.opClass === OpClass.jal || e1.info.opClass === OpClass.jalr) && e1.info.rd === 1.U
       bpuUpdate.bits.isReturn := e1.info.opClass === OpClass.jalr &&
         (e1.info.rs1 === 1.U || e1.info.rs1 === 5.U)
@@ -759,22 +773,25 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   )
 
   val entry0 = WireDefault(0.U.asTypeOf(new RobEntry))
-  entry0.valid     := true.B
-  entry0.done      := false.B
-  entry0.pc        := f0.pc
-  entry0.inst      := f0.inst
-  entry0.raw       := f0.raw
-  entry0.len       := f0.len
-  entry0.info      := di0
-  entry0.src1Ready := src1_0.ready
-  entry0.src2Ready := src2_0.ready
-  entry0.src1Val   := src1_0.value
-  entry0.src2Val   := src2_0.value
-  entry0.src1Tag   := src1_0.tag
-  entry0.src2Tag   := src2_0.tag
-  entry0.nextPc    := f0.pc + f0.len
-  entry0.exc       := firstExc
-  entry0.cause     := Mux(
+  entry0.valid        := true.B
+  entry0.done         := false.B
+  entry0.pc           := f0.pc
+  entry0.inst         := f0.inst
+  entry0.raw          := f0.raw
+  entry0.len          := f0.len
+  entry0.info         := di0
+  entry0.src1Ready    := src1_0.ready
+  entry0.src2Ready    := src2_0.ready
+  entry0.src1Val      := src1_0.value
+  entry0.src2Val      := src2_0.value
+  entry0.src1Tag      := src1_0.tag
+  entry0.src2Tag      := src2_0.tag
+  entry0.nextPc       := f0.pc + f0.len
+  entry0.predTaken    := f0.predTaken
+  entry0.predTarget   := f0.predTarget
+  entry0.predBhtIndex := f0.predBhtIndex
+  entry0.exc          := firstExc
+  entry0.cause        := Mux(
     f0.fault,
     f0.faultCause,
     Mux(
@@ -794,19 +811,22 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   )
 
   val entry1 = WireDefault(0.U.asTypeOf(new RobEntry))
-  entry1.valid     := true.B
-  entry1.pc        := f1.pc
-  entry1.inst      := f1.inst
-  entry1.raw       := f1.raw
-  entry1.len       := f1.len
-  entry1.info      := di1
-  entry1.src1Ready := src1_1.ready
-  entry1.src2Ready := src2_1.ready
-  entry1.src1Val   := src1_1.value
-  entry1.src2Val   := src2_1.value
-  entry1.src1Tag   := src1_1.tag
-  entry1.src2Tag   := src2_1.tag
-  entry1.nextPc    := f1.pc + f1.len
+  entry1.valid        := true.B
+  entry1.pc           := f1.pc
+  entry1.inst         := f1.inst
+  entry1.raw          := f1.raw
+  entry1.len          := f1.len
+  entry1.info         := di1
+  entry1.src1Ready    := src1_1.ready
+  entry1.src2Ready    := src2_1.ready
+  entry1.src1Val      := src1_1.value
+  entry1.src2Val      := src2_1.value
+  entry1.src1Tag      := src1_1.tag
+  entry1.src2Tag      := src2_1.tag
+  entry1.nextPc       := f1.pc + f1.len
+  entry1.predTaken    := f1.predTaken
+  entry1.predTarget   := f1.predTarget
+  entry1.predBhtIndex := f1.predBhtIndex
 
   regFile.io.write(
     0,
