@@ -1,0 +1,74 @@
+package hamshot.core
+
+import chisel3._
+import chisel3.util._
+import hamshot.HamshotParameter
+import hamshot.isa.DecodeInfo
+
+/** Resolved source operand: `value` is valid when `ready` is high or `tag` names a pending producer. */
+class SourceInfo extends Bundle {
+  val ready = Bool()
+  val value = UInt(32.W)
+  val tag   = UInt(4.W)
+}
+
+/** Single-cycle ROB completion event; store fields are valid when `store` is set. */
+class Completion extends Bundle {
+  val valid  = Bool()
+  val idx    = UInt(4.W)
+  val result = UInt(32.W)
+  val nextPc = UInt(32.W)
+  val exc    = Bool()
+  val cause  = UInt(6.W)
+  val tval   = UInt(32.W)
+  val store  = Bool()
+  val stAddr = UInt(32.W)
+  val stData = UInt(32.W)
+  val stStrb = UInt(4.W)
+  val stEff  = UInt(32.W)
+}
+
+/** Reorder-buffer entry. `issued` prevents duplicate issue; `done` means result/exception is final. */
+class RobEntry(implicit p: HamshotParameter) extends Bundle {
+  val valid  = Bool()
+  val done   = Bool()
+  val issued = Bool()
+
+  val pc   = UInt(32.W)
+  val inst = UInt(32.W)
+  val raw  = UInt(32.W)
+  val len  = UInt(3.W)
+  val info = new DecodeInfo
+
+  val src1Ready = Bool()
+  val src2Ready = Bool()
+  val src1Val   = UInt(32.W)
+  val src2Val   = UInt(32.W)
+  val src1Tag   = UInt(4.W)
+  val src2Tag   = UInt(4.W)
+
+  val result = UInt(32.W)
+  val nextPc = UInt(32.W)
+
+  val exc   = Bool()
+  val cause = UInt(6.W)
+  val tval  = UInt(32.W)
+
+  val store     = Bool()
+  val stAddr    = UInt(32.W)
+  val stData    = UInt(32.W)
+  val stStrb    = UInt(4.W)
+  val stEffAddr = UInt(32.W)
+
+  val fwdData = UInt(32.W)
+  val fwdMask = UInt(4.W)
+
+  val predTaken    = Bool()
+  val predTarget   = UInt(32.W)
+  val predBhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
+}
+
+class RatEntry extends Bundle {
+  val valid = Bool()
+  val id    = UInt(4.W)
+}
