@@ -3,48 +3,30 @@ package hamshot.core.rob
 import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
-import hamshot.core.exu.FpRegFile
 import hamshot.isa.OpClass
 import hamshot.isa.SystemOp
-import hamshot.utils.CoreUtils.wrapAdd
 
 class RobIO(implicit p: HamshotParameter) extends Bundle {
-  // Allocation from the frontend.
-  val disp1       = Input(Bool())
-  val disp2       = Input(Bool())
-  val firstSerial = Input(Bool())
-  val allocEntry0 = Input(new RobEntry)
-  val allocEntry1 = Input(new RobEntry)
-
-  // Completion and issue-start updates from the execution/load-store units.
-  val compPorts     = if (p.ExtF) 5 else 3
-  val comp          = Input(Vec(compPorts, new Completion))
-  val startValid    = Input(Bool())
-  val startIdx      = Input(UInt(RobConfig.IdxWidth.W))
-  val startValidExu = Input(Bool())
-  val startIdxExu   = Input(UInt(RobConfig.IdxWidth.W))
-
-  // Commit, trap and flush controls.
-  val trapValid      = Input(Bool())
-  val trapPc         = Input(UInt(32.W))
-  val branchFlush    = Input(Bool())
-  val branchFlushIdx = Input(UInt(RobConfig.IdxWidth.W))
-  val storeRetire    = Input(Bool())
-  val storeRetireIdx = Input(UInt(RobConfig.IdxWidth.W))
-  val mretPc         = Input(UInt(32.W))
-
-  // Register-file read ports for dispatch.
-  val intReadAddr = Input(Vec(4, UInt(5.W)))
-  val fpReadAddr  = Input(Vec(6, UInt(5.W)))
-  val intReadData = Output(Vec(4, UInt(32.W)))
-  val fpReadData  = Output(Vec(6, UInt(32.W)))
-
-  // Architectural state and ROB views.
-  val entries         = Output(Vec(RobConfig.Depth, new RobEntry))
-  val storeView       = Output(Vec(RobConfig.Depth, new StoreViewEntry))
-  val headStore       = Output(new HeadStoreView)
-  val ratView         = Output(Vec(32, new RatEntry))
-  val fratView        = Output(Vec(32, new RatEntry))
+  val alloc           = Input(Vec(2, Valid(new DispatchEntry)))
+  val firstSerial     = Input(Bool())
+  val comp            = Input(Vec(3, new Completion))
+  val trapValid       = Input(Bool())
+  val trapPc          = Input(UInt(32.W))
+  val branchFlush     = Input(Bool())
+  val branchFlushIdx  = Input(UInt(RobConfig.IdxWidth.W))
+  val storeRetire     = Input(Bool())
+  val hold            = Input(Bool())
+  val slowReady       = Input(Bool())
+  val loadReady       = Input(Bool())
+  val issue           = Output(Vec(2, Valid(new IssueToken)))
+  val issueSpace      = Output(UInt(2.W))
+  val waiting         = Output(Bool())
+  val ready           = Output(Bool())
+  val executing       = Input(Vec(2, new IssueToken))
+  val operands        = Output(Vec(2, new ExecuteEntry))
+  val draining        = Output(Bool())
+  val csrSource       = Output(UInt(32.W))
+  val retire          = Output(Vec(2, new RetireEntry))
   val head            = Output(UInt(RobConfig.IdxWidth.W))
   val tail            = Output(UInt(RobConfig.IdxWidth.W))
   val count           = Output(UInt(RobConfig.CountWidth.W))
@@ -52,495 +34,255 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val serializeActive = Output(Bool())
   val intRegs         = Output(Vec(32, UInt(32.W)))
   val fpRegs          = Output(Vec(32, UInt(32.W)))
-
-  val canCommit0  = Output(Bool())
-  val canCommit1  = Output(Bool())
-  val commitCount = Output(UInt(2.W))
+  val canCommit0      = Output(Bool())
+  val canCommit1      = Output(Bool())
+  val commitCount     = Output(UInt(2.W))
 }
 
-/**
-  * Reorder buffer, rename tables and architectural register files.
-  *
-  * The module owns allocation, completion/wakeup, branch-flush RAT rebuild,
-  * trap clearing, in-order commit and register-file writeback. Combinational
-  * ROB/RAT/register-file views are exported for the frontend, execution and
-  * load-store modules; those modules only read the returned views.
+/** The two dispatch slots always occupy consecutive ROB addresses. Splitting
+  * even and odd IDs gives each metadata bank a single write port. Read users
+  * select only the fields required at their stage. No payload reset or clear.
+  */
+private class RobTable[T <: Data](
+    gen:    T,
+    tail:   UInt,
+    alloc:  Vec[Valid[DispatchEntry]],
+    values: Seq[T],
+) {
+  val banks = Seq.tabulate(2) { i =>
+    val bank   = Mem(RobConfig.Depth / 2, gen.cloneType)
+    val second = tail(0) =/= i.U
+    when(Mux(second, alloc(1).valid, alloc(0).valid)) {
+      bank.write(
+        (tail + second)(RobConfig.IdxWidth - 1, 1),
+        Mux(second, values(1), values(0)),
+      )
+    }
+    bank
+  }
+  def read(idx: UInt): T = {
+    val row = idx(RobConfig.IdxWidth - 1, 1)
+    Mux(idx(0), banks(1).read(row), banks(0).read(row))
+  }
+}
+
+/** Retirement is driven only by the head pair, the completion bit vector and
+  * the oldest outstanding exception. Dispatch is stopped during rollback;
+  * execution of survivors and outstanding responses can continue. Undo walks
+  * at most two records per cycle from the old tail down to the new tail.
   */
 class Rob(implicit p: HamshotParameter) extends Module {
   val io = IO(new RobIO)
+  import RobConfig._
+  val rename          = Module(new Rename)
+  val iq              = Module(new IssueQueue)
+  val prf             = Module(new PhysicalRegFile)
+  val head            = RegInit(0.U(IdxWidth.W))
+  val tail            = RegInit(0.U(IdxWidth.W))
+  val count           = RegInit(0.U(CountWidth.W))
+  val archPc          = RegInit(p.ResetValue.U(32.W))
+  val done            = RegInit(0.U(Depth.W))
+  val serial          = RegInit(false.B)
+  val serialId        = Reg(UInt(IdxWidth.W))
+  val serialSrc       = Reg(UInt(p.PhysWidth.W))
+  val undoTail        = Reg(UInt(IdxWidth.W))
+  val undoCount       = RegInit(0.U(CountWidth.W))
+  val recovering      = undoCount.orR
+  val fault           = RegInit(false.B)
+  val faultId         = Reg(UInt(IdxWidth.W))
+  val cause           = Reg(UInt(6.W))
+  val tval            = Reg(UInt(32.W))
+  val taken           = Reg(UInt(Depth.W))
+  val targets         = Mem(Depth, UInt(32.W))
+  val flags           = if (p.ExtF) Some(Mem(Depth, UInt(5.W))) else None
+  private val payload =
+    new RobTable(new DispatchEntry, tail, io.alloc, io.alloc.map(_.bits))
+  private val mapping =
+    new RobTable(new RenameRecord, tail, io.alloc, rename.io.record.toSeq)
+  val branchDist = io.branchFlushIdx - head
+  val survivors  = branchDist +& 1.U
+  val branchTail = io.branchFlushIdx + 1.U
+  val allocCount = io.alloc(0).valid +& io.alloc(1).valid
 
-  val robDepth = RobConfig.Depth
+  rename.io.alloc      := io.alloc
+  rename.io.tail       := tail
+  rename.io.recovering := recovering
+  iq.io.alloc          := io.alloc
+  iq.io.token          := rename.io.token
+  iq.io.dest           := rename.io.record.map(_.pd)
+  iq.io.head           := head
+  iq.io.flush.valid    := io.branchFlush
+  iq.io.flush.bits     := io.branchFlushIdx
+  iq.io.trap           := io.trapValid
+  iq.io.hold           := io.hold
+  iq.io.slowReady      := io.slowReady
+  iq.io.loadReady      := io.loadReady
+  io.issue             := iq.io.issue
+  io.issueSpace        := iq.io.space
+  io.waiting           := iq.io.waiting
+  io.ready             := iq.io.ready
+  io.draining          := prf.io.draining
+  io.head              := head
+  io.tail              := tail
+  io.count             := count
+  io.archPc            := archPc
+  io.serializeActive   := serial || recovering
 
-  val rob  = RegInit(VecInit(Seq.fill(robDepth)(0.U.asTypeOf(new RobEntry))))
-  val rat  = RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
-  val frat =
-    if (p.ExtF) RegInit(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
-    else WireDefault(0.U.asTypeOf(Vec(32, new RatEntry)))
-
-  val regFile   = Module(new RegFile)
-  val fpRegFile = if (p.ExtF) Some(Module(new FpRegFile)) else None
-
-  val head   = RegInit(0.U(RobConfig.IdxWidth.W))
-  val tail   = RegInit(0.U(RobConfig.IdxWidth.W))
-  val count  = RegInit(0.U(RobConfig.CountWidth.W))
-  val archPc = RegInit(p.ResetValue.U(32.W))
-
-  val serializeActive = RegInit(false.B)
-  val serializeId     = RegInit(0.U(RobConfig.IdxWidth.W))
-
-  val headEntry = rob(head)
-  val headNext  = (head + 1.U)(RobConfig.IdxWidth - 1, 0)
-  val tailNext  = (tail + 1.U)(RobConfig.IdxWidth - 1, 0)
-
-  val headValid = headEntry.valid
-  val headExc   = headValid && headEntry.exc
-
-  def entryNextPc(e: RobEntry): UInt =
-    Mux(e.info.opClass === OpClass.store, e.pc + e.len, e.targetAddr)
-
-  def encode3(a: Bool, b: Bool, c: Bool): UInt =
-    Mux(c, 3.U(2.W), Mux(b, 2.U(2.W), Mux(a, 1.U(2.W), 0.U(2.W))))
-
-  def select4(old: UInt, d0: UInt, d1: UInt, d2: UInt, sel: UInt): UInt =
-    Mux(sel(1), Mux(sel(0), d2, d1), Mux(sel(0), d0, old))
-
-  val headIsStore  = headEntry.info.opClass === OpClass.store
-  val headCommitOk = headValid && headEntry.done && !headEntry.exc &&
-    (!headIsStore ||
-      (io.storeRetire && io.storeRetireIdx === head))
-  val canCommit0 = headCommitOk && !io.trapValid && !io.branchFlush
-  val eHead1     = rob(headNext)
-  val canCommit1 =
-    canCommit0 && count > 1.U && eHead1.valid && eHead1.done && !eHead1.exc &&
-      eHead1.info.opClass =/= OpClass.store
-  val commitCount =
-    Cat(0.U(1.W), canCommit0.asUInt) + Cat(0.U(1.W), canCommit1.asUInt)
-
-  io.canCommit0  := canCommit0
-  io.canCommit1  := canCommit1
-  io.commitCount := commitCount
-
-  regFile.io.readAddr := io.intReadAddr
-  io.intReadData      := regFile.io.readData
-  io.intRegs          := regFile.io.regs
-  if (p.ExtF) {
-    val fp = fpRegFile.get
-    fp.io.readAddr := io.fpReadAddr
-    io.fpReadData  := fp.io.readData
-    io.fpRegs      := fp.io.regs
-  } else {
-    io.fpReadData := 0.U.asTypeOf(Vec(6, UInt(32.W)))
-    io.fpRegs     := 0.U.asTypeOf(Vec(32, UInt(32.W)))
-  }
-  io.entries := rob
-  for (i <- 0 until robDepth) {
-    val e = rob(i)
-    io.storeView(i).valid := e.valid && e.done &&
-      e.info.opClass === OpClass.store
-    io.storeView(i).targetAddr := e.targetAddr
-    io.storeView(i).result     := e.result
-    io.storeView(i).stStrb     := e.stStrb
-  }
-  io.headStore.ready := headValid && headEntry.done && !headEntry.exc &&
-    headIsStore
-  io.headStore.targetAddr := headEntry.targetAddr
-  io.headStore.result     := headEntry.result
-  io.headStore.stStrb     := headEntry.stStrb
-  io.ratView              := rat
-  io.fratView             := frat
-  io.head                 := head
-  io.tail                 := tail
-  io.count                := count
-  io.archPc               := archPc
-  io.serializeActive      := serializeActive
-
-  regFile.io.write(0).valid :=
-    canCommit0 && headEntry.info.writeRd && headEntry.info.rd =/= 0.U
-  regFile.io.write(0).bits.addr := headEntry.info.rd
-  regFile.io.write(0).bits.data := headEntry.result
-  regFile.io.write(1).valid     :=
-    canCommit1 && eHead1.info.writeRd && eHead1.info.rd =/= 0.U
-  regFile.io.write(1).bits.addr := eHead1.info.rd
-  regFile.io.write(1).bits.data := eHead1.result
-
-  if (p.ExtF) {
-    val fp = fpRegFile.get
-    fp.io.write(0).valid     := canCommit0 && headEntry.info.writeFpRd
-    fp.io.write(0).bits.addr := headEntry.info.rd
-    fp.io.write(0).bits.data := headEntry.result
-    fp.io.write(1).valid     := canCommit1 && eHead1.info.writeFpRd
-    fp.io.write(1).bits.addr := eHead1.info.rd
-    fp.io.write(1).bits.data := eHead1.result
-  }
-
-  // RAT rebuild for branch flush.
-  val branchDist        = (io.branchFlushIdx - head)(RobConfig.IdxWidth - 1, 0)
-  val survivors         = Cat(0.U(1.W), branchDist) + 1.U
-  val serializeDist     = (serializeId - head)(RobConfig.IdxWidth - 1, 0)
-  val serializeSurvives =
-    serializeActive && serializeDist <= branchDist
-
-  val ratFlushed =
-    WireDefault(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
-  val fratFlushed =
-    WireDefault(VecInit(Seq.fill(32)(0.U.asTypeOf(new RatEntry))))
-  for (r <- 0 until 32) {
-    ratFlushed(r).valid  := false.B
-    ratFlushed(r).id     := 0.U
-    fratFlushed(r).valid := false.B
-    fratFlushed(r).id    := 0.U
-  }
-  if (!p.ExtF) {
-    val surv = Wire(Vec(robDepth, Bool()))
-    val rdOh = Wire(Vec(robDepth, UInt(32.W)))
-    for (i <- 0 until robDepth) {
-      val idx = (head + i.U)(RobConfig.IdxWidth - 1, 0)
-      val e   = rob(idx)
-      surv(i) := i.U < survivors && e.valid && e.info.writeRd &&
-        e.info.rd =/= 0.U
-      rdOh(i) := UIntToOH(e.info.rd, 32)
+  // PRF addresses are registered in the execute tokens. CSR is serialized and
+  // can reuse port zero after all earlier producers have retired.
+  val first   = payload.read(head)
+  val csrHead = count.orR && first.info.opClass === OpClass.csr
+  io.csrSource := prf.io.readData(0)
+  for (i <- 0 until 2) {
+    val token = io.executing(i)
+    val data  = payload.read(token.idx)
+    val e     = io.operands(i)
+    e.waiveAs[DispatchEntry](_.src1Val, _.src2Val, _.src3Val) :<= data
+    for (j <- 0 until 2) {
+      val port = 2 * i + j
+      prf.io.readAddr(port) :=
+        (if (port == 0) Mux(csrHead, serialSrc, token.src(j)) else token.src(j))
     }
-    val base = (head + (robDepth - 1).U)(RobConfig.IdxWidth - 1, 0)
-    for (r <- 1 until 32) {
-      val hits = VecInit(Seq.tabulate(robDepth)(i => surv(i) && rdOh(i)(r)))
-      val rev  = VecInit(hits.reverse).asUInt
-      val any  = rev.orR
-      val off  = PriorityEncoder(rev)
-      ratFlushed(r).valid := any
-      ratFlushed(r).id    := Mux(any, base - off, 0.U)
-    }
-  } else {
-    for (i <- 0 until robDepth) {
-      val idx = (head + i.U)(RobConfig.IdxWidth - 1, 0)
-      when(i.U < survivors && rob(idx).valid && rob(idx).info.writeRd &&
-        rob(idx).info.rd =/= 0.U) {
-        ratFlushed(rob(idx).info.rd).valid := true.B
-        ratFlushed(rob(idx).info.rd).id    := idx
-      }
-      when(i.U < survivors && rob(idx).valid && rob(idx).info.writeFpRd) {
-        fratFlushed(rob(idx).info.rd).valid := true.B
-        fratFlushed(rob(idx).info.rd).id    := idx
-      }
+    e.src1Val := prf.io.readData(2 * i)
+    e.src2Val := prf.io.readData(2 * i + 1)
+    e.src3Val := 0.U
+    if (p.ExtF && i == 0) {
+      prf.io.readAddr(4) := token.src(2)
+      e.src3Val          := prf.io.readData(4)
     }
   }
 
-  // Completion, wakeup and allocation updates.
-  when(!io.trapValid) {
-    if (!p.ExtF) {
-      val vValid  = WireDefault(VecInit(Seq.fill(3)(false.B)))
-      val vResult = WireDefault(VecInit(Seq.fill(3)(0.U(32.W))))
-      val vTarget = WireDefault(VecInit(Seq.fill(3)(0.U(32.W))))
-      val vCause  = WireDefault(VecInit(Seq.fill(3)(0.U(6.W))))
-      val vStStrb = WireDefault(VecInit(Seq.fill(3)(0.U(4.W))))
-      for (k <- 0 until 3) {
-        vValid(k)  := io.comp(k).valid && !io.comp(k).exc
-        vResult(k) := Mux(
-          io.comp(k).exc,
-          io.comp(k).tval,
-          Mux(io.comp(k).store, io.comp(k).stData, io.comp(k).result),
+  val complete = io.comp.zipWithIndex.map { case (c, i) =>
+    val pd = mapping.read(c.idx).pd
+    val w  = prf.io.write(i)
+    w.valid             := c.valid && !c.exc && pd.orR
+    w.bits.addr         := pd
+    w.bits.data         := c.result
+    iq.io.wake(i).valid := w.valid
+    iq.io.wake(i).bits  := pd
+    Mux(c.valid, UIntToOH(c.idx, Depth), 0.U)
+  }.reduce(_ | _)
+  val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
+    Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
+  }.reduce(_ | _)
+  done := (done | complete) & ~allocated
+  // At most one control instruction executes per pair. Untaken instructions
+  // (including non-branches) retire at pc+len; no next-PC completion crossbar.
+  val jump0 = io.comp(0).valid && io.comp(0).taken
+  val jump1 = io.comp(1).valid && io.comp(1).taken
+  val jump  = Mux(jump1, io.comp(1), io.comp(0))
+  when(jump0 || jump1)(targets.write(jump.idx, jump.nextPc))
+  taken :=
+    (taken | Mux(jump0 || jump1, UIntToOH(jump.idx, Depth), 0.U)) & ~allocated
+  if (p.ExtF)
+    when(io.comp(0).valid)(flags.get.write(io.comp(0).idx, io.comp(0).fflags))
+
+  // A younger fault cannot retire before the oldest fault, and any redirect
+  // killing the oldest also kills all younger faults.
+  val faults = io.comp.map(c => (c.valid && c.exc, c.idx, c.cause, c.tval)) :+
+    ((
+      io.alloc(0).valid && io.alloc(0).bits.exc,
+      tail,
+      io.alloc(0).bits.cause,
+      io.alloc(0).bits.tval,
+    ))
+  val oldest =
+    faults.foldLeft((fault: Bool, faultId: UInt, cause: UInt, tval: UInt)) {
+      case ((v, id, why, value), (hit, idx, reason, bad)) =>
+        val replace = hit && (!v || (idx - head) < (id - head))
+        (
+          v || hit,
+          Mux(replace, idx, id),
+          Mux(replace, reason, why),
+          Mux(replace, bad, value),
         )
-        vTarget(k) :=
-          Mux(io.comp(k).store, io.comp(k).stAddr, io.comp(k).nextPc)
-        vCause(k)  := io.comp(k).cause
-        vStStrb(k) := io.comp(k).stStrb
-      }
-      for (i <- 0 until robDepth) {
-        val e  = rob(i)
-        val h1 = VecInit(Seq.tabulate(3)(k =>
-          vValid(k) && !e.src1Ready && e.src1Tag === io.comp(k).idx,
-        ))
-        val s1 = encode3(h1(0), h1(1), h1(2))
-        val h2 = VecInit(Seq.tabulate(3)(k =>
-          vValid(k) && !e.src2Ready && e.src2Tag === io.comp(k).idx,
-        ))
-        val s2 = encode3(h2(0), h2(1), h2(2))
-        rob(i).src1Ready := e.src1Ready || (s1 =/= 0.U)
-        rob(i).src2Ready := e.src2Ready || (s2 =/= 0.U)
-        rob(i).src1Val   := select4(
-          e.src1Val,
-          io.comp(0).result,
-          io.comp(1).result,
-          io.comp(2).result,
-          s1,
-        )
-        rob(i).src2Val := select4(
-          e.src2Val,
-          io.comp(0).result,
-          io.comp(1).result,
-          io.comp(2).result,
-          s2,
-        )
-        val hit = VecInit(Seq.tabulate(3)(k =>
-          io.comp(k).valid && io.comp(k).idx === i.U,
-        ))
-        val sel = encode3(hit(0), hit(1), hit(2))
-        rob(i).done   := e.done || (sel =/= 0.U)
-        rob(i).result :=
-          select4(e.result, vResult(0), vResult(1), vResult(2), sel)
-        rob(i).targetAddr :=
-          select4(e.targetAddr, vTarget(0), vTarget(1), vTarget(2), sel)
-        rob(i).taken := select4(
-          e.taken.asUInt,
-          io.comp(0).taken.asUInt,
-          io.comp(1).taken.asUInt,
-          io.comp(2).taken.asUInt,
-          sel,
-        ).asBool
-        val storeHit = VecInit(Seq.tabulate(3)(k =>
-          hit(k) && io.comp(k).store,
-        ))
-        val storeSel = encode3(storeHit(0), storeHit(1), storeHit(2))
-        rob(i).stStrb :=
-          select4(e.stStrb, vStStrb(0), vStStrb(1), vStStrb(2), storeSel)
-        val excHit = VecInit(Seq.tabulate(3)(k =>
-          hit(k) && io.comp(k).exc,
-        ))
-        val excSel = encode3(excHit(0), excHit(1), excHit(2))
-        rob(i).exc   := e.exc || (excSel =/= 0.U)
-        rob(i).cause :=
-          select4(e.cause, vCause(0), vCause(1), vCause(2), excSel)
-      }
-    } else {
-      // Wake up existing consumers before completion writes, so a completing
-      // entry's result always wins over its own source update in the same cycle.
-      for (i <- 0 until robDepth) {
-        for (k <- 0 until io.compPorts) {
-          when(io.comp(k).valid && !io.comp(k).exc) {
-            when(!rob(i).src1Ready && rob(i).src1Tag === io.comp(k).idx) {
-              rob(i).src1Ready := true.B
-              rob(i).src1Val   := io.comp(k).result
-            }
-            when(!rob(i).src2Ready && rob(i).src2Tag === io.comp(k).idx) {
-              rob(i).src2Ready := true.B
-              rob(i).src2Val   := io.comp(k).result
-            }
-            if (p.ExtF) {
-              when(!rob(i).fpSrc1Ready && rob(i).fpSrc1Tag === io.comp(k).idx) {
-                rob(i).fpSrc1Ready := true.B
-                rob(i).fpSrc1Val   := io.comp(k).result
-              }
-              when(!rob(i).fpSrc2Ready && rob(i).fpSrc2Tag === io.comp(k).idx) {
-                rob(i).fpSrc2Ready := true.B
-                rob(i).fpSrc2Val   := io.comp(k).result
-              }
-              when(!rob(i).fpSrc3Ready && rob(i).fpSrc3Tag === io.comp(k).idx) {
-                rob(i).fpSrc3Ready := true.B
-                rob(i).fpSrc3Val   := io.comp(k).result
-              }
-            }
-          }
-        }
-      }
+    }
+  fault := oldest._1 && !io.trapValid &&
+    (!io.branchFlush || (oldest._2 - head) <= branchDist)
+  faultId := oldest._2
+  cause   := oldest._3
+  tval    := oldest._4
 
-      for (k <- 0 until io.compPorts) {
-        when(io.comp(k).valid) {
-          rob(io.comp(k).idx).done   := true.B
-          rob(io.comp(k).idx).issued := true.B
-          rob(io.comp(k).idx).result :=
-            Mux(
-              io.comp(k).exc,
-              io.comp(k).tval,
-              Mux(io.comp(k).store, io.comp(k).stData, io.comp(k).result),
-            )
-          rob(io.comp(k).idx).targetAddr :=
-            Mux(io.comp(k).store, io.comp(k).stAddr, io.comp(k).nextPc)
-          if (p.ExtF) {
-            rob(io.comp(k).idx).fflags := io.comp(k).fflags
-          }
-          rob(io.comp(k).idx).taken := io.comp(k).taken
-          when(io.comp(k).exc) {
-            rob(io.comp(k).idx).exc   := true.B
-            rob(io.comp(k).idx).cause := io.comp(k).cause
-          }
-          when(io.comp(k).store) {
-            rob(io.comp(k).idx).store  := true.B
-            rob(io.comp(k).idx).stStrb := io.comp(k).stStrb
-          }
-        }
-      }
-
-    }
-
-    def wakeupEntry(in: RobEntry): RobEntry = {
-      val out = WireDefault(in)
-      if (!p.ExtF) {
-        val vv = WireDefault(VecInit(Seq.fill(3)(false.B)))
-        for (k <- 0 until 3) {
-          vv(k) := io.comp(k).valid && !io.comp(k).exc
-        }
-        val h1 = VecInit(Seq.tabulate(3)(k =>
-          vv(k) && !in.src1Ready && in.src1Tag === io.comp(k).idx,
-        ))
-        val s1 = encode3(h1(0), h1(1), h1(2))
-        out.src1Ready := in.src1Ready || (s1 =/= 0.U)
-        out.src1Val   := select4(
-          in.src1Val,
-          io.comp(0).result,
-          io.comp(1).result,
-          io.comp(2).result,
-          s1,
-        )
-        val h2 = VecInit(Seq.tabulate(3)(k =>
-          vv(k) && !in.src2Ready && in.src2Tag === io.comp(k).idx,
-        ))
-        val s2 = encode3(h2(0), h2(1), h2(2))
-        out.src2Ready := in.src2Ready || (s2 =/= 0.U)
-        out.src2Val   := select4(
-          in.src2Val,
-          io.comp(0).result,
-          io.comp(1).result,
-          io.comp(2).result,
-          s2,
-        )
-      } else {
-        for (k <- 0 until io.compPorts) {
-          when(io.comp(k).valid && !io.comp(k).exc) {
-            when(!in.src1Ready && in.src1Tag === io.comp(k).idx) {
-              out.src1Ready := true.B
-              out.src1Val   := io.comp(k).result
-            }
-            when(!in.src2Ready && in.src2Tag === io.comp(k).idx) {
-              out.src2Ready := true.B
-              out.src2Val   := io.comp(k).result
-            }
-            when(!in.fpSrc1Ready && in.fpSrc1Tag === io.comp(k).idx) {
-              out.fpSrc1Ready := true.B
-              out.fpSrc1Val   := io.comp(k).result
-            }
-            when(!in.fpSrc2Ready && in.fpSrc2Tag === io.comp(k).idx) {
-              out.fpSrc2Ready := true.B
-              out.fpSrc2Val   := io.comp(k).result
-            }
-            when(!in.fpSrc3Ready && in.fpSrc3Tag === io.comp(k).idx) {
-              out.fpSrc3Ready := true.B
-              out.fpSrc3Val   := io.comp(k).result
-            }
-          }
-        }
-      }
-      out
-    }
-
-    when(io.disp1) {
-      rob(tail) := wakeupEntry(io.allocEntry0)
-    }
-    when(io.disp2) {
-      rob(tailNext) := wakeupEntry(io.allocEntry1)
-    }
-    when(io.startValid) {
-      rob(io.startIdx).issued := true.B
-    }
-    when(io.startValidExu) {
-      rob(io.startIdxExu).issued := true.B
-    }
-
-    when(io.branchFlush) {
-      for (i <- 0 until robDepth) {
-        val dist = (i.U(RobConfig.IdxWidth.W) - head)(RobConfig.IdxWidth - 1, 0)
-        when(rob(i).valid && dist > branchDist) {
-          rob(i).valid := false.B
-        }
-      }
-    }.otherwise {
-      when(canCommit0) {
-        rob(head).valid := false.B
-      }
-      when(canCommit1) {
-        rob(headNext).valid := false.B
-      }
-    }
+  for (i <- 0 until 2) {
+    val idx  = head + i.U
+    val data = if (i == 0) first else payload.read(idx)
+    val e    = io.retire(i)
+    e.waiveAs[DispatchEntry](_.valid, _.done, _.result, _.taken, _.fflags) :<=
+      data
+    e.valid  := count > i.U
+    e.done   := done(idx)
+    e.exc    := fault && faultId === idx
+    e.cause  := cause
+    e.result := tval
+    e.taken  := taken(idx)
+    e.fflags := (if (p.ExtF) flags.get.read(idx) else 0.U)
+    val update = mapping.read(Mux(recovering, undoTail - (i + 1).U, idx))
+    rename.io.undo(i).valid   := undoCount > i.U
+    rename.io.undo(i).bits    := update
+    rename.io.retire(i).valid := (if (i == 0) io.canCommit0 else io.canCommit1)
+    rename.io.retire(i).bits  := update
   }
+  val Seq(h, h1) = io.retire.toSeq
+  io.canCommit0 := h.valid && h.done && !h.exc && !io.trapValid &&
+    !io.branchFlush && (!recovering || io.storeRetire) &&
+    (h.info.opClass =/= OpClass.store || io.storeRetire)
+  io.canCommit1 := io.canCommit0 && !recovering && h1.valid && h1.done &&
+    !h1.exc && h1.info.opClass =/= OpClass.store
+  io.commitCount := io.canCommit0 +& io.canCommit1
 
-  // RAT updates.
-  when(io.trapValid) {
-    for (r <- 0 until 32) {
-      rat(r).valid := false.B
-      if (p.ExtF) {
-        frat(r).valid := false.B
-      }
-    }
-  }.elsewhen(io.branchFlush) {
-    rat := ratFlushed
-    if (p.ExtF) {
-      frat := fratFlushed
-    }
-  }.otherwise {
-    when(canCommit0 && headEntry.info.writeRd && headEntry.info.rd =/= 0.U &&
-      rat(headEntry.info.rd).valid && rat(headEntry.info.rd).id === head) {
-      rat(headEntry.info.rd).valid := false.B
-    }
-    when(canCommit1 && eHead1.info.writeRd && eHead1.info.rd =/= 0.U &&
-      rat(eHead1.info.rd).valid && rat(eHead1.info.rd).id === headNext) {
-      rat(eHead1.info.rd).valid := false.B
-    }
-    when(io.disp1 && io.allocEntry0.info.writeRd &&
-      io.allocEntry0.info.rd =/= 0.U) {
-      rat(io.allocEntry0.info.rd).valid := true.B
-      rat(io.allocEntry0.info.rd).id    := tail
-    }
-    when(io.disp2 && io.allocEntry1.info.writeRd &&
-      io.allocEntry1.info.rd =/= 0.U) {
-      rat(io.allocEntry1.info.rd).valid := true.B
-      rat(io.allocEntry1.info.rd).id    := tailNext
-    }
-    if (p.ExtF) {
-      when(canCommit0 && headEntry.info.writeFpRd &&
-        frat(headEntry.info.rd).valid && frat(headEntry.info.rd).id === head) {
-        frat(headEntry.info.rd).valid := false.B
-      }
-      when(canCommit1 && eHead1.info.writeFpRd &&
-        frat(eHead1.info.rd).valid && frat(eHead1.info.rd).id === headNext) {
-        frat(eHead1.info.rd).valid := false.B
-      }
-      when(io.disp1 && io.allocEntry0.info.writeFpRd) {
-        frat(io.allocEntry0.info.rd).valid := true.B
-        frat(io.allocEntry0.info.rd).id    := tail
-      }
-      when(io.disp2 && io.allocEntry1.info.writeFpRd) {
-        frat(io.allocEntry1.info.rd).valid := true.B
-        frat(io.allocEntry1.info.rd).id    := tailNext
-      }
-    }
+  def nextPc(e: RetireEntry, id: UInt) =
+    Mux(e.taken, targets.read(id), e.pc + e.len)
+  when(io.canCommit0) {
+    head   := head + io.commitCount
+    archPc := Mux(io.canCommit1, nextPc(h1, head + 1.U), nextPc(h, head))
   }
-
-  // Pointers and architectural state.
-  when(io.trapValid) {
-    head            := 0.U
-    tail            := 0.U
-    count           := 0.U
-    archPc          := io.trapPc
-    serializeActive := false.B
-    for (i <- 0 until robDepth) {
-      rob(i).valid := false.B
+  count := count + allocCount - io.commitCount
+  tail  := tail + allocCount
+  when(io.alloc(0).valid && io.firstSerial) {
+    serial    := true.B
+    serialId  := tail
+    serialSrc := rename.io.token(0).src(0)
+  }.elsewhen((io.canCommit0 && head === serialId) ||
+    (io.canCommit1 && head + 1.U === serialId)) {
+    serial := false.B
+  }
+  when(recovering) {
+    val step = Mux(undoCount > 1.U, 2.U, 1.U)
+    undoCount := undoCount - step
+    undoTail  := undoTail - step
+  }
+  when(io.trapValid || io.branchFlush) {
+    // A second older redirect during rollback extends the active undo range.
+    val remaining =
+      Mux(recovering, undoCount - Mux(undoCount > 1.U, 2.U, 1.U), 0.U)
+    when(!recovering)(undoTail := tail)
+    undoCount := remaining + count - Mux(io.trapValid, 0.U, survivors)
+    tail      := Mux(io.trapValid, head, branchTail)
+    count     := Mux(io.trapValid, 0.U, survivors)
+    when(io.trapValid)(archPc := io.trapPc)
+    when(io.trapValid || (serialId - head) > branchDist)(serial := false.B)
+  }
+  io.intRegs := 0.U.asTypeOf(io.intRegs)
+  io.fpRegs  := 0.U.asTypeOf(io.fpRegs)
+  if (p.Sim) {
+    // Simulation shadow only: architectural state changes on retirement, never
+    // on a speculative write, and is not a read port of the synthesized PRF.
+    val results = Reg(Vec(Depth, UInt(32.W)))
+    for (c <- io.comp) when(c.valid)(results(c.idx) := c.result)
+    val regs = RegInit(VecInit(Seq.fill(32)(0.U(32.W))))
+    val fp   = RegInit(VecInit(Seq.fill(32)(0.U(32.W))))
+    for (i <- 0 until 2) {
+      val e     = io.retire(i)
+      val value = results(head + i.U)
+      when(!e.exc)(e.result := value)
+      when(rename.io.retire(i).valid) {
+        when(e.info.writeRd && e.info.rd.orR)(regs(e.info.rd) := value)
+        when(e.info.writeFpRd)(fp(e.info.rd) := value)
+      }
     }
-  }.elsewhen(io.branchFlush) {
-    val newTail = (io.branchFlushIdx + 1.U)(RobConfig.IdxWidth - 1, 0)
-    tail  := newTail
-    count := survivors
-    when(!serializeSurvives) {
-      serializeActive := false.B
-    }
-  }.otherwise {
-    head := (head + commitCount)(RobConfig.IdxWidth - 1, 0)
-    tail :=
-      (tail + Cat(0.U(1.W), io.disp1.asUInt) +
-        Cat(0.U(1.W), io.disp2.asUInt))(RobConfig.IdxWidth - 1, 0)
-    count :=
-      (count - commitCount + Cat(0.U(1.W), io.disp1.asUInt) +
-        Cat(0.U(1.W), io.disp2.asUInt))(RobConfig.CountWidth - 1, 0)
-
-    when(io.disp1 && io.firstSerial) {
-      serializeActive := true.B
-      serializeId     := tail
-    }.elsewhen((canCommit0 && head === serializeId) ||
-      (canCommit1 && headNext === serializeId)) {
-      serializeActive := false.B
-    }
-
-    when(canCommit1) {
-      archPc := entryNextPc(eHead1)
-    }.elsewhen(canCommit0) {
-      archPc := entryNextPc(headEntry)
-    }
+    io.intRegs := regs
+    io.fpRegs  := fp
+    assert(count +& undoCount <= Depth.U)
+    assert(!io.storeRetire || io.canCommit0)
   }
 }

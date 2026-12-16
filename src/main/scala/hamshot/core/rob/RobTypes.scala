@@ -13,13 +13,6 @@ object RobConfig {
   val PtrWidth   = IdxWidth
 }
 
-/** Resolved source operand: `value` is valid when `ready` is high or `tag` names a pending producer. */
-class SourceInfo extends Bundle {
-  val ready = Bool()
-  val value = UInt(32.W)
-  val tag   = UInt(RobConfig.IdxWidth.W)
-}
-
 /** Single-cycle ROB completion event; store fields are valid when `store` is set. */
 class Completion extends Bundle {
   val valid  = Bool()
@@ -38,64 +31,48 @@ class Completion extends Bundle {
   val taken  = Bool()
 }
 
-/** Reorder-buffer entry. `issued` prevents duplicate issue; `done` means result/exception is final. */
-class RobEntry(implicit p: HamshotParameter) extends Bundle {
-  val valid  = Bool()
-  val done   = Bool()
-  val issued = Bool()
-
+/** Decoded payload written once at dispatch. Data operands live only in the PRF. */
+class DispatchEntry(implicit p: HamshotParameter) extends Bundle {
   val pc   = UInt(32.W)
   val inst = UInt(32.W)
   val len  = UInt(3.W)
   val info = new DecodeInfo
 
-  val src1Ready = Bool()
-  val src2Ready = Bool()
-  val src1Val   = UInt(32.W)
-  val src2Val   = UInt(32.W)
-  val src1Tag   = UInt(RobConfig.IdxWidth.W)
-  val src2Tag   = UInt(RobConfig.IdxWidth.W)
-
-  val fpSrc1Ready = Bool()
-  val fpSrc2Ready = Bool()
-  val fpSrc3Ready = Bool()
-  val fpSrc1Val   = UInt(32.W)
-  val fpSrc2Val   = UInt(32.W)
-  val fpSrc3Val   = UInt(32.W)
-  val fpSrc1Tag   = UInt(RobConfig.IdxWidth.W)
-  val fpSrc2Tag   = UInt(RobConfig.IdxWidth.W)
-  val fpSrc3Tag   = UInt(RobConfig.IdxWidth.W)
-
-  val result = UInt(32.W)
-  val fflags = UInt(5.W)
-  val taken  = Bool()
-
+  val tval  = UInt(32.W)
   val exc   = Bool()
   val cause = UInt(6.W)
 
-  val store      = Bool()
   val targetAddr = UInt(32.W)
-  val stStrb     = UInt(4.W)
 
   val predTaken    = Bool()
   val predBhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
   val predRasPtr   = UInt(p.Branch.RetAddrStack.PtrWidth.W)
 }
 
-class RatEntry extends Bundle {
-  val valid = Bool()
-  val id    = UInt(RobConfig.IdxWidth.W)
+class RenameRecord(implicit p: HamshotParameter) extends Bundle {
+  val rd  = UInt(p.ArchWidth.W)
+  val pd  = UInt(p.PhysWidth.W)
+  val old = UInt(p.PhysWidth.W)
 }
 
-/**
-  * Compact store-forwarding view of one ROB entry. `valid` is already qualified
-  * with completion and store opClass so the LSU scan only compares addresses.
-  */
-class StoreViewEntry extends Bundle {
-  val valid      = Bool()
-  val targetAddr = UInt(32.W)
-  val result     = UInt(32.W)
-  val stStrb     = UInt(4.W)
+/** Physical source addresses follow the selected instruction into execute. */
+class IssueToken(implicit p: HamshotParameter) extends Bundle {
+  val idx = UInt(RobConfig.IdxWidth.W)
+  val src = Vec(if (p.ExtF) 3 else 2, UInt(p.PhysWidth.W))
+}
+
+class RetireEntry(implicit p: HamshotParameter) extends DispatchEntry {
+  val valid  = Bool()
+  val done   = Bool()
+  val result = UInt(32.W)
+  val taken  = Bool()
+  val fflags = UInt(5.W)
+}
+
+class ExecuteEntry(implicit p: HamshotParameter) extends DispatchEntry {
+  val src1Val = UInt(32.W)
+  val src2Val = UInt(32.W)
+  val src3Val = UInt(32.W)
 }
 
 /** Narrow view of the ROB head used by the LSU store-commit path. */

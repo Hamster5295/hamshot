@@ -15,6 +15,7 @@ class MduResp(implicit p: HamshotParameter) extends Bundle {
 }
 
 class MduIO(implicit p: HamshotParameter) extends Bundle {
+  val flush         = Input(Bool())
   val req           = Flipped(Decoupled(new MduReq))
   val resp          = Decoupled(new MduResp)
   val mulFastResult = Output(UInt(p.XLEN.W))
@@ -127,5 +128,9 @@ class Mdu(implicit p: HamshotParameter) extends Module {
       remReg  := remNext
       quotReg := quotNext
     }
+  }
+  when(io.flush) {
+    busy      := false.B
+    respValid := false.B
   }
 }
