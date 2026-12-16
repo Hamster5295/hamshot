@@ -86,3 +86,22 @@ class RatEntry extends Bundle {
   val valid = Bool()
   val id    = UInt(RobConfig.IdxWidth.W)
 }
+
+/**
+  * Compact store-forwarding view of one ROB entry. `valid` is already qualified
+  * with completion and store opClass so the LSU scan only compares addresses.
+  */
+class StoreViewEntry extends Bundle {
+  val valid      = Bool()
+  val targetAddr = UInt(32.W)
+  val result     = UInt(32.W)
+  val stStrb     = UInt(4.W)
+}
+
+/** Narrow view of the ROB head used by the LSU store-commit path. */
+class HeadStoreView extends Bundle {
+  val ready      = Bool()
+  val targetAddr = UInt(32.W)
+  val result     = UInt(32.W)
+  val stStrb     = UInt(4.W)
+}

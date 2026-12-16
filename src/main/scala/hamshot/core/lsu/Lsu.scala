@@ -5,8 +5,9 @@ import chisel3.util._
 import hamshot.DataPort
 import hamshot.HamshotParameter
 import hamshot.core.rob.Completion
+import hamshot.core.rob.HeadStoreView
 import hamshot.core.rob.RobConfig
-import hamshot.core.rob.RobEntry
+import hamshot.core.rob.StoreViewEntry
 import hamshot.isa.OpClass
 import hamshot.isa.TrapCause
 import hamshot.utils.CoreUtils.wrapAdd
@@ -24,23 +25,39 @@ class LsuSync extends Bundle {
   val stEff  = UInt(32.W)
 }
 
+/** Narrow execution snapshot handed from the issue stage to the LSU. */
+class LsuReq extends Bundle {
+  val pc        = UInt(32.W)
+  val len       = UInt(3.W)
+  val src1Val   = UInt(32.W)
+  val src2Val   = UInt(32.W)
+  val fpSrc2Val = UInt(32.W)
+  val imm       = UInt(32.W)
+  val funct3    = UInt(3.W)
+  val opClass   = OpClass()
+  val useFpRs2  = Bool()
+}
+
 class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
   val idx     = UInt(RobConfig.IdxWidth.W)
   val addr    = UInt(32.W)
   val eff     = UInt(32.W)
   val fwdData = UInt(32.W)
   val fwdMask = UInt(4.W)
+  val nextPc  = UInt(32.W)
+  val funct3  = UInt(3.W)
 }
 
 class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val dmem = new DataPort
 
-  val robEntries = Input(Vec(RobConfig.Depth, new RobEntry))
-  val head       = Input(UInt(RobConfig.IdxWidth.W))
+  val storeView = Input(Vec(RobConfig.Depth, new StoreViewEntry))
+  val headStore = Input(new HeadStoreView)
+  val head      = Input(UInt(RobConfig.IdxWidth.W))
 
   val reqValid = Input(Bool())
   val reqIdx   = Input(UInt(RobConfig.IdxWidth.W))
-  val reqEntry = Input(new RobEntry)
+  val reqEntry = Input(new LsuReq)
 
   val trapValid   = Input(Bool())
   val branchFlush = Input(Bool())
@@ -83,6 +100,8 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val memState    = RegInit(memIdle)
   val memIdx      = RegInit(0.U(RobConfig.IdxWidth.W))
   val memEffAddr  = RegInit(0.U(32.W))
+  val memNextPc   = RegInit(0.U(32.W))
+  val memFunct3   = RegInit(0.U(3.W))
   val reqAddrReg  = RegInit(0.U(32.W))
   val reqDataReg  = RegInit(0.U(32.W))
   val reqStrbReg  = RegInit(0.U(4.W))
@@ -103,24 +122,22 @@ class Lsu(implicit p: HamshotParameter) extends Module {
 
   val e0 = io.reqEntry
 
-  val headEntry          = io.robEntries(io.head)
-  val headStoreReadyComb = headEntry.valid && headEntry.done &&
-    !headEntry.exc && headEntry.info.opClass === OpClass.store
-  val headStoreReadyReg = RegInit(false.B)
-  val headStoreReady    = headStoreReadyReg
+  val headStoreReadyComb = io.headStore.ready
+  val headStoreReadyReg  = RegInit(false.B)
+  val headStoreReady     = headStoreReadyReg
 
-  val loadAddr    = e0.src1Val + e0.info.imm
+  val loadAddr    = e0.src1Val + e0.imm
   val loadAligned = WireDefault(true.B)
-  switch(e0.info.funct3) {
+  switch(e0.funct3) {
     is("b001".U)(loadAligned := loadAddr(0) === 0.U)
     is("b101".U)(loadAligned := loadAddr(0) === 0.U)
     is("b010".U)(loadAligned := loadAddr(1, 0) === 0.U)
   }
 
-  val storeAddr    = e0.src1Val + e0.info.imm
+  val storeAddr    = e0.src1Val + e0.imm
   val storeAligned = WireDefault(true.B)
   val storeStrb    = WireDefault("b0001".U(4.W))
-  switch(e0.info.funct3) {
+  switch(e0.funct3) {
     is("b000".U)(storeStrb := ("b0001".U(4.W) << storeAddr(1, 0)))
     is("b001".U) {
       storeAligned := storeAddr(0) === 0.U
@@ -132,54 +149,71 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     }
   }
   val storeDataRaw =
-    if (p.ExtF) Mux(e0.info.useFpRs2, e0.fpSrc2Val, e0.src2Val)
+    if (p.ExtF) Mux(e0.useFpRs2, e0.fpSrc2Val, e0.src2Val)
     else e0.src2Val
   val storeDataShifted = storeDataRaw << Cat(storeAddr(1, 0), 0.U(3.W))
   val storeData        = storeDataShifted(31, 0)
+
+  // Forwarding scan runs in physical ROB order: every lane has a fixed index,
+  // so no ROB-entry variable-index mux is needed. Entry age is compared
+  // against the load's age distance from head, then four 1-bit match masks are
+  // rotated into age order and priority-encoded from the newest end.
+  def rotRightConst(m: UInt, amt: Int): UInt =
+    if (amt == 0) m
+    else Cat(m(amt - 1, 0), m(RobConfig.Depth - 1, amt))
+
+  def ageRotate(m: UInt): UInt = {
+    var x = m
+    for (b <- 0 until log2Ceil(RobConfig.Depth)) {
+      val amt = 1 << b
+      x = Mux(io.head(b), rotRightConst(x, amt), x)
+    }
+    x
+  }
 
   val loadWordAddr = Cat(loadAddr(31, 2), 0.U(2.W))
   val loadDist     = (io.reqIdx - io.head)(RobConfig.IdxWidth - 1, 0)
   val fwdBytes     = Wire(Vec(4, UInt(8.W)))
   val fwdBits      = Wire(Vec(4, Bool()))
-  val laneSt       = Wire(Vec(RobConfig.Depth, new RobEntry))
-  val laneOlder    = Wire(Vec(RobConfig.Depth, Bool()))
+  val byteMatchP   = Wire(Vec(4, Vec(RobConfig.Depth, Bool())))
   for (i <- 0 until RobConfig.Depth) {
-    val idx = wrapAdd(io.head, i.U(RobConfig.IdxWidth.W), RobConfig.IdxWidth)
-    val st  = io.robEntries(idx)
-    laneSt(i)    := st
-    laneOlder(i) := i.U(RobConfig.IdxWidth.W) < loadDist &&
-      st.valid && st.done &&
-      st.info.opClass === OpClass.store && st.targetAddr === loadWordAddr
+    val st   = io.storeView(i)
+    val dist = (i.U(RobConfig.IdxWidth.W) - io.head)(
+      RobConfig.IdxWidth - 1,
+      0,
+    )
+    val hit = st.valid && dist < loadDist && st.targetAddr === loadWordAddr
+    for (bi <- 0 until 4) {
+      byteMatchP(bi)(i) := hit && st.stStrb(bi)
+    }
   }
   for (bi <- 0 until 4) {
-    val cand  = Wire(Vec(RobConfig.Depth, Bool()))
-    var level = Wire(Vec(RobConfig.Depth, UInt(9.W)))
-    for (i <- 0 until RobConfig.Depth) {
-      val st = laneSt(i)
-      cand(i)  := laneOlder(i) && st.stStrb(bi)
-      level(i) := Cat(cand(i), st.result(8 * bi + 7, 8 * bi))
-    }
-    for (step <- 0 until log2Ceil(RobConfig.Depth)) {
-      val width = RobConfig.Depth >> (step + 1)
-      val next  = Wire(Vec(width, UInt(9.W)))
-      for (k <- 0 until width) {
-        next(k) := Mux(level(2 * k + 1)(8), level(2 * k + 1), level(2 * k))
-      }
-      level = next
-    }
-    fwdBits(bi)  := level(0)(8)
-    fwdBytes(bi) := level(0)(7, 0)
+    val matchP   = byteMatchP(bi).asUInt
+    val matchAge = ageRotate(matchP)
+    val newest   = PriorityEncoder(Reverse(matchAge))
+    val phys     = wrapAdd(
+      io.head,
+      (RobConfig.Depth - 1).U(RobConfig.IdxWidth.W) - newest,
+      RobConfig.IdxWidth,
+    )
+    val byteLane = VecInit(
+      (0 until RobConfig.Depth).map(i =>
+        io.storeView(i).result(8 * bi + 7, 8 * bi),
+      ),
+    )
+    fwdBits(bi)  := matchP.orR
+    fwdBytes(bi) := byteLane(phys)
   }
   val fwdData = Cat(fwdBytes(3), fwdBytes(2), fwdBytes(1), fwdBytes(0))
   val fwdMask = Cat(fwdBits(3), fwdBits(2), fwdBits(1), fwdBits(0))
 
-  val isLoad    = e0.info.opClass === OpClass.load
-  val isStore   = e0.info.opClass === OpClass.store
+  val isLoad    = e0.opClass === OpClass.load
+  val isStore   = e0.opClass === OpClass.store
   val loadStart = io.reqValid && isLoad && loadAligned
   val loadMisal = io.reqValid && isLoad && !loadAligned
 
   val loadNeedMask = WireDefault("b1111".U(4.W))
-  switch(e0.info.funct3) {
+  switch(e0.funct3) {
     is("b000".U)(loadNeedMask := ("b0001".U(4.W) << loadAddr(1, 0)))
     is("b001".U)(loadNeedMask := ("b0011".U(4.W) << loadAddr(1, 0)))
   }
@@ -229,7 +263,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     idleStoreReq || idleQueuedLoadReq || idleDirectLoadReq
   val directAddr = Mux(
     idleStoreReq,
-    headEntry.targetAddr,
+    io.headStore.targetAddr,
     Mux(idleQueuedLoadReq, qHead.addr, Cat(loadAddr(31, 2), 0.U(2.W))),
   )
 
@@ -243,6 +277,8 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   lqPushEntry.eff     := loadAddr
   lqPushEntry.fwdData := fwdData
   lqPushEntry.fwdMask := fwdMask
+  lqPushEntry.nextPc  := e0.pc + e0.len
+  lqPushEntry.funct3  := e0.funct3
 
   val comp = WireDefault(0.U.asTypeOf(new Completion))
   val sync = WireDefault(0.U.asTypeOf(new LsuSync))
@@ -269,7 +305,6 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     sync.stEff  := storeAddr
   }
 
-  val respEntry = io.robEntries(memIdx)
   val respBytes = Wire(Vec(4, UInt(8.W)))
   for (bi <- 0 until 4) {
     respBytes(bi) := Mux(
@@ -280,12 +315,12 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   }
   val respMerged =
     Cat(respBytes(3), respBytes(2), respBytes(1), respBytes(0))
-  val respLoaded = extractLoad(respMerged, memEffAddr, respEntry.info.funct3)
+  val respLoaded = extractLoad(respMerged, memEffAddr, memFunct3)
 
   when(loadRespTake) {
     comp.valid  := true.B
     comp.idx    := memIdx
-    comp.nextPc := respEntry.pc + respEntry.len
+    comp.nextPc := memNextPc
     when(io.dmem.resp.bits.fault) {
       comp.exc   := true.B
       comp.cause := TrapCause.LoadAccessFault.U
@@ -296,7 +331,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   }
 
   val bypassValue =
-    extractLoad(fwdData, loadAddr, e0.info.funct3)
+    extractLoad(fwdData, loadAddr, e0.funct3)
 
   io.comp       := comp
   io.sync       := sync
@@ -326,9 +361,9 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.dmem.req.bits.addr :=
     Mux(directReq, directAddr, reqAddrReg)
   io.dmem.req.bits.wdata :=
-    Mux(directReq, headEntry.result, reqDataReg)
+    Mux(directReq, io.headStore.result, reqDataReg)
   io.dmem.req.bits.wstrb :=
-    Mux(directReq, headEntry.stStrb, reqStrbReg)
+    Mux(directReq, io.headStore.stStrb, reqStrbReg)
   io.dmem.resp.ready := (memState === memLoadRsp || memState === memStoRsp) &&
     !io.branchFlush
 
@@ -339,13 +374,15 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     when(memState === memIdle) {
       when(storeCommitStart) {
         memIdx       := io.head
-        reqAddrReg   := headEntry.targetAddr
-        reqDataReg   := headEntry.result
-        reqStrbReg   := headEntry.stStrb
+        reqAddrReg   := io.headStore.targetAddr
+        reqDataReg   := io.headStore.result
+        reqStrbReg   := io.headStore.stStrb
         nextMemState := Mux(io.dmem.req.ready, memStoRsp, memStoReq)
       }.elsewhen(!lqEmpty) {
         memIdx       := qHead.idx
         memEffAddr   := qHead.eff
+        memNextPc    := qHead.nextPc
+        memFunct3    := qHead.funct3
         reqAddrReg   := qHead.addr
         memFwdData   := qHead.fwdData
         memFwdMask   := qHead.fwdMask
@@ -353,6 +390,8 @@ class Lsu(implicit p: HamshotParameter) extends Module {
       }.elsewhen(loadMissStart) {
         memIdx       := io.reqIdx
         memEffAddr   := loadAddr
+        memNextPc    := e0.pc + e0.len
+        memFunct3    := e0.funct3
         reqAddrReg   := Cat(loadAddr(31, 2), 0.U(2.W))
         memFwdData   := fwdData
         memFwdMask   := fwdMask

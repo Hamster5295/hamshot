@@ -41,6 +41,8 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
 
   // Architectural state and ROB views.
   val entries         = Output(Vec(RobConfig.Depth, new RobEntry))
+  val storeView       = Output(Vec(RobConfig.Depth, new StoreViewEntry))
+  val headStore       = Output(new HeadStoreView)
   val ratView         = Output(Vec(32, new RatEntry))
   val fratView        = Output(Vec(32, new RatEntry))
   val head            = Output(UInt(RobConfig.IdxWidth.W))
@@ -124,14 +126,27 @@ class Rob(implicit p: HamshotParameter) extends Module {
     io.fpReadData := 0.U.asTypeOf(Vec(6, UInt(32.W)))
     io.fpRegs     := 0.U.asTypeOf(Vec(32, UInt(32.W)))
   }
-  io.entries         := rob
-  io.ratView         := rat
-  io.fratView        := frat
-  io.head            := head
-  io.tail            := tail
-  io.count           := count
-  io.archPc          := archPc
-  io.serializeActive := serializeActive
+  io.entries := rob
+  for (i <- 0 until robDepth) {
+    val e = rob(i)
+    io.storeView(i).valid := e.valid && e.done &&
+      e.info.opClass === OpClass.store
+    io.storeView(i).targetAddr := e.targetAddr
+    io.storeView(i).result     := e.result
+    io.storeView(i).stStrb     := e.stStrb
+  }
+  io.headStore.ready := headValid && headEntry.done && !headEntry.exc &&
+    headIsStore
+  io.headStore.targetAddr := headEntry.targetAddr
+  io.headStore.result     := headEntry.result
+  io.headStore.stStrb     := headEntry.stStrb
+  io.ratView              := rat
+  io.fratView             := frat
+  io.head                 := head
+  io.tail                 := tail
+  io.count                := count
+  io.archPc               := archPc
+  io.serializeActive      := serializeActive
 
   regFile.io.write(0).valid :=
     canCommit0 && headEntry.info.writeRd && headEntry.info.rd =/= 0.U

@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.core.frontend.BpuUpdate
+import hamshot.core.lsu.LsuReq
 import hamshot.core.lsu.LsuSync
 import hamshot.core.rob.Completion
 import hamshot.core.rob.RobConfig
@@ -41,7 +42,7 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
 
   val lsuReqValid = Output(Bool())
   val lsuReqIdx   = Output(UInt(RobConfig.IdxWidth.W))
-  val lsuReqEntry = Output(new RobEntry)
+  val lsuReqEntry = Output(new LsuReq)
 
   val startValid = Output(Bool())
   val startIdx   = Output(UInt(RobConfig.IdxWidth.W))
@@ -387,9 +388,23 @@ class Exu(implicit p: HamshotParameter) extends Module {
   }
   val fpuReqFire = fpStart && fpuReqReady
 
+  def lsuReq(e: RobEntry): LsuReq = {
+    val out = WireDefault(0.U.asTypeOf(new LsuReq))
+    out.pc        := e.pc
+    out.len       := e.len
+    out.src1Val   := e.src1Val
+    out.src2Val   := e.src2Val
+    out.fpSrc2Val := e.fpSrc2Val
+    out.imm       := e.info.imm
+    out.funct3    := e.info.funct3
+    out.opClass   := e.info.opClass
+    out.useFpRs2  := e.info.useFpRs2
+    out
+  }
+
   io.lsuReqValid := s0Load || s0Store || lsuOnSlot1
   io.lsuReqIdx   := Mux(lsuOnSlot1, issIdx1, issIdx0)
-  io.lsuReqEntry := Mux(lsuOnSlot1, e1, e0)
+  io.lsuReqEntry := Mux(lsuOnSlot1, lsuReq(e1), lsuReq(e0))
 
   when(fast0Valid) {
     comp(0).valid  := true.B

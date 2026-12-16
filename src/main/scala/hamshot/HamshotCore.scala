@@ -454,7 +454,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   // --- LSU module wiring ---
   io.dmem <> lsu.io.dmem
-  lsu.io.robEntries  := rob
+  lsu.io.storeView   := robUnit.io.storeView
+  lsu.io.headStore   := robUnit.io.headStore
   lsu.io.head        := head
   lsu.io.reqValid    := exu.io.lsuReqValid
   lsu.io.reqIdx      := exu.io.lsuReqIdx
