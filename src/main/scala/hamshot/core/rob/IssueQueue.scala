@@ -67,7 +67,7 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     s.store   := op === OpClass.store
     s.load    := op === OpClass.load
     s.special := op === OpClass.mdu || op === OpClass.fp
-    s.slow    := op === OpClass.fp || (op === OpClass.mdu && d.funct3(2))
+    s.slow    := op === OpClass.fp || op === OpClass.mdu
     val enqueue = a.valid && !a.bits.exc && op =/= OpClass.system &&
       op =/= OpClass.csr
     val waits = VecInit(s.token.src.map { src =>

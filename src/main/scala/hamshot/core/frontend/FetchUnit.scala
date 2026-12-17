@@ -289,7 +289,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   predRedirectReg.valid := predRedirect && !io.redirect.valid
   when(predRedirect)(predRedirectReg.bits := predRedirectTarget)
   val popBytes = Mux(pop1, firstLen + secondLen, Mux(pop0, firstLen, 0.U(4.W)))
-  val popHalf  = popBytes >> 1
+  val popHalf = popBytes >> 1
 
   val flush      = io.redirect.valid || predFlush
   val redirectPc =

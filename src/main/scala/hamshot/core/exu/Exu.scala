@@ -230,8 +230,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val s0Load     = stageValid0 && e0.info.opClass === OpClass.load
   val s0Store    = stageValid0 && e0.info.opClass === OpClass.store
   val s0Mdu      = stageValid0 && e0.info.opClass === OpClass.mdu
-  val s0MduFast  = s0Mdu && e0.info.funct3(2) === 0.U
-  val s0MduSlow  = s0Mdu && e0.info.funct3(2) === 1.U
   val s0Fp       = stageValid0 && e0.info.opClass === OpClass.fp
   val s1Load     = stageValid1 && e1.info.opClass === OpClass.load
   val s1Store    = stageValid1 && e1.info.opClass === OpClass.store
@@ -244,7 +242,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mispredict1 = fast1Valid && isCtrlClass(e1.info.opClass) &&
     (ctrl1 =/= e1.predTaken || (ctrl1 && ctrlTarget1 =/= e1.targetAddr))
 
-  val mduReqFire = s0MduSlow && mduState === mduIdle && mdu.io.req.ready
+  val mduReqFire = s0Mdu && mduState === mduIdle && mdu.io.req.ready
 
   val fpRmResolved = Mux(e0.info.rm === 7.U, io.csrFrm, e0.info.rm)
   val fpStart      =
@@ -284,26 +282,23 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   for (i <- 0 until 2) {
     val fastBypass = if (i == 0) fast0Valid else fast1Valid
-    val mulBypass  = if (i == 0) s0MduFast else false.B
-    io.exBypass(i).valid     := (fastBypass || mulBypass) && exPd(i).orR
+    io.exBypass(i).valid     := fastBypass && exPd(i).orR
     io.exBypass(i).bits.addr := exPd(i)
-    io.exBypass(i).bits.data :=
-      Mux(mulBypass, mdu.io.mulFastResult, if (i == 0) result0 else result1)
+    io.exBypass(i).bits.data := (if (i == 0) result0 else result1)
   }
 
   // Lane completion snapshot before registering into WB.
   def laneComp(i: Int): Valid[Completion] = {
-    val out     = WireDefault(0.U.asTypeOf(Valid(new Completion)))
-    val c       = out.bits
-    val idx     = exIdx(i)
-    val e       = if (i == 0) e0 else e1
-    val fast    = if (i == 0) fast0Valid else fast1Valid
-    val load    = if (i == 0) s0Load else s1Load
-    val store   = if (i == 0) s0Store else s1Store
-    val mduFast = if (i == 0) s0MduFast else false.B
-    val result  = if (i == 0) result0 else result1
-    val nextPc  = if (i == 0) nextPc0 else nextPc1
-    val ctrl    = if (i == 0) ctrl0 else ctrl1
+    val out    = WireDefault(0.U.asTypeOf(Valid(new Completion)))
+    val c      = out.bits
+    val idx    = exIdx(i)
+    val e      = if (i == 0) e0 else e1
+    val fast   = if (i == 0) fast0Valid else fast1Valid
+    val load   = if (i == 0) s0Load else s1Load
+    val store  = if (i == 0) s0Store else s1Store
+    val result = if (i == 0) result0 else result1
+    val nextPc = if (i == 0) nextPc0 else nextPc1
+    val ctrl   = if (i == 0) ctrl0 else ctrl1
     c.idx := idx
     c.pd  := exPd(i)
     when(fast) {
@@ -318,10 +313,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
     when(load && io.lsuBypassHit) {
       out.valid := true.B
       c.result  := io.lsuBypassData
-    }
-    when(mduFast) {
-      out.valid := true.B
-      c.result  := mdu.io.mulFastResult
     }
     val syncOwner = if (i == 1) lsuOnSlot1 else !lsuOnSlot1
     when(io.lsuSync.valid && (load || store) && syncOwner) {
@@ -421,7 +412,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     compNext(1).bits := lane1.bits
   }
 
-  mdu.io.req.valid   := s0MduSlow && mduState === mduIdle
+  mdu.io.req.valid   := s0Mdu && mduState === mduIdle
   mdu.io.req.bits.op := e0.info.funct3
   mdu.io.req.bits.a  := e0.src1Val
   mdu.io.req.bits.b  := e0.src2Val
@@ -429,8 +420,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   mdu.io.flush       := io.trapValid
 
   val slowStarting = ex(0).valid &&
-    ((e0.info.opClass === OpClass.mdu && e0.info.funct3(2)) ||
-      e0.info.opClass === OpClass.fp)
+    (e0.info.opClass === OpClass.mdu || e0.info.opClass === OpClass.fp)
   val slowInRr = (0 until 2).map(i => rr(i).valid && rr(i).bits.slow).reduce(
     _ || _,
   )

@@ -47,10 +47,9 @@ class Rename(implicit p: HamshotParameter) extends Module {
       d.opClass === hamshot.isa.OpClass.lui ||
       d.opClass === hamshot.isa.OpClass.auipc ||
       d.opClass === hamshot.isa.OpClass.jal ||
-      d.opClass === hamshot.isa.OpClass.jalr ||
-      (d.opClass === hamshot.isa.OpClass.mdu && !d.funct3(2))
+      d.opClass === hamshot.isa.OpClass.jalr
     t.slow := d.opClass === hamshot.isa.OpClass.fp ||
-      (d.opClass === hamshot.isa.OpClass.mdu && d.funct3(2))
+      d.opClass === hamshot.isa.OpClass.mdu
     t.src(0) :=
       Mux(d.useRs1 || d.useFpRs1, lookup(arch(d.rs1, d.useFpRs1)), 0.U)
     t.src(1) :=
