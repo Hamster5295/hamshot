@@ -50,6 +50,7 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
 class FrontendSlot(implicit p: HamshotParameter) extends Bundle {
   val valid = Bool()
   val fetch = new FetchInst
+  val info  = new DecodeInfo
 }
 
 /**
@@ -81,6 +82,10 @@ class Frontend(implicit p: HamshotParameter) extends Module {
 
   val fetchIn0 = fetchUnit.io.out(0).bits
   val fetchIn1 = fetchUnit.io.out(1).bits
+  decoder0.io.inst := fetchIn0.inst
+  decoder1.io.inst := fetchIn1.inst
+  val fetchInfo0 = decoder0.io.info
+  val fetchInfo1 = decoder1.io.info
 
   val dispSlots = RegInit(
     VecInit(Seq.fill(2)(0.U.asTypeOf(new FrontendSlot))),
@@ -89,10 +94,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val slot1 = dispSlots(1)
   val f0    = slot0.fetch
   val f1    = slot1.fetch
-  decoder0.io.inst := f0.inst
-  decoder1.io.inst := f1.inst
-  val di0 = decoder0.io.info
-  val di1 = decoder1.io.info
+  val di0   = slot0.info
+  val di1   = slot1.info
 
   def rawInst(f: FetchInst): UInt =
     Mux(f.len === 4.U, f.inst, Cat(0.U(16.W), f.raw))
@@ -190,17 +193,20 @@ class Frontend(implicit p: HamshotParameter) extends Module {
       nextSlot1.valid            := true.B
       nextSlot1.fetch            := fetchIn0
       nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
+      nextSlot1.info             := fetchInfo0
     }
   }.elsewhen(takeFetch) {
     when(fetchUnit.io.out(0).valid) {
       nextSlot0.valid            := true.B
       nextSlot0.fetch            := fetchIn0
       nextSlot0.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
+      nextSlot0.info             := fetchInfo0
     }
     when(fetchUnit.io.out(1).valid) {
       nextSlot1.valid            := true.B
       nextSlot1.fetch            := fetchIn1
       nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(1)
+      nextSlot1.info             := fetchInfo1
     }
   }
   dispSlots(0) := nextSlot0
