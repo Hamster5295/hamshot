@@ -54,8 +54,9 @@ class BpuRecover(implicit p: HamshotParameter) extends Bundle {
 }
 
 class BtbEntry(implicit p: HamshotParameter) extends Bundle {
-  val tag    = UInt(p.Branch.TargetBuf.TagWidth.W)
-  val target = UInt(32.W)
+  private val tagW = if (p.Fpga) 8 else p.Branch.TargetBuf.TagWidth
+  val tag          = UInt(tagW.W)
+  val target       = UInt(32.W)
 }
 
 class TageEntry(val tagW: Int, val ctrW: Int) extends Bundle {
@@ -179,7 +180,9 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     )
 
     def btbIndex(pc: UInt): UInt = pc(btbParam.IndexWidth, 1)
-    def btbTag(pc:   UInt): UInt = pc(31, btbParam.IndexWidth + 1)
+    def btbTag(pc: UInt):   UInt =
+      if (p.Fpga) pc(btbParam.IndexWidth + 8, btbParam.IndexWidth + 1)
+      else pc(31, btbParam.IndexWidth + 1)
 
     // Two tagged TAGE tables over a bimodal
     // base. History lengths are 24 and 32 bits; the 32-bit GHR is folded with
