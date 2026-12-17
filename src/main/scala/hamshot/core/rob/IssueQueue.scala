@@ -138,7 +138,7 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     Mux(firstMem, oNoMem, Mux(firstSpec, oAny1, oAny2)),
   )
   val advance =
-    !io.hold && !io.trap && !io.flush.valid && !io.flushEarly
+    !io.hold && !io.flush.valid && !io.flushEarly
   val remove =
     Mux(io.flush.valid, killed.asUInt, Mux(advance, first | second, 0.U))
   val remaining = valid & ~remove

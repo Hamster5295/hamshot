@@ -506,9 +506,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
     branchFlushType   := flushTypeNow
   }
 
+  when(!stageHold)(active := io.issue)
   when(io.trapValid || branchFlush) {
     for (a <- active) a.valid := false.B
-  }.elsewhen(!stageHold)(active := io.issue)
+  }
 
   io.comp              := comp
   io.branchFlush       := branchFlush
