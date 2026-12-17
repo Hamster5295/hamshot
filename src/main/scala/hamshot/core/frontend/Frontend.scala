@@ -148,26 +148,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val fetchReady0 = takeFetch || shiftFetch
   val fetchReady1 = takeFetch
 
-  val earlyRas = WireDefault(0.U.asTypeOf(Vec(2, Valid(new BpuRasUpdate))))
-  def rasCall(inst: UInt): Bool =
-    (inst(6, 0) === "b1101111".U || inst(6, 0) === "b1100111".U) &&
-      inst(11, 7) === 1.U
-  def rasReturn(inst: UInt): Bool =
-    inst(6, 0) === "b1100111".U &&
-      (inst(19, 15) === 1.U || inst(19, 15) === 5.U)
-  val rasPop0 = fetchUnit.io.out(0).valid && fetchReady0 &&
-    !fetchIn0.fault && fetchIn0.legal
-  val rasPop1 = rasPop0 && fetchReady1 && fetchUnit.io.out(1).valid &&
-    !fetchIn1.fault && fetchIn1.legal
-  earlyRas(0).valid         := rasPop0
-  earlyRas(0).bits.isCall   := rasCall(fetchIn0.inst)
-  earlyRas(0).bits.isReturn := rasReturn(fetchIn0.inst)
-  earlyRas(0).bits.retAddr  := fetchIn0.pc + fetchIn0.len
-  earlyRas(1).valid         := rasPop1
-  earlyRas(1).bits.isCall   := rasCall(fetchIn1.inst)
-  earlyRas(1).bits.isReturn := rasReturn(fetchIn1.inst)
-  earlyRas(1).bits.retAddr  := fetchIn1.pc + fetchIn1.len
-  bpu.io.rasUpdate          := earlyRas
+  bpu.io.rasUpdate              := fetchUnit.io.bpuRasUpdate
+  fetchUnit.io.bpuRasCheckpoint := bpu.io.rasCheckpoint
 
   fetchUnit.io.out(0).ready := fetchReady0
   fetchUnit.io.out(1).ready := fetchReady1
@@ -197,20 +179,17 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   }.elsewhen(out1Valid && !disp2) {
     nextSlot0 := slot1
     when(fetchReady0 && fetchUnit.io.out(0).valid) {
-      nextSlot1.valid            := true.B
-      nextSlot1.fetch            := fetchIn0
-      nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
+      nextSlot1.valid := true.B
+      nextSlot1.fetch := fetchIn0
     }
   }.elsewhen(takeFetch) {
     when(fetchUnit.io.out(0).valid) {
-      nextSlot0.valid            := true.B
-      nextSlot0.fetch            := fetchIn0
-      nextSlot0.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
+      nextSlot0.valid := true.B
+      nextSlot0.fetch := fetchIn0
     }
     when(fetchUnit.io.out(1).valid) {
-      nextSlot1.valid            := true.B
-      nextSlot1.fetch            := fetchIn1
-      nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(1)
+      nextSlot1.valid := true.B
+      nextSlot1.fetch := fetchIn1
     }
   }
   dispSlots(0) := nextSlot0

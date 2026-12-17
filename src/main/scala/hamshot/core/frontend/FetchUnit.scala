@@ -58,12 +58,16 @@ class FetchMeta extends Bundle {
   *   emitted instruction for misprediction recovery in the core.
   */
 class FetchUnitIO(implicit p: HamshotParameter) extends Bundle {
-  val imem           = new FetchPort
-  val redirect       = Flipped(Valid(new FetchRedirect))
-  val out            = Vec(2, Decoupled(new FetchInst))
-  val bpuQuery       = Output(Vec(2, new BpuQuery))
-  val bpuPrediction  = Input(Vec(2, new BpuPrediction))
-  val bpuFetchUpdate = Output(Vec(2, Valid(new BpuFetchUpdate)))
+  val imem             = new FetchPort
+  val redirect         = Flipped(Valid(new FetchRedirect))
+  val out              = Vec(2, Decoupled(new FetchInst))
+  val bpuQuery         = Output(Vec(2, new BpuQuery))
+  val bpuPrediction    = Input(Vec(2, new BpuPrediction))
+  val bpuFetchUpdate   = Output(Vec(2, Valid(new BpuFetchUpdate)))
+  val bpuRasUpdate     = Output(Vec(2, Valid(new BpuRasUpdate)))
+  val bpuRasCheckpoint = Input(
+    Vec(2, UInt(p.Branch.RetAddrStack.PtrWidth.W)),
+  )
 }
 
 /**
@@ -103,6 +107,11 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val nextReqSkip =
     RegInit(((p.ResetValue >> 1) & BigInt(3)).U(3.W))
   val haltFetch = RegInit(false.B)
+
+  val outQueue = Reg(Vec(4, new FetchInst))
+  val outHead  = RegInit(0.U(2.W))
+  val outTail  = RegInit(0.U(2.W))
+  val outCount = RegInit(0.U(3.W))
 
   val rvc0 = Module(new RvcExpander)
   val rvc1 = Module(new RvcExpander)
@@ -317,8 +326,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   }.otherwise {
     out0.fault := true.B
   }
-  io.out(0).bits := out0
-
   val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
   out1.pc := Mux(first32, streamPcPlus4, streamPcPlus2)
   when(!faultSecond) {
@@ -339,41 +346,64 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   }.otherwise {
     out1.fault := true.B
   }
-  io.out(1).bits := out1
 
-  val outValid0  = !io.redirect.valid && haveFirst
-  val firstCtrl  = outValid0 && !faultFirst && isCtrlInst(out0.inst)
+  // Enqueue extracted instructions independently of Frontend backpressure.
+  val enqSpace0  = outCount =/= 4.U
+  val enqSpace1  = outCount <= 2.U
+  val enq0       = !io.redirect.valid && haveFirst && enqSpace0
+  val firstCtrl  = enq0 && !faultFirst && isCtrlInst(out0.inst)
   val pred0Taken = firstCtrl && io.bpuPrediction(0).taken
-  val outValid1  = outValid0 && !faultFirst && haveSecond && !pred0Taken
+  val enq1       = enq0 && !faultFirst && haveSecond && !pred0Taken && enqSpace1
 
-  val secondCtrl = outValid1 && !faultSecond && isCtrlInst(out1.inst)
+  val secondCtrl = enq1 && !faultSecond && isCtrlInst(out1.inst)
   val pred1Taken = secondCtrl && io.bpuPrediction(1).taken
-
-  io.out(0).valid := outValid0
-  io.out(1).valid := outValid1
 
   out0.predTaken    := pred0Taken
   out0.predTarget   := io.bpuPrediction(0).target
   out0.predBhtIndex := io.bpuPrediction(0).bhtIndex
-
   out1.predTaken    := pred1Taken
   out1.predTarget   := io.bpuPrediction(1).target
   out1.predBhtIndex := io.bpuPrediction(1).bhtIndex
 
-  val pop0 = io.out(0).valid && io.out(0).ready && !io.redirect.valid
-  val pop1 = pop0 && io.out(1).valid && io.out(1).ready && !io.redirect.valid
+  val out1Head = (outHead + 1.U)(1, 0)
+  io.out(0).bits  := outQueue(outHead)
+  io.out(1).bits  := outQueue(out1Head)
+  io.out(0).valid := !io.redirect.valid && outCount =/= 0.U
+  io.out(1).valid := !io.redirect.valid && outCount > 1.U
+  val outPop0     = io.out(0).valid && io.out(0).ready
+  val outPop1     = outPop0 && io.out(1).valid && io.out(1).ready
+  val outPopCount =
+    Mux(outPop1, 2.U(3.W), Mux(outPop0, 1.U(3.W), 0.U(3.W)))
+
+  def rasCall(inst: UInt): Bool =
+    (inst(6, 0) === "b1101111".U || inst(6, 0) === "b1100111".U) &&
+      inst(11, 7) === 1.U
+  def rasReturn(inst: UInt): Bool =
+    inst(6, 0) === "b1100111".U &&
+      (inst(19, 15) === 1.U || inst(19, 15) === 5.U)
+
+  io.bpuRasUpdate(0).valid         := enq0 && !faultFirst && out0.legal
+  io.bpuRasUpdate(0).bits.isCall   := rasCall(out0.inst)
+  io.bpuRasUpdate(0).bits.isReturn := rasReturn(out0.inst)
+  io.bpuRasUpdate(0).bits.retAddr  := out0.pc + out0.len
+  io.bpuRasUpdate(1).valid         := enq1 && !faultSecond && out1.legal
+  io.bpuRasUpdate(1).bits.isCall   := rasCall(out1.inst)
+  io.bpuRasUpdate(1).bits.isReturn := rasReturn(out1.inst)
+  io.bpuRasUpdate(1).bits.retAddr  := out1.pc + out1.len
+  out0.predRasPtr                  := io.bpuRasCheckpoint(0)
+  out1.predRasPtr                  := io.bpuRasCheckpoint(1)
 
   val isBranch0 = out0.inst(6, 0) === "b1100011".U
   val isBranch1 = out1.inst(6, 0) === "b1100011".U
-  io.bpuFetchUpdate(0).valid         := pop0 && isBranch0
+  io.bpuFetchUpdate(0).valid         := enq0 && isBranch0
   io.bpuFetchUpdate(0).bits.isBranch := true.B
   io.bpuFetchUpdate(0).bits.taken    := pred0Taken
-  io.bpuFetchUpdate(1).valid         := pop1 && isBranch1
+  io.bpuFetchUpdate(1).valid         := enq1 && isBranch1
   io.bpuFetchUpdate(1).bits.isBranch := true.B
   io.bpuFetchUpdate(1).bits.taken    := pred1Taken
 
-  val predRedirect0      = pop0 && pred0Taken
-  val predRedirect1      = pop1 && pred1Taken
+  val predRedirect0      = enq0 && pred0Taken
+  val predRedirect1      = enq1 && pred1Taken
   val predRedirect       = predRedirect0 || predRedirect1
   val predRedirectTarget = Mux(
     predRedirect0,
@@ -397,9 +427,9 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   )
   // Sequential PC candidates can be computed without the TAGE result or the
   // redirect select: redirect paths override them when either is active.
-  val pop0Seq      = haveFirst && io.out(0).ready
-  val out1SeqValid = haveFirst && !faultFirst && haveSecond
-  val pop1Seq      = pop0Seq && out1SeqValid && io.out(1).ready
+  val pop0Seq      = enq0
+  val out1SeqValid = !faultFirst && haveSecond && enqSpace1
+  val pop1Seq      = pop0Seq && out1SeqValid
   val popBytesSeq  = Mux(
     pop1Seq,
     firstLen + secondLen,
@@ -517,4 +547,19 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   streamPc      := nextStreamPc
   streamPcPlus2 := nextStreamPcPlus2
   streamPcPlus4 := nextStreamPcPlus4
+
+  val enqCount = enq0.asUInt +& enq1.asUInt
+  when(io.redirect.valid) {
+    outHead  := 0.U
+    outTail  := 0.U
+    outCount := 0.U
+  }.otherwise {
+    when(enq0)(outQueue(outTail) := out0)
+    when(enq1) {
+      outQueue((outTail + 1.U)(1, 0)) := out1
+    }
+    outTail  := (outTail + enqCount)(1, 0)
+    outHead  := (outHead + outPopCount)(1, 0)
+    outCount := outCount + Cat(0.U(1.W), enqCount) - outPopCount
+  }
 }

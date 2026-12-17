@@ -61,8 +61,11 @@ class BpuRecover(implicit p: HamshotParameter) extends Bundle {
 }
 
 class BtbEntry(implicit p: HamshotParameter) extends Bundle {
-  val tag    = UInt(p.Branch.TargetBuf.TagWidth.W)
-  val target = UInt(32.W)
+  val tag               = UInt(p.Branch.TargetBuf.TagWidth.W)
+  val target            = UInt(32.W)
+  val targetPlus2       = UInt(32.W)
+  val targetPlus4       = UInt(32.W)
+  val targetAlignedNext = UInt(32.W)
 }
 
 class TageEntry(val tagW: Int, val ctrW: Int) extends Bundle {
@@ -163,8 +166,15 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       rasEven.read(rasBankIdx(rasTopIdx)),
     )
 
-    def btbIndex(pc: UInt): UInt = pc(btbParam.IndexWidth, 1)
-    def btbTag(pc:   UInt): UInt = pc(31, btbParam.IndexWidth + 1)
+    def btbIndex(pc: UInt):   UInt = pc(btbParam.IndexWidth, 1)
+    def btbTag(pc:   UInt):   UInt = pc(31, btbParam.IndexWidth + 1)
+    def pcPlus2(x:   UInt):   UInt = (x + 2.U)(31, 0)
+    def pcPlus4(x:   UInt):   UInt = (x + 4.U)(31, 0)
+    def alignedNext(x: UInt): UInt =
+      Cat((x(31, 3) + 1.U)(28, 0), 0.U(3.W))
+    val rasTopPlus2       = pcPlus2(rasTop)
+    val rasTopPlus4       = pcPlus4(rasTop)
+    val rasTopAlignedNext = alignedNext(rasTop)
 
     // Two tagged TAGE tables over a bimodal
     // base. History lengths are 24 and 32 bits; the 32-bit GHR is folded with
@@ -258,8 +268,15 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       )
 
       val btbTarget      = Mux(hit, btEntry.target, pc)
-      val directTake     = isCondBr || isJal
-      val selectedTarget = Mux(
+      val btbPlus2       = Mux(hit, btEntry.targetPlus2, pcPlus2(pc))
+      val btbPlus4       = Mux(hit, btEntry.targetPlus4, pcPlus4(pc))
+      val btbAlignedNext =
+        Mux(hit, btEntry.targetAlignedNext, alignedNext(pc))
+      val directTake        = isCondBr || isJal
+      val directPlus2       = pcPlus2(directTarget)
+      val directPlus4       = pcPlus4(directTarget)
+      val directAlignedNext = alignedNext(directTarget)
+      val selectedTarget    = Mux(
         directTake,
         directTarget,
         Mux(returnOk, rasTop, btbTarget),
@@ -269,11 +286,17 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
         dirPred,
         Mux(isJal, true.B, Mux(isJalr, returnOk || hit, false.B)),
       )
-      io.prediction(i).target            := selectedTarget
-      io.prediction(i).targetPlus2       := (selectedTarget + 2.U)(31, 0)
-      io.prediction(i).targetPlus4       := (selectedTarget + 4.U)(31, 0)
+      io.prediction(i).target      := selectedTarget
+      io.prediction(i).targetPlus2 :=
+        Mux(directTake, directPlus2, Mux(returnOk, rasTopPlus2, btbPlus2))
+      io.prediction(i).targetPlus4 :=
+        Mux(directTake, directPlus4, Mux(returnOk, rasTopPlus4, btbPlus4))
       io.prediction(i).targetAlignedNext :=
-        Cat((selectedTarget(31, 3) + 1.U)(28, 0), 0.U(3.W))
+        Mux(
+          directTake,
+          directAlignedNext,
+          Mux(returnOk, rasTopAlignedNext, btbAlignedNext),
+        )
       io.prediction(i).bhtIndex := histHash(pc) ^ ghr
     }
 
@@ -329,8 +352,11 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     when(io.update.valid && io.update.bits.isIndirect) {
       val writeIdx  = btbIndex(io.update.bits.pc)
       val writeData = Wire(new BtbEntry)
-      writeData.tag    := btbTag(io.update.bits.pc)
-      writeData.target := io.update.bits.target
+      writeData.tag               := btbTag(io.update.bits.pc)
+      writeData.target            := io.update.bits.target
+      writeData.targetPlus2       := pcPlus2(io.update.bits.target)
+      writeData.targetPlus4       := pcPlus4(io.update.bits.target)
+      writeData.targetAlignedNext := alignedNext(io.update.bits.target)
       btb.write(writeIdx, writeData)
       btbValid(writeIdx) := true.B
     }
