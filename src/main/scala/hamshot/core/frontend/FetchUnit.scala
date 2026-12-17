@@ -22,7 +22,9 @@ class FetchInst(implicit p: HamshotParameter) extends Bundle {
 
 /** Synchronous redirect request; target is halfword aligned. */
 class FetchRedirect extends Bundle {
-  val pc = UInt(32.W)
+  val pc      = UInt(32.W)
+  val pcPlus2 = UInt(32.W)
+  val pcPlus4 = UInt(32.W)
 }
 
 class Halfword extends Bundle {
@@ -317,12 +319,10 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     firstLen + secondLen,
     Mux(pop0, firstLen, 0.U(4.W)),
   )
-  val popHalf         = popBytesSeq >> 1
-  val seqPc           = (streamPc + popBytesSeq)(31, 0)
-  val seqPcPlus2      = (seqPc + 2.U)(31, 0)
-  val seqPcPlus4      = (seqPc + 4.U)(31, 0)
-  val redirectPcPlus2 = (io.redirect.bits.pc + 2.U)(31, 0)
-  val redirectPcPlus4 = (io.redirect.bits.pc + 4.U)(31, 0)
+  val popHalf    = popBytesSeq >> 1
+  val seqPc      = (streamPc + popBytesSeq)(31, 0)
+  val seqPcPlus2 = (seqPc + 2.U)(31, 0)
+  val seqPcPlus4 = (seqPc + 4.U)(31, 0)
 
   val flush      = io.redirect.valid || predRedirect
   val redirectPc =
@@ -393,12 +393,12 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   )
   val nextStreamPcPlus2 = Mux(
     io.redirect.valid,
-    redirectPcPlus2,
+    io.redirect.bits.pcPlus2,
     Mux(predRedirect, predRedirectPlus2, seqPcPlus2),
   )
   val nextStreamPcPlus4 = Mux(
     io.redirect.valid,
-    redirectPcPlus4,
+    io.redirect.bits.pcPlus4,
     Mux(predRedirect, predRedirectPlus4, seqPcPlus4),
   )
   when(io.redirect.valid) {

@@ -12,6 +12,7 @@ class RenameIO(implicit p: HamshotParameter) extends Bundle {
   val retire     = Input(Vec(2, Valid(new RenameRecord)))
   val undo       = Input(Vec(4, Valid(new RenameRecord)))
   val recovering = Input(Bool())
+  val trapValid  = Input(Bool())
 }
 
 /** Two-wide speculative map. In-order retirement frees the previous mapping;
@@ -59,7 +60,7 @@ class Rename(implicit p: HamshotParameter) extends Module {
     ratWrValid(i) := Mux(
       io.recovering,
       u.valid && u.bits.rd.orR,
-      rec.rd.orR,
+      rec.rd.orR && !io.trapValid,
     )
     ratWrAddr(i) := Mux(io.recovering, u.bits.rd, rec.rd)
     ratWrData(i) := Mux(io.recovering, u.bits.old, rec.pd)
@@ -84,7 +85,7 @@ class Rename(implicit p: HamshotParameter) extends Module {
   }
   val released = (retired ++ undone).reduce(_ | _)
   val used     = (0 until 2).map(i =>
-    Mux(io.record(i).pd.orR, grant(i), 0.U),
+    Mux(io.record(i).pd.orR && !io.trapValid, grant(i), 0.U),
   ).reduce(_ | _)
   free := ((free & ~used) | released) & ~1.U(p.PhysCount.W)
   if (p.Sim) {
