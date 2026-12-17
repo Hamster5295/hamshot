@@ -160,33 +160,19 @@ class Rob(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  // Fixed-latency instructions wake by registered issue ID, independent of
-  // SQ hits, alignment and the slow-result arbiter. At most one other producer
-  // (fully forwarded load, CSR, DIV or FP) uses these lanes in a cycle.
-  val delayed  = Wire(Vec(2, Valid(UInt(p.PhysWidth.W))))
+  // A result is available for early issue in the same cycle that it is
+  // accepted by the writeback queue; its data is either written to the PRF at
+  // that edge or forwarded from the pending-write queue on the next cycle.
   val complete = io.comp.zipWithIndex.map { case (c, i) =>
     val pd = c.pd
     val w  = prf.io.write(i)
-    w.valid     := c.valid && !c.exc && pd.orR
-    w.bits.addr := pd
-    w.bits.data := c.result
-    if (i < 2) {
-      val fast   = io.active(i) && !io.hold && io.executing(i).fixed
-      val fastPd = io.executing(i).pd
-      iq.io.wake(i).valid := fast && fastPd.orR
-      iq.io.wake(i).bits  := fastPd
-      delayed(i).valid    := w.valid && !fast
-      delayed(i).bits     := pd
-    } else {
-      iq.io.wake(i).valid := w.valid
-      iq.io.wake(i).bits  := pd
-    }
+    w.valid             := c.valid && !c.exc && pd.orR
+    w.bits.addr         := pd
+    w.bits.data         := c.result
+    iq.io.wake(i).valid := w.valid
+    iq.io.wake(i).bits  := pd
     Mux(c.valid, UIntToOH(c.idx, Depth), 0.U)
   }.reduce(_ | _)
-  val late = Mux(delayed(0).valid, delayed(0), delayed(1))
-  iq.io.wake(3).valid := RegNext(late.valid, false.B)
-  iq.io.wake(3).bits  := RegNext(late.bits)
-  if (p.Sim) assert(!(delayed(0).valid && delayed(1).valid))
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
   }.reduce(_ | _)
