@@ -222,7 +222,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val storeFaultTrap = lsu.io.storeFault && !headExc
   val irqTake        =
-    csr.io.irq.valid && count === 0.U && !headExc && !branchFlush
+    csr.io.irq.valid && count === 0.U && !headExc
 
   when(headExc) {
     trapValid     := true.B
