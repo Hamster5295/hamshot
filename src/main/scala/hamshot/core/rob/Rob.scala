@@ -20,6 +20,7 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val loadReady        = Input(Bool())
   val mulReady         = Input(Bool())
   val mulBypass        = Input(Vec(2, Valid(new RegWrite)))
+  val mulWake          = Input(Valid(UInt(p.PhysWidth.W)))
   val issue            = Output(Vec(2, Valid(new IssueToken)))
   val issueSpace       = Output(UInt(2.W))
   val waiting          = Output(Bool())
@@ -172,7 +173,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     if (i < 2) {
       val e     = io.executing(i)
       val early = io.active(i) && !io.hold &&
-        !e.load && !e.store && !e.div && !e.fp && e.pd.orR
+        !e.load && !e.store && !e.mul && !e.div && !e.fp && e.pd.orR
       iq.io.wake(i).valid := early
       iq.io.wake(i).bits  := e.pd
       delayed(i).valid    := w.valid && !early
@@ -186,6 +187,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val late = Mux(delayed(0).valid, delayed(0), delayed(1))
   iq.io.wake(4).valid := RegNext(late.valid, false.B)
   iq.io.wake(4).bits  := RegNext(late.bits)
+  iq.io.wake(5).valid := io.mulWake.valid && io.mulWake.bits.orR
+  iq.io.wake(5).bits  := io.mulWake.bits
   if (p.Sim) assert(!(delayed(0).valid && delayed(1).valid))
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
