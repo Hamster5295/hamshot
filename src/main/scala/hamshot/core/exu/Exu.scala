@@ -215,8 +215,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mduRespTake      = mduState === mduRsp && mdu.io.resp.valid && !drain
   val fpuRespTake      = fpuState === fpuBusy && fpuRespValid && !drain
   val asyncResp        = mduRespTake || fpuRespTake
-  val stage0IsLoad     = issValid0 && e0.info.opClass === OpClass.load
-  val stage1IsLoad     = issValid1 && e1.info.opClass === OpClass.load
+  val stage0IsLoad     = issValid0 && tok0.load
+  val stage1IsLoad     = issValid1 && tok1.load
   val stageLoadBlocked = (stage0IsLoad || stage1IsLoad) && io.lsuLoadFull
   val stageHold        = stageLoadBlocked || asyncResp || drain
   val execEnable       = !stageHold
@@ -294,20 +294,25 @@ class Exu(implicit p: HamshotParameter) extends Module {
   }
   val fpuReqFire = fpStart && fpuReqReady
 
-  def lsuReq(e: ExecuteEntry, pd: UInt): LsuReq = {
+  def lsuReq(e: ExecuteEntry, pd: UInt, load: Bool, store: Bool): LsuReq = {
     val out = WireDefault(0.U.asTypeOf(new LsuReq))
     out.src1Val := e.src1Val
     out.src2Val := e.src2Val
     out.imm     := e.info.imm
     out.funct3  := e.info.funct3
-    out.opClass := e.info.opClass
+    out.load    := load
+    out.store   := store
     out.pd      := pd
     out
   }
 
   io.lsuReqValid := s0Load || s0Store || lsuOnSlot1
   io.lsuReqIdx   := Mux(lsuOnSlot1, issIdx1, issIdx0)
-  io.lsuReqEntry := Mux(lsuOnSlot1, lsuReq(e1, issPd1), lsuReq(e0, issPd0))
+  io.lsuReqEntry := Mux(
+    lsuOnSlot1,
+    lsuReq(e1, issPd1, tok1.load, tok1.store),
+    lsuReq(e0, issPd0, tok0.load, tok0.store),
+  )
 
   when(fast0Valid) {
     comp(0).valid  := true.B
@@ -474,9 +479,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   mdu.io.resp.ready  := mduState === mduRsp && !drain
   mdu.io.flush       := io.trapValid
 
-  val slowStarting = issValid0 &&
-    ((e0.info.opClass === OpClass.mdu && e0.info.funct3(2)) ||
-      e0.info.opClass === OpClass.fp)
+  val slowStarting = issValid0 && (tok0.div || tok0.fp)
   io.slowReady := mduState === mduIdle && fpuState === fpuIdle && !slowStarting
   io.hold      := stageHold
   val flushTypeNow = Mux(

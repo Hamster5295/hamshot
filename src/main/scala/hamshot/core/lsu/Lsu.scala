@@ -23,7 +23,8 @@ class LsuReq(implicit p: HamshotParameter) extends Bundle {
   val src2Val = UInt(32.W)
   val imm     = UInt(32.W)
   val funct3  = UInt(3.W)
-  val opClass = OpClass()
+  val load    = Bool()
+  val store   = Bool()
   val pd      = UInt(p.PhysWidth.W)
 }
 
@@ -139,8 +140,8 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   if (p.Sim) when(io.branchFlush && reqValid) {
     assert((io.reqIdx - io.head) < (io.branchFlushIdx - io.head))
   }
-  val isLoad         = e0.opClass === OpClass.load
-  val isStore        = e0.opClass === OpClass.store
+  val isLoad         = e0.load
+  val isStore        = e0.store
   val loadStart      = reqValid && isLoad && aligned
   val loadMisal      = reqValid && isLoad && !aligned
   val loadFwdCovered = (fwdMask & byteMask) === byteMask
