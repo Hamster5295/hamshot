@@ -241,10 +241,12 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   io.out(1).bits      := out1
   io.bpuQuery(1).inst := out1.inst
 
-  val outValid0  = !io.redirect.valid && haveFirst
-  val firstCtrl  = outValid0 && !faultFirst && isCtrlInst(out0.inst)
-  val pred0Taken = firstCtrl && io.bpuPrediction(0).taken
-  val outValid1  = outValid0 && !faultFirst && haveSecond && !pred0Taken
+  val predRedirectReg = RegInit(0.U.asTypeOf(Valid(UInt(32.W))))
+  val predFlush       = predRedirectReg.valid
+  val outValid0       = !io.redirect.valid && !predFlush && haveFirst
+  val firstCtrl       = outValid0 && !faultFirst && isCtrlInst(out0.inst)
+  val pred0Taken      = firstCtrl && io.bpuPrediction(0).taken
+  val outValid1       = outValid0 && !faultFirst && haveSecond && !pred0Taken
 
   val secondCtrl = outValid1 && !faultSecond && isCtrlInst(out1.inst)
   val pred1Taken = secondCtrl && io.bpuPrediction(1).taken
@@ -260,8 +262,10 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   out1.predTarget   := io.bpuPrediction(1).target
   out1.predBhtIndex := io.bpuPrediction(1).bhtIndex
 
-  val pop0 = io.out(0).valid && io.out(0).ready && !io.redirect.valid
-  val pop1 = pop0 && io.out(1).valid && io.out(1).ready && !io.redirect.valid
+  val pop0 = io.out(0).valid && io.out(0).ready && !io.redirect.valid &&
+    !predFlush
+  val pop1 = pop0 && io.out(1).valid && io.out(1).ready && !io.redirect.valid &&
+    !predFlush
 
   val isBranch0 = out0.inst(6, 0) === "b1100011".U
   val isBranch1 = out1.inst(6, 0) === "b1100011".U
@@ -280,12 +284,16 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     io.bpuPrediction(0).target,
     io.bpuPrediction(1).target,
   )
+  // Register predicted redirects so the BPU lookup/instruction extraction is
+  // not in the fetch-request/next-address path.
+  predRedirectReg.valid := predRedirect && !io.redirect.valid
+  when(predRedirect)(predRedirectReg.bits := predRedirectTarget)
   val popBytes = Mux(pop1, firstLen + secondLen, Mux(pop0, firstLen, 0.U(4.W)))
   val popHalf  = popBytes >> 1
 
-  val flush      = io.redirect.valid || predRedirect
+  val flush      = io.redirect.valid || predFlush
   val redirectPc =
-    Mux(io.redirect.valid, io.redirect.bits.pc, predRedirectTarget)
+    Mux(io.redirect.valid, io.redirect.bits.pc, predRedirectReg.bits)
   val redirectAligned = Cat(redirectPc(31, 3), 0.U(3.W))
   val redirectSkip    = Cat(0.U(1.W), redirectPc(2, 1))
   val metaHasSpace    = metaCount < 4.U || respFire
@@ -342,20 +350,11 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val redirectNextSkip    = Mux(reqFire, 0.U(3.W), redirectSkip)
   val redirectOutstanding = Mux(reqFire, 1.U(3.W), 0.U(3.W))
 
-  when(io.redirect.valid) {
+  when(flush) {
     hwHead          := 0.U
     hwTail          := 0.U
     hwCount         := 0.U
-    streamPc        := io.redirect.bits.pc
-    nextReqAddr     := redirectNextAddr
-    nextReqSkip     := redirectNextSkip
-    liveOutstanding := redirectOutstanding
-    haltFetch       := false.B
-  }.elsewhen(predRedirect) {
-    hwHead          := 0.U
-    hwTail          := 0.U
-    hwCount         := 0.U
-    streamPc        := predRedirectTarget
+    streamPc        := redirectPc
     nextReqAddr     := redirectNextAddr
     nextReqSkip     := redirectNextSkip
     liveOutstanding := redirectOutstanding
