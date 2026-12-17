@@ -230,7 +230,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
       is32: Bool,
       full: UInt,
       half: UInt,
-  ): (Bool, Bool, Bool, Bool, UInt) = {
+  ): (Bool, Bool, Bool, Bool, Bool, UInt) = {
     val q       = half(1, 0)
     val f3      = half(15, 13)
     val rs1     = half(11, 7)
@@ -284,18 +284,26 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
       isJr32 && (full(19, 15) === 1.U || full(19, 15) === 5.U),
       rvcJalr && (rs1 === 1.U || rs1 === 5.U),
     )
+    val call = Mux(
+      is32,
+      (isJl32 || isJr32) && full(11, 7) === 1.U,
+      (q === "b01".U && f3 === "b001".U) ||
+        (q === "b10".U && f3 === "b100".U && half(12) && rs2 === 0.U &&
+          rs1 =/= 0.U),
+    )
     val imm = Mux(
       is32,
       Mux(isBr32, brImm32, jlImm32),
       Mux(rvcBr, brImmC, jlImmC),
     )
-    (cond, jal, jalr, ret, imm)
+    (cond, jal, jalr, ret, call, imm)
   }
 
   val out0Full = Cat(h1.data, h0.data)
   val out1Full = Mux(first32, Cat(h3.data, h2.data), Cat(h2.data, h1.data))
-  val (q0Cond, q0Jal, q0Jalr, q0Ret, q0Imm) = bpCtrl(first32, out0Full, h0.data)
-  val (q1Cond, q1Jal, q1Jalr, q1Ret, q1Imm) =
+  val (q0Cond, q0Jal, q0Jalr, q0Ret, q0Call, q0Imm) =
+    bpCtrl(first32, out0Full, h0.data)
+  val (q1Cond, q1Jal, q1Jalr, q1Ret, q1Call, q1Imm) =
     bpCtrl(second32, out1Full, secondData)
   io.bpuQuery(0).pc       := streamPc
   io.bpuQuery(0).isCondBr := q0Cond
@@ -351,11 +359,11 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val enqSpace0  = outCount =/= 4.U
   val enqSpace1  = outCount <= 2.U
   val enq0       = !io.redirect.valid && haveFirst && enqSpace0
-  val firstCtrl  = enq0 && !faultFirst && isCtrlInst(out0.inst)
+  val firstCtrl  = enq0 && !faultFirst && (q0Cond || q0Jal || q0Jalr)
   val pred0Taken = firstCtrl && io.bpuPrediction(0).taken
   val enq1       = enq0 && !faultFirst && haveSecond && !pred0Taken && enqSpace1
 
-  val secondCtrl = enq1 && !faultSecond && isCtrlInst(out1.inst)
+  val secondCtrl = enq1 && !faultSecond && (q1Cond || q1Jal || q1Jalr)
   val pred1Taken = secondCtrl && io.bpuPrediction(1).taken
 
   out0.predTaken    := pred0Taken
@@ -375,26 +383,19 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val outPopCount =
     Mux(outPop1, 2.U(3.W), Mux(outPop0, 1.U(3.W), 0.U(3.W)))
 
-  def rasCall(inst: UInt): Bool =
-    (inst(6, 0) === "b1101111".U || inst(6, 0) === "b1100111".U) &&
-      inst(11, 7) === 1.U
-  def rasReturn(inst: UInt): Bool =
-    inst(6, 0) === "b1100111".U &&
-      (inst(19, 15) === 1.U || inst(19, 15) === 5.U)
-
-  io.bpuRasUpdate(0).valid         := enq0 && !faultFirst && out0.legal
-  io.bpuRasUpdate(0).bits.isCall   := rasCall(out0.inst)
-  io.bpuRasUpdate(0).bits.isReturn := rasReturn(out0.inst)
+  io.bpuRasUpdate(0).valid         := enq0 && !faultFirst
+  io.bpuRasUpdate(0).bits.isCall   := q0Call
+  io.bpuRasUpdate(0).bits.isReturn := q0Ret
   io.bpuRasUpdate(0).bits.retAddr  := out0.pc + out0.len
-  io.bpuRasUpdate(1).valid         := enq1 && !faultSecond && out1.legal
-  io.bpuRasUpdate(1).bits.isCall   := rasCall(out1.inst)
-  io.bpuRasUpdate(1).bits.isReturn := rasReturn(out1.inst)
+  io.bpuRasUpdate(1).valid         := enq1 && !faultSecond
+  io.bpuRasUpdate(1).bits.isCall   := q1Call
+  io.bpuRasUpdate(1).bits.isReturn := q1Ret
   io.bpuRasUpdate(1).bits.retAddr  := out1.pc + out1.len
   out0.predRasPtr                  := io.bpuRasCheckpoint(0)
   out1.predRasPtr                  := io.bpuRasCheckpoint(1)
 
-  val isBranch0 = out0.inst(6, 0) === "b1100011".U
-  val isBranch1 = out1.inst(6, 0) === "b1100011".U
+  val isBranch0 = q0Cond
+  val isBranch1 = q1Cond
   io.bpuFetchUpdate(0).valid         := enq0 && isBranch0
   io.bpuFetchUpdate(0).bits.isBranch := true.B
   io.bpuFetchUpdate(0).bits.taken    := pred0Taken
