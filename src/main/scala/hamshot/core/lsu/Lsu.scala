@@ -179,11 +179,8 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   sq.io.write.bits.data := storeData
   sq.io.write.bits.strb := byteMask
 
-  val memKilledNow = memKilled ||
-    (io.branchFlush && (memState === memLoadReq || memState === memLoadRsp) &&
-      youngerThan(memIdx, branchAge))
   val loadRespTake =
-    memState === memLoadRsp && io.dmem.resp.valid && !memKilledNow
+    memState === memLoadRsp && io.dmem.resp.valid && !memKilled
   val storeRespHandshake =
     memState === memStoRsp && io.dmem.resp.valid && !io.branchFlush
   val storeRetire =
@@ -285,7 +282,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.bypassFunc := e0.funct3
   io.lateValid  :=
     memState === memLoadRsp && io.dmem.resp.valid &&
-      !io.dmem.resp.bits.fault && !memKilledNow
+      !io.dmem.resp.bits.fault && !memKilled
 
   io.memBusy            := memState =/= memIdle
   io.storeRespHandshake := storeRespHandshake
