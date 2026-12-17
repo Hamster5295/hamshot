@@ -18,7 +18,6 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val hold             = Input(Bool())
   val slowReady        = Input(Bool())
   val loadReady        = Input(Bool())
-  val mulReady         = Input(Bool())
   val mulBypass        = Input(Vec(2, Valid(new RegWrite)))
   val mulWake          = Input(Valid(UInt(p.PhysWidth.W)))
   val issue            = Output(Vec(2, Valid(new IssueToken)))
@@ -123,7 +122,6 @@ class Rob(implicit p: HamshotParameter) extends Module {
   iq.io.hold           := io.hold
   iq.io.slowReady      := io.slowReady
   iq.io.loadReady      := io.loadReady
-  iq.io.mulReady       := io.mulReady
   io.issue             := iq.io.issue
   io.issueSpace        := iq.io.space
   io.waiting           := iq.io.waiting

@@ -411,7 +411,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.hold              := exu.io.hold
   robUnit.io.slowReady         := exu.io.slowReady
   robUnit.io.loadReady         := !lsu.io.loadFull
-  robUnit.io.mulReady          := exu.io.mulReady
   robUnit.io.mulBypass         := exu.io.mulBypass
   robUnit.io.mulWake           := exu.io.mulWake
   exu.io.csrFrm                := csr.io.frm

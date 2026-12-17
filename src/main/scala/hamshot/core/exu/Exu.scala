@@ -41,7 +41,6 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val comp       = Output(Vec(2, new Completion))
   val mulComp    = Output(Valid(new Completion))
   val bypassComp = Output(new Completion)
-  val mulReady   = Output(Bool())
   val mulWake    = Output(Valid(UInt(p.PhysWidth.W)))
   val mulBypass  = Output(Vec(2, Valid(new RegWrite)))
 
@@ -428,8 +427,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mulS1Killed  = flushNow && youngerThan(mulS1Idx, flushIdxNow)
   val mulS1Consume = mulS1Append || mulS1Killed
   val captured     = Wire(Valid(new MulResult))
-  captured.valid :=
-    mulS1V && mulS1Append && !mulS1Killed && !io.trapValid
+  captured.valid       := mulS1V && mulS1Append && !io.trapValid
   captured.bits.idx    := mulS1Idx
   captured.bits.pd     := mulS1Pd
   captured.bits.result := mulCalcRes
@@ -440,9 +438,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.mulComp.bits.idx    := mulHead.bits.idx
   io.mulComp.bits.pd     := mulHead.bits.pd
   io.mulComp.bits.result := mulHead.bits.result
-  io.mulWake.valid       :=
-    mulS1V && mulS1Append && !mulS1Killed && !io.trapValid
-  io.mulWake.bits := mulS1Pd
+  io.mulWake.valid       := mulS1V && mulS1Append && mulS1Pd.orR
+  io.mulWake.bits        := mulS1Pd
 
   val oldAfterPop = Wire(Vec(2, Valid(new MulResult)))
   oldAfterPop(0).valid :=
@@ -468,7 +465,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
   mulNext(1).bits :=
     Mux(oldAfterPop(1).valid, oldAfterPop(1).bits, captured.bits)
 
-  io.mulReady := true.B
   for (i <- 0 until 2) {
     io.mulBypass(i).valid := mulPending(i).valid && mulPending(i).bits.pd.orR
     io.mulBypass(i).bits.addr := mulPending(i).bits.pd
