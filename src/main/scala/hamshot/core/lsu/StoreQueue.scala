@@ -57,6 +57,7 @@ class StoreQueue(implicit p: HamshotParameter) extends Module {
   val filled    = WireDefault(entries)
   val bytes     = WireDefault(VecInit(Seq.fill(4)(0.U(8.W))))
   val mask      = WireDefault(VecInit(Seq.fill(4)(false.B)))
+  val hits      = Wire(Vec(depth, Bool()))
   for (i <- 0 until depth) {
     val entry = entries(i)
     val live  = i.U < count
@@ -72,16 +73,23 @@ class StoreQueue(implicit p: HamshotParameter) extends Module {
       filled(i).store.stStrb     := io.write.bits.strb
     }
 
-    // The EXU holds loads behind unresolved older stores. Later matching
-    // entries override earlier ones independently for each byte lane.
-    val hit = live && entry.store.ready && age < reqAge &&
+    // The EXU holds loads behind unresolved older stores.
+    hits(i) := live && entry.store.ready && age < reqAge &&
       entry.store.targetAddr === io.wordAddr
-    for (b <- 0 until 4) {
-      when(hit && entry.store.stStrb(b)) {
-        mask(b)  := true.B
-        bytes(b) := entry.store.result(8 * b + 7, 8 * b)
-      }
+  }
+  // Later matching entries override earlier ones independently for each
+  // byte lane; the reduction tree keeps forwarding off a linear mux chain.
+  for (b <- 0 until 4) {
+    val h = Wire(Vec(depth, Bool()))
+    for (i <- 0 until depth) {
+      h(i) := hits(i) && entries(i).store.stStrb(b)
     }
+    mask(b) := h.asUInt.orR
+    def byteAt(i: Int) = entries(i).store.result(8 * b + 7, 8 * b)
+    val hiValid        = h(3) || h(2)
+    val hiData         = Mux(h(3), byteAt(3), byteAt(2))
+    val loData         = Mux(h(1), byteAt(1), byteAt(0))
+    bytes(b) := Mux(hiValid, hiData, loData)
   }
   io.fwdData := bytes.asUInt
   io.fwdMask := mask.asUInt
