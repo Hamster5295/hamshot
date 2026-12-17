@@ -56,8 +56,6 @@ class IssueToken(implicit p: HamshotParameter) extends Bundle {
   val idx   = UInt(RobConfig.IdxWidth.W)
   val pd    = UInt(p.PhysWidth.W)
   val src   = Vec(if (p.ExtF) 3 else 2, UInt(p.PhysWidth.W))
-  val fixed = Bool()
-  val fast  = Bool()
   val load  = Bool()
   val store = Bool()
   val mul   = Bool()

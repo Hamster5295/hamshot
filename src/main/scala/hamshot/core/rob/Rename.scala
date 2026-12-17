@@ -40,17 +40,8 @@ class Rename(implicit p: HamshotParameter) extends Module {
     rec.pd  := Mux(writes, OHToUInt(grant(i)), 0.U)
     rec.old := Mux(writes, lookup(dst), 0.U)
     val t = io.token(i)
-    t.idx   := io.tail + i.U
-    t.pd    := rec.pd
-    t.fixed := d.opClass =/= hamshot.isa.OpClass.load &&
-      d.opClass =/= hamshot.isa.OpClass.fp &&
-      !(d.opClass === hamshot.isa.OpClass.mdu && d.funct3(2))
-    t.fast := d.opClass === hamshot.isa.OpClass.alu ||
-      d.opClass === hamshot.isa.OpClass.lui ||
-      d.opClass === hamshot.isa.OpClass.auipc ||
-      d.opClass === hamshot.isa.OpClass.jal ||
-      d.opClass === hamshot.isa.OpClass.jalr ||
-      d.opClass === hamshot.isa.OpClass.branch
+    t.idx    := io.tail + i.U
+    t.pd     := rec.pd
     t.load   := d.opClass === hamshot.isa.OpClass.load
     t.store  := d.opClass === hamshot.isa.OpClass.store
     t.mul    := d.opClass === hamshot.isa.OpClass.mdu && !d.funct3(2)

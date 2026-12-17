@@ -10,9 +10,10 @@ class RegWrite(implicit p: HamshotParameter) extends Bundle {
 }
 
 class PhysicalRegFileIO(implicit p: HamshotParameter) extends Bundle {
-  val readAddr = Input(Vec(if (p.ExtF) 6 else 5, UInt(p.PhysWidth.W)))
+  val readAddr = Input(Vec(if (p.ExtF) 5 else 4, UInt(p.PhysWidth.W)))
   val readData = Output(Vec(readAddr.size, UInt(32.W)))
   val write    = Input(Vec(3, Valid(new RegWrite)))
+  val fwd      = Input(Vec(3, Valid(new RegWrite)))
   val draining = Output(Bool())
 }
 
@@ -22,7 +23,7 @@ class PhysicalRegFileIO(implicit p: HamshotParameter) extends Bundle {
   * write data visible even when more than two producers finish together. */
 class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
   val io     = IO(new PhysicalRegFileIO)
-  val qDepth = 4
+  val qDepth = 3
   val queue  = RegInit(
     VecInit(Seq.fill(qDepth)(0.U.asTypeOf(Valid(new RegWrite)))),
   )
@@ -92,15 +93,18 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
     ports.foreach(w => when(w.valid)(mem.write(w.bits.addr, w.bits.data)))
     io.readAddr.map(a => mem.read(a))
   }
+  val bypass = Wire(Vec(qDepth + 3, Valid(new RegWrite)))
+  for (i <- 0 until qDepth) bypass(i)     := queue(i)
+  for (i <- 0 until 3) bypass(qDepth + i) := io.fwd(i)
   for (i <- io.readAddr.indices) {
     val a   = io.readAddr(i)
-    val hit = VecInit((0 until qDepth).map(k =>
-      queue(k).valid && queue(k).bits.addr === a,
+    val hit = VecInit((0 until (qDepth + 3)).map(k =>
+      bypass(k).valid && bypass(k).bits.addr === a,
     )).asUInt
     io.readData(i) := Mux(
       a === 0.U,
       0.U,
-      Mux(hit.orR, Mux1H(hit, queue.map(_.bits.data)), values(i)),
+      Mux(hit.orR, Mux1H(hit, bypass.map(_.bits.data)), values(i)),
     )
   }
 }

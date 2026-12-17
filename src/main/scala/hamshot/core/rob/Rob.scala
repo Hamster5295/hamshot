@@ -77,9 +77,10 @@ private class RobTable[T <: Data](
 class Rob(implicit p: HamshotParameter) extends Module {
   val io = IO(new RobIO)
   import RobConfig._
-  val rename          = Module(new Rename)
-  val iq              = Module(new IssueQueue)
-  val prf             = Module(new PhysicalRegFile)
+  val rename = Module(new Rename)
+  val iq     = Module(new IssueQueue)
+  val prf    = Module(new PhysicalRegFile)
+  prf.io.fwd := io.mulBypass
   val head            = RegInit(0.U(IdxWidth.W))
   val tail            = RegInit(0.U(IdxWidth.W))
   val count           = RegInit(0.U(CountWidth.W))
@@ -135,9 +136,16 @@ class Rob(implicit p: HamshotParameter) extends Module {
   // can reuse port zero after all earlier producers have retired.
   val first   = payload.read(head)
   val csrHead = serial && serialId === head
-  prf.io.readAddr(if (p.ExtF) 5 else 4) := serialSrc
-  io.csrSource                          := prf.io.readData(if (p.ExtF) 5 else 4)
-  io.headPd                             := mapping.read(head).pd
+  val csrPort = if (p.ExtF) 4 else 0
+  io.csrSource := prf.io.readData(csrPort)
+  io.headPd    := mapping.read(head).pd
+  // CSR is serialized at the head, so no younger instruction is active and
+  // its source can share the slot-0 read port (or the F-extension src3 port).
+  if (p.ExtF) {
+    prf.io.readAddr(4) := Mux(csrHead, serialSrc, io.executing(0).src(2))
+  } else {
+    prf.io.readAddr(0) := Mux(csrHead, serialSrc, io.executing(0).src(0))
+  }
   for (i <- 0 until 2) {
     val token = io.executing(i)
     val data  = payload.read(token.idx)
@@ -145,18 +153,15 @@ class Rob(implicit p: HamshotParameter) extends Module {
     e.waiveAs[DispatchEntry](_.src1Val, _.src2Val, _.src3Val) :<= data
     for (j <- 0 until 2) {
       val port = 2 * i + j
-      prf.io.readAddr(port) := token.src(j)
+      if (port != csrPort) {
+        prf.io.readAddr(port) := token.src(j)
+      }
     }
-    def mulForward(src: UInt, data: UInt): UInt = {
-      val hit = io.mulBypass.map(b => b.valid && b.bits.addr === src)
-      Mux(hit.reduce(_ || _), Mux1H(hit, io.mulBypass.map(_.bits.data)), data)
-    }
-    e.src1Val := mulForward(token.src(0), prf.io.readData(2 * i))
-    e.src2Val := mulForward(token.src(1), prf.io.readData(2 * i + 1))
+    e.src1Val := prf.io.readData(2 * i)
+    e.src2Val := prf.io.readData(2 * i + 1)
     e.src3Val := 0.U
     if (p.ExtF && i == 0) {
-      prf.io.readAddr(4) := token.src(2)
-      e.src3Val          := prf.io.readData(4)
+      e.src3Val := prf.io.readData(4)
     }
   }
 
@@ -166,11 +171,18 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val complete = io.comp.zipWithIndex.map { case (c, i) =>
     val pd = c.pd
     val w  = prf.io.write(i)
-    w.valid             := c.valid && !c.exc && pd.orR
-    w.bits.addr         := pd
-    w.bits.data         := c.result
-    iq.io.wake(i).valid := w.valid
-    iq.io.wake(i).bits  := pd
+    w.valid     := c.valid && !c.exc && pd.orR
+    w.bits.addr := pd
+    w.bits.data := c.result
+    val earlyMul = if (i < 2) {
+      io.active(i) && !io.hold && io.executing(i).mul &&
+      io.executing(i).pd.orR
+    } else false.B
+    iq.io.wake(i).valid := w.valid || earlyMul
+    iq.io.wake(i).bits  :=
+      (if (i < 2) {
+         Mux(earlyMul && !w.valid, io.executing(i).pd, pd)
+       } else pd)
     Mux(c.valid, UIntToOH(c.idx, Depth), 0.U)
   }.reduce(_ | _)
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
