@@ -73,9 +73,10 @@ class StoreQueue(implicit p: HamshotParameter) extends Module {
       filled(i).store.stStrb     := io.write.bits.strb
     }
 
-    // The EXU holds loads behind unresolved older stores.
-    hits(i) := live && entry.store.ready && age < reqAge &&
-      entry.store.targetAddr === io.wordAddr
+    // The EXU holds loads behind unresolved older stores. Both addresses are
+    // word aligned, so the low two bits need not be compared.
+    val sameWord = !(entry.store.targetAddr(31, 2) ^ io.wordAddr(31, 2)).orR
+    hits(i) := live && entry.store.ready && age < reqAge && sameWord
   }
   // Later matching entries override earlier ones independently for each
   // byte lane; the reduction tree keeps forwarding off a linear mux chain.
