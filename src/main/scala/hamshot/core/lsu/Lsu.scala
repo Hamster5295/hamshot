@@ -200,11 +200,13 @@ class Lsu(implicit p: HamshotParameter) extends Module {
 
   val respDone    = io.dmem.resp.fire
   val qHead       = lqEntries(lqHead)
+  val lqSkipValid = RegInit(false.B)
+  val lqSkipSlot  = RegInit(0.U(lqPtrW.W))
+  val lqSkipHead  = lqSkipValid && lqSkipSlot === lqHead
   val qHeadKilled = !lqEmpty &&
-    (lqKilled(lqHead) ||
+    (lqKilled(lqHead) || lqSkipHead ||
       (io.branchFlush && youngerThan(qHead.idx, branchAge)))
-  val lqDropHead = memState === memIdle && !storeCommitStart &&
-    !lqEmpty && !io.trapValid && qHeadKilled
+  val lqDropHead = !lqEmpty && !io.trapValid && qHeadKilled
 
   val idleQueuedLoadReq = memState === memIdle && !storeCommitStart &&
     !lqEmpty && !io.trapValid && !qHeadKilled
@@ -213,14 +215,15 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val directLoadAddr =
     Mux(idleQueuedLoadReq, Cat(qHead.eff(31, 2), 0.U(2.W)), wordAddr)
 
-  val lqPush = loadMissStart && !io.trapValid &&
-    (memState =/= memIdle || storeCommitStart || !lqEmpty)
-  val lqPop = idleQueuedLoadReq || lqDropHead
-  // The tail slot is free whenever the queue is not full; write tail metadata
-  // on any aligned load so its enables do not depend on the forwarding check.
+  // Every aligned load reserves a tail entry. Direct and store-forwarded
+  // loads complete through the fast paths and mark the reserved entry skipped
+  // one cycle later, keeping the push enables off the forwarding path.
+  val lqPush            = loadStart && !io.trapValid
+  val lqPop             = idleQueuedLoadReq || lqDropHead
   val lqWriteTail       = loadStart
   val captureActiveLoad = memState === memIdle && !storeCommitStart &&
     !io.trapValid && lqEmpty && loadStart
+  val lqSkipPush = loadStart && (loadBypassStart || idleDirectLoadReq)
 
   val lqPushEntry = Wire(new LoadQueueEntry)
   lqPushEntry.idx     := io.reqIdx
@@ -384,9 +387,10 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val lqTailNext = (lqTail + 1.U)(lqPtrW - 1, 0)
   val lqHeadNext = (lqHead + 1.U)(lqPtrW - 1, 0)
   when(io.trapValid) {
-    lqHead  := 0.U
-    lqTail  := 0.U
-    lqCount := 0.U
+    lqHead      := 0.U
+    lqTail      := 0.U
+    lqCount     := 0.U
+    lqSkipValid := false.B
   }.otherwise {
     // The tail slot is free whenever the queue is not full; writing it
     // unconditionally keeps the RAM enable off the forwarding/AGU path.
@@ -402,10 +406,15 @@ class Lsu(implicit p: HamshotParameter) extends Module {
         }
       }
     }
+    when(lqSkipValid) {
+      lqKilled(lqSkipSlot) := true.B
+    }
     when(lqWriteTail) {
       lqIdx(lqTail)    := io.reqIdx
       lqKilled(lqTail) := false.B
     }
+    lqSkipValid := lqSkipPush
+    lqSkipSlot  := lqTail
     when(lqPush) {
       lqTail := lqTailNext
     }
