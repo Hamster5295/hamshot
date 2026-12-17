@@ -377,13 +377,6 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     memKilled := false.B
   }
 
-  val lqCountPlus  = (lqCount + 1.U)(lqCountW - 1, 0)
-  val lqCountMinus = (lqCount - 1.U)(lqCountW - 1, 0)
-  val lqCountNext  = Mux(
-    lqPush && !lqPop,
-    lqCountPlus,
-    Mux(lqPop && !lqPush, lqCountMinus, lqCount),
-  )
   val lqTailNext = (lqTail + 1.U)(lqPtrW - 1, 0)
   val lqHeadNext = (lqHead + 1.U)(lqPtrW - 1, 0)
   when(io.trapValid) {
@@ -422,6 +415,6 @@ class Lsu(implicit p: HamshotParameter) extends Module {
       lqKilled(lqHead) := false.B
       lqHead           := lqHeadNext
     }
-    lqCount := lqCountNext
+    lqCount := lqCount + lqPush.asUInt - lqPop.asUInt
   }
 }
