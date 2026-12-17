@@ -140,10 +140,13 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val slot1Remains    = out1Valid && !consume1
   val stageEmptyAfter =
     !out0Valid || (consume0 && (!out1Valid || consume1))
-  val takeFetch   = !redirectValid && stageEmptyAfter
-  val shiftFetch  = !redirectValid && consume0 && slot1Remains
-  val fetchReady0 = takeFetch || shiftFetch
-  val fetchReady1 = takeFetch
+  // Trap redirect clears the slots with priority; fetchReady can ignore it
+  // because FetchUnit gates output valid with its own redirect input.
+  val slotRedirect = io.branchFlush || io.mretExec || io.fenceiExec
+  val takeFetch    = !slotRedirect && stageEmptyAfter
+  val shiftFetch   = !slotRedirect && consume0 && slot1Remains
+  val fetchReady0  = takeFetch || shiftFetch
+  val fetchReady1  = takeFetch
 
   val earlyRas = WireDefault(0.U.asTypeOf(Vec(2, Valid(new BpuRasUpdate))))
   def rasCall(inst: UInt): Bool =

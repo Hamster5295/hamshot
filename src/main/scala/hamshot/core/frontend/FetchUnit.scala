@@ -309,15 +309,20 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     io.bpuPrediction(0).targetPlus4,
     io.bpuPrediction(1).targetPlus4,
   )
-  val popBytes = Mux(pop1, firstLen + secondLen, Mux(pop0, firstLen, 0.U(4.W)))
-  // Sequential PC candidates can be computed without the TAGE result: when
-  // slot 0 is predicted taken the redirect branch overrides them anyway.
-  val out1SeqValid = outValid0 && !faultFirst && haveSecond
-  val pop1Seq = pop0 && out1SeqValid && io.out(1).ready && !io.redirect.valid
-  val popBytesSeq = Mux(
+  val predRedirectAlignedNext = Mux(
+    predRedirect0,
+    io.bpuPrediction(0).targetAlignedNext,
+    io.bpuPrediction(1).targetAlignedNext,
+  )
+  // Sequential PC candidates can be computed without the TAGE result or the
+  // redirect select: redirect paths override them when either is active.
+  val pop0Seq      = haveFirst && io.out(0).ready
+  val out1SeqValid = haveFirst && !faultFirst && haveSecond
+  val pop1Seq      = pop0Seq && out1SeqValid && io.out(1).ready
+  val popBytesSeq  = Mux(
     pop1Seq,
     firstLen + secondLen,
-    Mux(pop0, firstLen, 0.U(4.W)),
+    Mux(pop0Seq, firstLen, 0.U(4.W)),
   )
   val popHalf    = popBytesSeq >> 1
   val seqPc      = (streamPc + popBytesSeq)(31, 0)
@@ -328,15 +333,17 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val redirectPc =
     Mux(io.redirect.valid, io.redirect.bits.pc, predRedirectTarget)
   val redirectAligned     = Cat(redirectPc(31, 3), 0.U(3.W))
+  val externalAlignedNext =
+    Cat((io.redirect.bits.pc(31, 3) + 1.U)(28, 0), 0.U(3.W))
   val redirectAlignedNext =
-    Cat((redirectPc(31, 3) + 1.U)(28, 0), 0.U(3.W))
+    Mux(io.redirect.valid, externalAlignedNext, predRedirectAlignedNext)
   val redirectSkip = Cat(0.U(1.W), redirectPc(2, 1))
   val metaHasSpace = metaCount < 4.U || respFire
-  val reqSpace     =
-    Mux(flush, metaHasSpace, metaHasSpace && projectedHalfwords <= 16.U)
-  val reqAddr     = Mux(flush, redirectAligned, nextReqAddr)
-  val reqSkip     = Mux(flush, redirectSkip, nextReqSkip)
-  val reqPossible = reqSpace && (!haltFetch || flush)
+  val reqAddr      = Mux(flush, redirectAligned, nextReqAddr)
+  val reqSkip      = Mux(flush, redirectSkip, nextReqSkip)
+  val reqPossible  = metaHasSpace &&
+    (flush || (!haltFetch && projectedHalfwords <= 16.U))
+  val reqNextAddr = Mux(flush, redirectAlignedNext, (nextReqAddr + 8.U)(31, 0))
   io.imem.req.valid     := reqPossible
   io.imem.req.bits.addr := reqAddr
   val reqFire     = reqPossible && io.imem.req.ready
@@ -362,7 +369,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   // Metadata FIFO and halfword FIFO updates.
   when(reqFire) {
     metaTail    := (metaTail + 1.U)(1, 0)
-    nextReqAddr := (reqAddr + 8.U)(31, 0)
+    nextReqAddr := reqNextAddr
     nextReqSkip := 0.U
   }
   when(respFire) {

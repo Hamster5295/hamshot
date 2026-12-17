@@ -10,11 +10,12 @@ class BpuQuery extends Bundle {
 }
 
 class BpuPrediction(implicit p: HamshotParameter) extends Bundle {
-  val taken       = Bool()
-  val target      = UInt(32.W)
-  val targetPlus2 = UInt(32.W)
-  val targetPlus4 = UInt(32.W)
-  val bhtIndex    = UInt(p.Branch.Gshare.GhrWidth.W)
+  val taken             = Bool()
+  val target            = UInt(32.W)
+  val targetPlus2       = UInt(32.W)
+  val targetPlus4       = UInt(32.W)
+  val targetAlignedNext = UInt(32.W)
+  val bhtIndex          = UInt(p.Branch.Gshare.GhrWidth.W)
 }
 
 class BpuUpdate(implicit p: HamshotParameter) extends Bundle {
@@ -287,10 +288,12 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
         dirPred,
         Mux(isJal, true.B, Mux(isJalr, returnOk || hit, false.B)),
       )
-      io.prediction(i).target      := selectedTarget
-      io.prediction(i).targetPlus2 := (selectedTarget + 2.U)(31, 0)
-      io.prediction(i).targetPlus4 := (selectedTarget + 4.U)(31, 0)
-      io.prediction(i).bhtIndex    := histHash(pc) ^ ghr
+      io.prediction(i).target            := selectedTarget
+      io.prediction(i).targetPlus2       := (selectedTarget + 2.U)(31, 0)
+      io.prediction(i).targetPlus4       := (selectedTarget + 4.U)(31, 0)
+      io.prediction(i).targetAlignedNext :=
+        Cat((selectedTarget(31, 3) + 1.U)(28, 0), 0.U(3.W))
+      io.prediction(i).bhtIndex := histHash(pc) ^ ghr
     }
 
     // Return-address stack update from early fetch classification.
@@ -517,12 +520,14 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     ghr := Mux(io.recover.valid, ghrRecovered, ghrAfter1)
   } else {
     for (i <- 0 until 2) {
-      io.prediction(i).taken       := false.B
-      io.prediction(i).target      := io.query(i).pc
-      io.prediction(i).targetPlus2 := (io.query(i).pc + 2.U)(31, 0)
-      io.prediction(i).targetPlus4 := (io.query(i).pc + 4.U)(31, 0)
-      io.prediction(i).bhtIndex    := 0.U
-      io.rasCheckpoint(i)          := 0.U
+      io.prediction(i).taken             := false.B
+      io.prediction(i).target            := io.query(i).pc
+      io.prediction(i).targetPlus2       := (io.query(i).pc + 2.U)(31, 0)
+      io.prediction(i).targetPlus4       := (io.query(i).pc + 4.U)(31, 0)
+      io.prediction(i).targetAlignedNext :=
+        Cat((io.query(i).pc(31, 3) + 1.U)(28, 0), 0.U(3.W))
+      io.prediction(i).bhtIndex := 0.U
+      io.rasCheckpoint(i)       := 0.U
     }
   }
 }
