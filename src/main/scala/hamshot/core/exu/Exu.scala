@@ -158,12 +158,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
     d =/= 0.U && (idx - io.robHead) > (ref - io.robHead)
   }
 
-  def controlTarget(e: ExecuteEntry): UInt = {
-    val pcImm      = e.pc + e.info.imm
-    val jalrTarget = (e.src1Val + e.info.imm) & "hfffffffe".U
-    Mux(e.info.opClass === OpClass.jalr, jalrTarget, pcImm)
-  }
-
   def executeSlot(
       e:      ExecuteEntry,
       aluRes: UInt,
@@ -259,12 +253,24 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val s1Store    = stageValid1 && tok1.store
   val lsuOnSlot1 = s1Load || s1Store
 
-  val ctrlTarget0 = controlTarget(e0)
-  val ctrlTarget1 = controlTarget(e1)
-  val mispredict0 = fast0Valid && isCtrlClass(e0.info.opClass) &&
-    (ctrl0 =/= e0.predTaken || (ctrl0 && ctrlTarget0 =/= e0.targetAddr))
-  val mispredict1 = fast1Valid && isCtrlClass(e1.info.opClass) &&
-    (ctrl1 =/= e1.predTaken || (ctrl1 && ctrlTarget1 =/= e1.targetAddr))
+  def mispredict(e: ExecuteEntry, ctrl: Bool): Bool = {
+    val isBr          = e.info.opClass === OpClass.branch
+    val isJal         = e.info.opClass === OpClass.jal
+    val isJalr        = e.info.opClass === OpClass.jalr
+    val target        = e.pc + e.info.imm
+    val brTargetMatch = target === e.targetAddr
+    // (src1 + imm) & ~1 == target  <=>  src1 == target - imm or target + 1 - imm.
+    val jalrBase  = e.targetAddr - e.info.imm
+    val jalrMatch = !e.targetAddr(0) &&
+      (e.src1Val === jalrBase || e.src1Val === (jalrBase + 1.U))
+    val misBr =
+      isBr && (ctrl =/= e.predTaken || (ctrl && !brTargetMatch))
+    val misJal  = isJal && (!e.predTaken || !brTargetMatch)
+    val misJalr = isJalr && (!e.predTaken || !jalrMatch)
+    misBr || misJal || misJalr
+  }
+  val mispredict0 = fast0Valid && mispredict(e0, ctrl0)
+  val mispredict1 = fast1Valid && mispredict(e1, ctrl1)
 
   val mduReqFire = s0MduSlow && mduState === mduIdle && mdu.io.req.ready
 
