@@ -407,7 +407,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.alloc(1).bits  := frontend.io.allocEntry1
   robUnit.io.firstSerial    := frontend.io.firstSerial
   robUnit.io.comp           := comp
-  robUnit.io.lsuComp        := lsu.io.comp
   robUnit.io.trapValid      := trapValid
   robUnit.io.trapPc         := csr.io.trapPc
   robUnit.io.branchFlush    := branchFlush

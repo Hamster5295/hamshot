@@ -9,7 +9,6 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val alloc           = Input(Vec(2, Valid(new DispatchEntry)))
   val firstSerial     = Input(Bool())
   val comp            = Input(Vec(3, new Completion))
-  val lsuComp         = Input(new Completion)
   val trapValid       = Input(Bool())
   val trapPc          = Input(UInt(32.W))
   val branchFlush     = Input(Bool())
@@ -201,10 +200,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
       iq.io.wake(i + 2).valid := w.valid
       iq.io.wake(i + 2).bits  := pd
     } else {
-      // Wake on the raw LSU response one cycle before its registered WB value.
-      iq.io.wake(4).valid :=
-        io.lsuComp.valid && !io.lsuComp.exc && io.lsuComp.pd.orR
-      iq.io.wake(4).bits := io.lsuComp.pd
+      // Load wakeup uses the registered LSU completion, off the bus path.
+      iq.io.wake(4).valid := w.valid
+      iq.io.wake(4).bits  := pd
     }
     Mux(c.valid, UIntToOH(c.idx, Depth), 0.U)
   }.reduce(_ | _)

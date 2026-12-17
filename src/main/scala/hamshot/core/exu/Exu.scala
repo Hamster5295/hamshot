@@ -484,10 +484,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   for (i <- 0 until 2) {
     io.comp(i)       := wb(i).bits
-    io.comp(i).valid := wb(i).valid && !io.trapValid
+    io.comp(i).valid := wb(i).valid
   }
   io.comp(2)       := lsuWb.bits
-  io.comp(2).valid := lsuWb.valid && !io.trapValid
+  io.comp(2).valid := lsuWb.valid
   for (i <- 0 until 2) {
     io.wbBypass(i).valid := wb(i).valid && !wb(i).bits.exc && wb(i).bits.pd.orR
     io.wbBypass(i).bits.addr := wb(i).bits.pd
