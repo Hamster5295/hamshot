@@ -63,7 +63,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val comp = Wire(Vec(3, new Completion))
   comp(0) := exu.io.comp(0)
   comp(1) := exu.io.comp(1)
-  comp(2) := lsu.io.comp
+  comp(2) := Mux(exu.io.mulComp.valid, exu.io.mulComp.bits, lsu.io.comp)
 
   val branchFlush       = exu.io.branchFlush
   val branchFlushIdx    = exu.io.branchFlushIdx
@@ -386,8 +386,12 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.hold              := exu.io.hold
   robUnit.io.slowReady         := exu.io.slowReady
   robUnit.io.loadReady         := !lsu.io.loadFull
+  robUnit.io.mulReady          := exu.io.mulReady
+  robUnit.io.mulBypass         := exu.io.mulBypass
   exu.io.csrFrm                := csr.io.frm
   exu.io.trapValid             := trapValid
+  exu.io.robHead               := robUnit.io.head
+  exu.io.lsuCompBusy           := lsu.io.comp.valid
   exu.io.lsuLateValid          := lsu.io.lateValid
   exu.io.lsuStoreRespHandshake := lsu.io.storeRespHandshake
   exu.io.lsuLoadFull           := lsu.io.loadFull

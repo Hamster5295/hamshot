@@ -17,6 +17,8 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val hold            = Input(Bool())
   val slowReady       = Input(Bool())
   val loadReady       = Input(Bool())
+  val mulReady        = Input(Bool())
+  val mulBypass       = Input(Vec(5, Valid(new RegWrite)))
   val issue           = Output(Vec(2, Valid(new IssueToken)))
   val issueSpace      = Output(UInt(2.W))
   val waiting         = Output(Bool())
@@ -117,6 +119,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   iq.io.hold           := io.hold
   iq.io.slowReady      := io.slowReady
   iq.io.loadReady      := io.loadReady
+  iq.io.mulReady       := io.mulReady
   io.issue             := iq.io.issue
   io.issueSpace        := iq.io.space
   io.waiting           := iq.io.waiting
@@ -144,8 +147,12 @@ class Rob(implicit p: HamshotParameter) extends Module {
       val port = 2 * i + j
       prf.io.readAddr(port) := token.src(j)
     }
-    e.src1Val := prf.io.readData(2 * i)
-    e.src2Val := prf.io.readData(2 * i + 1)
+    def mulForward(src: UInt, data: UInt): UInt = {
+      val hit = io.mulBypass.map(b => b.valid && b.bits.addr === src)
+      Mux(hit.reduce(_ || _), Mux1H(hit, io.mulBypass.map(_.bits.data)), data)
+    }
+    e.src1Val := mulForward(token.src(0), prf.io.readData(2 * i))
+    e.src2Val := mulForward(token.src(1), prf.io.readData(2 * i + 1))
     e.src3Val := 0.U
     if (p.ExtF && i == 0) {
       prf.io.readAddr(4) := token.src(2)

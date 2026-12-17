@@ -16,32 +16,35 @@ class PhysicalRegFileIO(implicit p: HamshotParameter) extends Bundle {
   val draining = Output(Bool())
 }
 
-/** Read addresses come from registered issue IDs. Writes at edge N are
-  * visible to consumers executing in cycle N+1. Only the two execute lanes
-  * and an ordered load response can produce data in the same cycle.
-  *
-  * A collision defers a write, forwarding its result to readers until then.
-  * When a deferred write and another load coincide, stall both execute lanes
-  * for one cycle to drain them. Flushes never discard an older producer.
-  */
+/** Two single-write banks with a small pending-write queue. Up to two pending
+  * writes are committed per cycle; the queue forwards to readers until its
+  * entries reach the banks. Queue entries are ordered oldest first and keep
+  * write data visible even when more than two producers finish together. */
 class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
-  val io = IO(new PhysicalRegFileIO)
-
-  val Seq(first, second, load) = io.write.toSeq
-  val deferred                 = RegInit(0.U.asTypeOf(Valid(new RegWrite)))
-  io.draining := deferred.valid
-  val port0 = Mux(deferred.valid, deferred, Mux(first.valid, first, load))
-  val port1 = Mux(
-    deferred.valid,
-    Mux(load.valid, load, Mux(first.valid, first, second)),
-    Mux(first.valid && load.valid, load, second),
+  val io     = IO(new PhysicalRegFileIO)
+  val qDepth = 4
+  val queue  = RegInit(
+    VecInit(Seq.fill(qDepth)(0.U.asTypeOf(Valid(new RegWrite)))),
   )
-  deferred.valid :=
-    first.valid && (deferred.valid || load.valid) && second.valid
-  deferred.bits := second.bits
+
+  val nCand = qDepth + 3
+  val cand  = Wire(Vec(nCand, Valid(new RegWrite)))
+  for (i <- 0 until qDepth) cand(i)     := queue(i)
+  for (i <- 0 until 3) cand(qDepth + i) := io.write(i)
+  val candValid = VecInit(cand.map(_.valid)).asUInt
+  val firstOh   = PriorityEncoderOH(candValid)
+  val remValid  = candValid & ~firstOh
+  val secondOh  = PriorityEncoderOH(remValid)
+  val port0     = Wire(Valid(new RegWrite))
+  val port1     = Wire(Valid(new RegWrite))
+  port0.valid := firstOh.orR
+  port0.bits  := Mux1H(firstOh, cand.map(_.bits))
+  port1.valid := secondOh.orR
+  port1.bits  := Mux1H(secondOh, cand.map(_.bits))
+  io.draining := PopCount(VecInit(queue.map(_.valid)).asUInt) >= 3.U
   if (p.Sim) {
     assert(
-      !(deferred.valid && load.valid && (first.valid || second.valid)),
+      PopCount(VecInit(queue.map(_.valid)).asUInt) <= qDepth.U,
       "writeback queue overflow",
     )
     for (w <- io.write) when(w.valid)(assert(w.bits.addr =/= 0.U))
@@ -49,6 +52,23 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
       assert(port0.bits.addr =/= port1.bits.addr)
     }
   }
+
+  val remaining = candValid & ~firstOh & ~secondOh
+  val prefix    = Wire(Vec(nCand + 1, UInt(4.W)))
+  prefix(0) := 0.U
+  for (k <- 0 until nCand) {
+    prefix(k + 1) := prefix(k) + remaining(k)
+  }
+  if (p.Sim) assert(prefix(nCand) <= qDepth.U, "writeback queue overflow")
+  val next = Wire(Vec(qDepth, Valid(new RegWrite)))
+  for (r <- 0 until qDepth) {
+    val oh = VecInit((0 until nCand).map(k =>
+      remaining(k) && prefix(k) === r.U,
+    )).asUInt
+    next(r).valid := oh.orR
+    next(r).bits  := Mux1H(oh, cand.map(_.bits))
+  }
+  queue := next
 
   val ports  = Seq(port0, port1)
   val values = if (p.Fpga) {
@@ -63,7 +83,9 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
     def writeMask(w: Valid[RegWrite]) =
       Mux(w.valid, UIntToOH(w.bits.addr, p.PhysCount), 0.U)
     latest := (latest & ~writeMask(port0)) | writeMask(port1)
-    io.readAddr.map(a => Mux(latest(a), banks(1).read(a), banks(0).read(a)))
+    io.readAddr.map(a =>
+      Mux(latest(a), banks(1).read(a), banks(0).read(a)),
+    )
   } else {
     // A single array avoids duplicating storage in standard-cell synthesis.
     val mem = Mem(p.PhysCount, UInt(32.W))
@@ -71,15 +93,14 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
     io.readAddr.map(a => mem.read(a))
   }
   for (i <- io.readAddr.indices) {
-    val a = io.readAddr(i)
+    val a   = io.readAddr(i)
+    val hit = VecInit((0 until qDepth).map(k =>
+      queue(k).valid && queue(k).bits.addr === a,
+    )).asUInt
     io.readData(i) := Mux(
       a === 0.U,
       0.U,
-      Mux(
-        deferred.valid && deferred.bits.addr === a,
-        deferred.bits.data,
-        values(i),
-      ),
+      Mux(hit.orR, Mux1H(hit, queue.map(_.bits.data)), values(i)),
     )
   }
 }

@@ -9,6 +9,7 @@ import hamshot.core.lsu.LsuSync
 import hamshot.core.rob.Completion
 import hamshot.core.rob.ExecuteEntry
 import hamshot.core.rob.IssueToken
+import hamshot.core.rob.RegWrite
 import hamshot.core.rob.RobConfig
 import hamshot.isa.OpClass
 import hamshot.utils.CoreUtils.branchTaken
@@ -23,8 +24,10 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val stallMdu  = Output(Bool())
   val draining  = Input(Bool())
 
-  val csrFrm    = Input(UInt(3.W))
-  val trapValid = Input(Bool())
+  val csrFrm      = Input(UInt(3.W))
+  val trapValid   = Input(Bool())
+  val robHead     = Input(UInt(RobConfig.IdxWidth.W))
+  val lsuCompBusy = Input(Bool())
 
   val lsuLateValid          = Input(Bool())
   val lsuStoreRespHandshake = Input(Bool())
@@ -33,7 +36,10 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val lsuBypassHit          = Input(Bool())
   val lsuBypassData         = Input(UInt(32.W))
 
-  val comp = Output(Vec(2, new Completion))
+  val comp      = Output(Vec(2, new Completion))
+  val mulComp   = Output(Valid(new Completion))
+  val mulReady  = Output(Bool())
+  val mulBypass = Output(Vec(5, Valid(new RegWrite)))
 
   val branchFlush       = Output(Bool())
   val branchFlushIdx    = Output(UInt(RobConfig.IdxWidth.W))
@@ -65,6 +71,12 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   * result borrows port zero. A redirect cancels the next pair, not the
   * current pair: a younger same-pair operation can only be a speculative ALU.
   */
+class MulResult(implicit p: HamshotParameter) extends Bundle {
+  val idx    = UInt(RobConfig.IdxWidth.W)
+  val pd     = UInt(p.PhysWidth.W)
+  val result = UInt(32.W)
+}
+
 class Exu(implicit p: HamshotParameter) extends Module {
   val io = IO(new ExuIO)
 
@@ -88,6 +100,14 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val fpuState = RegInit(fpuIdle)
   val fpuIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
   val fpuPd    = RegInit(0.U(p.PhysWidth.W))
+
+  val mulV      = RegInit(false.B)
+  val mulIdx    = RegInit(0.U(RobConfig.IdxWidth.W))
+  val mulPd     = RegInit(0.U(p.PhysWidth.W))
+  val mulResReg = RegInit(0.U(32.W))
+  val mulQueue  = RegInit(
+    VecInit(Seq.fill(4)(0.U.asTypeOf(Valid(new MulResult)))),
+  )
 
   val active =
     RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
@@ -129,6 +149,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   def isCtrlClass(op: OpClass.Type): Bool =
     op === OpClass.branch || op === OpClass.jal || op === OpClass.jalr
+
+  def youngerThan(idx: UInt, ref: UInt): Bool = {
+    val d = idx - ref
+    d =/= 0.U && (idx - io.robHead) > (ref - io.robHead)
+  }
 
   def controlTarget(e: ExecuteEntry): UInt = {
     val pcImm      = e.pc + e.info.imm
@@ -189,7 +214,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   val e0               = io.operands(0)
   val e1               = io.operands(1)
-  val drain            = io.draining && io.lsuLateValid
+  val drain            = io.draining
   val mduRespTake      = mduState === mduRsp && mdu.io.resp.valid && !drain
   val fpuRespTake      = fpuState === fpuBusy && fpuRespValid && !drain
   val asyncResp        = mduRespTake || fpuRespTake
@@ -346,14 +371,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  when(s0MduFast) {
-    comp(0).valid  := true.B
-    comp(0).idx    := issIdx0
-    comp(0).pd     := issPd0
-    comp(0).result := mdu.io.mulFastResult
-    comp(0).nextPc := e0.pc + e0.len
-  }
-
   when(asyncResp) {
     comp(0).valid  := true.B
     comp(0).idx    := Mux(mduRespTake, mduIdx, fpuIdx)
@@ -361,6 +378,88 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(0).result := Mux(mduRespTake, mdu.io.resp.bits.result, fpuRespResult)
     comp(0).fflags := Mux(fpuRespTake, fpuRespFflags, 0.U)
   }
+
+  // Fixed-latency multiply with a registered result. The multiply happens
+  // while the instruction is in EX; the result is captured into mulV and is
+  // available next cycle for both completion and forwarding. Consumers are
+  // woken one cycle early and receive the registered result through mulBypass.
+  val mulCalcFull = (e0.src1Val.asSInt * e0.src2Val.asSInt)(63, 0)
+  val mulCalcLo   = mulCalcFull(31, 0).asUInt
+  val mulCalcHi   = mulCalcFull(63, 32).asUInt
+  val mulCalcHiSU = mulCalcHi + Mux(e0.src2Val(31), e0.src1Val, 0.U(32.W))
+  val mulCalcHiUU = mulCalcHi + Mux(e0.src1Val(31), e0.src2Val, 0.U(32.W)) +
+    Mux(e0.src2Val(31), e0.src1Val, 0.U(32.W))
+  val mulCalcRes = WireDefault(0.U(32.W))
+  switch(e0.info.funct3) {
+    is(0.U)(mulCalcRes := mulCalcLo)
+    is(1.U)(mulCalcRes := mulCalcHi)
+    is(2.U)(mulCalcRes := mulCalcHiSU)
+    is(3.U)(mulCalcRes := mulCalcHiUU)
+  }
+
+  val mulCur = Wire(Valid(new MulResult))
+  mulCur.valid       := mulV
+  mulCur.bits.idx    := mulIdx
+  mulCur.bits.pd     := mulPd
+  mulCur.bits.result := mulResReg
+
+  val mulSrc = Wire(Vec(5, Valid(new MulResult)))
+  for (i <- 0 until 4) mulSrc(i) := mulQueue(i)
+  mulSrc(4)                      := mulCur
+  val mulRank = Wire(Vec(5, UInt(3.W)))
+  for (k <- 0 until 5) {
+    mulRank(k) :=
+      (if (k == 0) 0.U
+       else PopCount(VecInit((0 until k).map(i => mulSrc(i).valid)).asUInt))
+  }
+  val mulPacked = Wire(Vec(4, Valid(new MulResult)))
+  for (r <- 0 until 4) {
+    val oh = VecInit((0 until 5).map(k =>
+      mulSrc(k).valid && mulRank(k) === r.U,
+    )).asUInt
+    mulPacked(r).valid := oh.orR
+    mulPacked(r).bits  := Mux1H(oh, mulSrc.map(_.bits))
+  }
+  if (p.Sim) {
+    assert(
+      PopCount(VecInit(mulSrc.map(_.valid)).asUInt) <= 4.U,
+      "MUL result queue overflow",
+    )
+  }
+
+  val mulComplete = mulPacked(0).valid && !io.lsuCompBusy
+  io.mulComp.valid       := mulComplete
+  io.mulComp.bits        := 0.U.asTypeOf(new Completion)
+  io.mulComp.bits.valid  := mulComplete
+  io.mulComp.bits.idx    := mulPacked(0).bits.idx
+  io.mulComp.bits.pd     := mulPacked(0).bits.pd
+  io.mulComp.bits.result := mulPacked(0).bits.result
+
+  val mulNext = Wire(Vec(4, Valid(new MulResult)))
+  for (r <- 0 until 4) {
+    if (r < 3) {
+      mulNext(r).valid :=
+        Mux(mulComplete, mulPacked(r + 1).valid, mulPacked(r).valid)
+      mulNext(r).bits :=
+        Mux(mulComplete, mulPacked(r + 1).bits, mulPacked(r).bits)
+    } else {
+      mulNext(r).valid := Mux(mulComplete, false.B, mulPacked(r).valid)
+      mulNext(r).bits  := mulPacked(r).bits
+    }
+  }
+  val mulQCount = PopCount(VecInit(mulQueue.map(_.valid)).asUInt)
+  io.mulReady               := (mulQCount +& mulV) < 4.U
+  io.mulBypass(0).valid     := mulCur.valid && mulCur.bits.pd.orR
+  io.mulBypass(0).bits.addr := mulCur.bits.pd
+  io.mulBypass(0).bits.data := mulCur.bits.result
+  for (i <- 0 until 4) {
+    io.mulBypass(i + 1).valid := mulQueue(i).valid && mulQueue(i).bits.pd.orR
+    io.mulBypass(i + 1).bits.addr := mulQueue(i).bits.pd
+    io.mulBypass(i + 1).bits.data := mulQueue(i).bits.result
+  }
+
+  val captureMul = s0MduFast && !io.trapValid &&
+    !(flushNow && youngerThan(issIdx0, flushIdxNow))
 
   mdu.io.req.valid   := s0MduSlow && mduState === mduIdle
   mdu.io.req.bits.op := e0.info.funct3
@@ -424,9 +523,23 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.branchFlushRasPtr   := branchFlushRas
 
   when(io.trapValid) {
-    mduState := mduIdle
-    fpuState := fpuIdle
+    mduState                    := mduIdle
+    fpuState                    := fpuIdle
+    mulV                        := false.B
+    for (q <- mulQueue) q.valid := false.B
   }.otherwise {
+    for (r <- 0 until 4) {
+      val killed = flushNow &&
+        youngerThan(mulNext(r).bits.idx, flushIdxNow)
+      mulQueue(r).valid := mulNext(r).valid && !killed
+      mulQueue(r).bits  := mulNext(r).bits
+    }
+    mulV := captureMul
+    when(captureMul) {
+      mulIdx    := issIdx0
+      mulPd     := issPd0
+      mulResReg := mulCalcRes
+    }
     when(mduState === mduIdle) {
       when(mduReqFire) {
         mduState := mduRsp
