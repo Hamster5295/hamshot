@@ -93,8 +93,12 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
 
   val liveOutstanding = RegInit(0.U(3.W))
   val streamPc        = RegInit(p.ResetValue.U(32.W))
-  val nextReqAddr     = RegInit((p.ResetValue & ~BigInt(7)).U(32.W))
-  val nextReqSkip     =
+  val streamPcPlus2   =
+    RegInit(((p.ResetValue + 2) & ((BigInt(1) << 32) - 1)).U(32.W))
+  val streamPcPlus4 =
+    RegInit(((p.ResetValue + 4) & ((BigInt(1) << 32) - 1)).U(32.W))
+  val nextReqAddr = RegInit((p.ResetValue & ~BigInt(7)).U(32.W))
+  val nextReqSkip =
     RegInit(((p.ResetValue >> 1) & BigInt(3)).U(3.W))
   val haltFetch = RegInit(false.B)
 
@@ -176,7 +180,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   h0.data := Mux(
     hwCount =/= 0.U,
     bufHalf(0).data,
-    Mux(respAppend, respHalf(respBase), 0.U(16.W)),
+    Mux(respAppend, respHalf(metaSkip(1, 0)), 0.U(16.W)),
   )
   h0.fault := Mux(
     hwCount =/= 0.U,
@@ -209,10 +213,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val firstLen  = Mux(first32, 4.U(4.W), 2.U(4.W))
   val secondLen = Mux(second32, 4.U(4.W), 2.U(4.W))
 
-  val pcPlus2 = (streamPc + 2.U)(31, 0)
-  val pcPlus4 = (streamPc + 4.U)(31, 0)
   io.bpuQuery(0).pc := streamPc
-  io.bpuQuery(1).pc := Mux(first32, pcPlus4, pcPlus2)
+  io.bpuQuery(1).pc := Mux(first32, streamPcPlus4, streamPcPlus2)
 
   val out0 = WireDefault(0.U.asTypeOf(new FetchInst))
   out0.pc := streamPc
@@ -234,7 +236,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   io.bpuQuery(0).inst := out0.inst
 
   val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
-  out1.pc := Mux(first32, pcPlus4, pcPlus2)
+  out1.pc := Mux(first32, streamPcPlus4, streamPcPlus2)
   when(!faultSecond) {
     out1.raw := secondData
     when(second32) {
@@ -360,11 +362,12 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val redirectNextSkip    = Mux(flushReqFire, 0.U(3.W), redirectSkip)
   val redirectOutstanding = Mux(flushReqFire, 1.U(3.W), 0.U(3.W))
 
+  val nextStreamPc = WireDefault(streamPc + popBytes)
   when(io.redirect.valid) {
     hwHead          := 0.U
     hwTail          := 0.U
     hwCount         := 0.U
-    streamPc        := io.redirect.bits.pc
+    nextStreamPc    := io.redirect.bits.pc
     nextReqAddr     := redirectNextAddr
     nextReqSkip     := redirectNextSkip
     liveOutstanding := redirectOutstanding
@@ -373,7 +376,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     hwHead          := 0.U
     hwTail          := 0.U
     hwCount         := 0.U
-    streamPc        := predRedirectTarget
+    nextStreamPc    := predRedirectTarget
     nextReqAddr     := redirectNextAddr
     nextReqSkip     := redirectNextSkip
     liveOutstanding := redirectOutstanding
@@ -382,10 +385,12 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     hwHead          := (hwHead + popHalf)(3, 0)
     hwTail          := (hwTail + addCount)(3, 0)
     hwCount         := nextHwCount
-    streamPc        := streamPc + popBytes
     liveOutstanding := liveOutstanding + reqFire.asUInt - respCurrent.asUInt
     when(respAppend && io.imem.resp.bits.fault) {
       haltFetch := true.B
     }
   }
+  streamPc      := nextStreamPc
+  streamPcPlus2 := (nextStreamPc + 2.U)(31, 0)
+  streamPcPlus4 := (nextStreamPc + 4.U)(31, 0)
 }
