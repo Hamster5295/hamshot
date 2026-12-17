@@ -171,7 +171,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
       val e     = io.executing(i)
       val early = io.active(i) && !io.hold &&
         !e.load && !e.store && !e.mul && !e.div && !e.fp && e.pd.orR
-      iq.io.wake(i).valid := early || w.valid
+      val direct = c.wake && w.valid
+      iq.io.wake(i).valid := early || direct
       iq.io.wake(i).bits  := Mux(early, e.pd, pd)
     } else {
       iq.io.wake(i).valid := w.valid

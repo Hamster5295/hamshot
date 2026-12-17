@@ -25,6 +25,7 @@ class Completion(implicit p: HamshotParameter) extends Bundle {
   val tval   = UInt(32.W)
   val fflags = UInt(5.W)
   val taken  = Bool()
+  val wake   = Bool()
 }
 
 /** Decoded payload written once at dispatch. Data operands live only in the PRF. */

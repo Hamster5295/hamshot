@@ -161,14 +161,14 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mretNow   = sysExecNow && headEntry.info.systemOp === SystemOp.mret
   val sysNopNow = sysExecNow && !mretNow
 
-  val csrDeliver =
-    csrPending && !trapValid && !robUnit.io.draining
+  val csrDeliver = csrPending && !robUnit.io.draining
   when(csrDeliver) {
     comp(0).valid  := true.B
     comp(0).idx    := csrPendingIdx
     comp(0).pd     := csrPendingPd
     comp(0).result := csrPendingResult
     comp(0).nextPc := csrPendingNextPc
+    comp(0).wake   := true.B
     when(csrPendingExc) {
       comp(0).exc   := true.B
       comp(0).cause := TrapCause.IllegalInstruction.U
@@ -197,12 +197,14 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(0).taken  := true.B
     comp(0).idx    := head
     comp(0).nextPc := csr.io.mretPc
+    comp(0).wake   := false.B
     mretExec       := true.B
   }
   when(sysNopNow) {
     comp(0).valid  := true.B
     comp(0).idx    := head
     comp(0).nextPc := headEntry.pc + headEntry.len
+    comp(0).wake   := false.B
     when(headEntry.info.systemOp === SystemOp.fencei) {
       fenceiExec := true.B
     }
