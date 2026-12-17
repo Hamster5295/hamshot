@@ -40,6 +40,7 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
 
   val comp      = Output(Vec(2, new Completion))
   val mulComp   = Output(Valid(new Completion))
+  val mulDone   = Output(Valid(UInt(RobConfig.IdxWidth.W)))
   val mulReady  = Output(Bool())
   val mulBypass = Output(Vec(3, Valid(new RegWrite)))
 
@@ -398,16 +399,38 @@ class Exu(implicit p: HamshotParameter) extends Module {
     is(2.U)(mulCalcRes := mulCalcHiSU)
     is(3.U)(mulCalcRes := mulCalcHiUU)
   }
-  val captureMul = s0MduFast && !io.trapValid &&
-    !(flushNow && youngerThan(issIdx0, flushIdxNow))
+  val captureMul = s0MduFast && !io.trapValid
+  io.mulDone.valid := captureMul
+  io.mulDone.bits  := issIdx0
   val captured = Wire(Valid(new MulResult))
   captured.valid       := captureMul
   captured.bits.idx    := issIdx0
   captured.bits.pd     := issPd0
   captured.bits.result := mulCalcRes
 
+  val mulHead     = mulPending(0)
+  val mulComplete = mulHead.valid && !io.lsuCompBusy
+  io.mulComp.valid       := mulComplete
+  io.mulComp.bits        := 0.U.asTypeOf(new Completion)
+  io.mulComp.bits.valid  := mulComplete
+  io.mulComp.bits.idx    := mulHead.bits.idx
+  io.mulComp.bits.pd     := mulHead.bits.pd
+  io.mulComp.bits.result := mulHead.bits.result
+
+  val oldAfterPop = Wire(Vec(3, Valid(new MulResult)))
+  for (r <- 0 until 3) {
+    if (r < 2) {
+      oldAfterPop(r).valid :=
+        Mux(mulComplete, mulPending(r + 1).valid, mulPending(r).valid)
+      oldAfterPop(r).bits :=
+        Mux(mulComplete, mulPending(r + 1).bits, mulPending(r).bits)
+    } else {
+      oldAfterPop(r).valid := Mux(mulComplete, false.B, mulPending(r).valid)
+      oldAfterPop(r).bits  := mulPending(r).bits
+    }
+  }
   val mulSrc = Wire(Vec(4, Valid(new MulResult)))
-  for (i <- 0 until 3) mulSrc(i) := mulPending(i)
+  for (i <- 0 until 3) mulSrc(i) := oldAfterPop(i)
   mulSrc(3)                      := captured
   val mulRank = Wire(Vec(4, UInt(3.W)))
   for (k <- 0 until 4) {
@@ -415,40 +438,19 @@ class Exu(implicit p: HamshotParameter) extends Module {
       (if (k == 0) 0.U
        else PopCount(VecInit((0 until k).map(i => mulSrc(i).valid)).asUInt))
   }
-  val mulPacked = Wire(Vec(3, Valid(new MulResult)))
+  val mulNext = Wire(Vec(3, Valid(new MulResult)))
   for (r <- 0 until 3) {
     val oh = VecInit((0 until 4).map(k =>
       mulSrc(k).valid && mulRank(k) === r.U,
     )).asUInt
-    mulPacked(r).valid := oh.orR
-    mulPacked(r).bits  := Mux1H(oh, mulSrc.map(_.bits))
+    mulNext(r).valid := oh.orR
+    mulNext(r).bits  := Mux1H(oh, mulSrc.map(_.bits))
   }
   if (p.Sim) {
     assert(
       PopCount(VecInit(mulSrc.map(_.valid)).asUInt) <= 3.U,
       "MUL result queue overflow",
     )
-  }
-
-  val mulComplete = mulPacked(0).valid && !io.lsuCompBusy
-  io.mulComp.valid       := mulComplete
-  io.mulComp.bits        := 0.U.asTypeOf(new Completion)
-  io.mulComp.bits.valid  := mulComplete
-  io.mulComp.bits.idx    := mulPacked(0).bits.idx
-  io.mulComp.bits.pd     := mulPacked(0).bits.pd
-  io.mulComp.bits.result := mulPacked(0).bits.result
-
-  val mulNext = Wire(Vec(3, Valid(new MulResult)))
-  for (r <- 0 until 3) {
-    if (r < 2) {
-      mulNext(r).valid :=
-        Mux(mulComplete, mulPacked(r + 1).valid, mulPacked(r).valid)
-      mulNext(r).bits :=
-        Mux(mulComplete, mulPacked(r + 1).bits, mulPacked(r).bits)
-    } else {
-      mulNext(r).valid := Mux(mulComplete, false.B, mulPacked(r).valid)
-      mulNext(r).bits  := mulPacked(r).bits
-    }
   }
 
   val activeMul = active(0).valid && tok0.mul

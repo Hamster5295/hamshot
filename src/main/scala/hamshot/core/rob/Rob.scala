@@ -9,6 +9,7 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val alloc           = Input(Vec(2, Valid(new DispatchEntry)))
   val firstSerial     = Input(Bool())
   val comp            = Input(Vec(3, new Completion))
+  val mulDone         = Input(Valid(UInt(RobConfig.IdxWidth.W)))
   val trapValid       = Input(Bool())
   val trapPc          = Input(UInt(32.W))
   val branchFlush     = Input(Bool())
@@ -217,7 +218,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
   }.reduce(_ | _)
-  done := (done | complete) & ~allocated
+  val mulDoneMask =
+    Mux(io.mulDone.valid, UIntToOH(io.mulDone.bits, Depth), 0.U)
+  done := (done | complete | mulDoneMask) & ~allocated
   // At most one control instruction executes per pair. Untaken instructions
   // (including non-branches) retire at pc+len; no next-PC completion crossbar.
   val jump0 = io.comp(0).valid && io.comp(0).taken
@@ -320,8 +323,13 @@ class Rob(implicit p: HamshotParameter) extends Module {
     val regs = RegInit(VecInit(Seq.fill(32)(0.U(32.W))))
     val fp   = RegInit(VecInit(Seq.fill(32)(0.U(32.W))))
     for (i <- 0 until 2) {
-      val e     = io.retire(i)
-      val value = results(head + i.U)
+      val e          = io.retire(i)
+      val retireIdx  = head + i.U
+      val compResult = WireDefault(results(retireIdx))
+      for (c <- io.comp) {
+        when(c.valid && c.idx === retireIdx)(compResult := c.result)
+      }
+      val value = Mux(e.exc, results(retireIdx), compResult)
       when(!e.exc)(e.result := value)
       when(rename.io.retire(i).valid) {
         when(e.info.writeRd && e.info.rd.orR)(regs(e.info.rd) := value)
