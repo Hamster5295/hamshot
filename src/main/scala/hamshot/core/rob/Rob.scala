@@ -241,7 +241,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     rename.io.retire(i).valid := (if (i == 0) io.canCommit0 else io.canCommit1)
     rename.io.retire(i).bits  := update
   }
-  for (i <- 0 until 3) {
+  for (i <- 0 until 4) {
     rename.io.undo(i).valid := undoCount > i.U
     rename.io.undo(i).bits  := mapping.read(undoTail - (i + 1).U)
   }
@@ -269,7 +269,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     (io.canCommit1 && head + 1.U === serialId)) {
     serial := false.B
   }
-  val undoStep = Mux(undoCount > 3.U, 3.U, undoCount)
+  val undoStep = Mux(undoCount > 4.U, 4.U, undoCount)
   when(recovering) {
     undoCount := undoCount - undoStep
     undoTail  := undoTail - undoStep

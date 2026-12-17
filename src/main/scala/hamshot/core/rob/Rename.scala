@@ -10,7 +10,7 @@ class RenameIO(implicit p: HamshotParameter) extends Bundle {
   val token      = Output(Vec(2, new IssueToken))
   val record     = Output(Vec(2, new RenameRecord))
   val retire     = Input(Vec(2, Valid(new RenameRecord)))
-  val undo       = Input(Vec(3, Valid(new RenameRecord)))
+  val undo       = Input(Vec(4, Valid(new RenameRecord)))
   val recovering = Input(Bool())
 }
 
@@ -55,7 +55,7 @@ class Rename(implicit p: HamshotParameter) extends Module {
     when(!io.recovering && rec.rd.orR)(rat(rec.rd) := rec.pd)
   }
   // Undo port 0 is the youngest; later ports are older and win WAW.
-  for (i <- 0 until 3) {
+  for (i <- 0 until 4) {
     val u = io.undo(i)
     when(io.recovering && u.valid && u.bits.rd.orR) {
       rat(u.bits.rd) := u.bits.old
@@ -65,7 +65,7 @@ class Rename(implicit p: HamshotParameter) extends Module {
     val r = io.retire(i)
     Mux(!io.recovering && r.valid, UIntToOH(r.bits.old, p.PhysCount), 0.U)
   }
-  val undone = (0 until 3).map { i =>
+  val undone = (0 until 4).map { i =>
     val u = io.undo(i)
     Mux(io.recovering && u.valid, UIntToOH(u.bits.pd, p.PhysCount), 0.U)
   }
