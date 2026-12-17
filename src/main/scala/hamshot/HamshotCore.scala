@@ -90,6 +90,27 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mretExec         = WireDefault(false.B)
   val fenceiExec       = WireDefault(false.B)
 
+  val branchFlushQ         = RegInit(false.B)
+  val branchFlushTargetQ   = RegInit(0.U(32.W))
+  val branchFlushPcQ       = RegInit(0.U(32.W))
+  val branchFlushTakenQ    = RegInit(false.B)
+  val branchFlushBhtIndexQ =
+    RegInit(0.U(p.Branch.Gshare.GhrWidth.W))
+  val branchFlushRasPtrQ =
+    RegInit(0.U(p.Branch.RetAddrStack.PtrWidth.W))
+  val branchFlushKindQ = RegInit(0.U(2.W))
+  when(branchFlush && !trapValid) {
+    branchFlushQ         := true.B
+    branchFlushTargetQ   := branchFlushTarget
+    branchFlushPcQ       := exu.io.branchFlushPc
+    branchFlushTakenQ    := exu.io.branchFlushTaken
+    branchFlushBhtIndexQ := exu.io.branchFlushBhtIndex
+    branchFlushRasPtrQ   := exu.io.branchFlushRasPtr
+    branchFlushKindQ     := exu.io.branchFlushKind
+  }.otherwise {
+    branchFlushQ := false.B
+  }
+
   val headEntry = robUnit.io.retire(0)
   val eHead1    = robUnit.io.retire(1)
 
@@ -362,20 +383,21 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   frontend.io.irqValid          := csr.io.irq.valid
   frontend.io.trapValid         := trapValid
   frontend.io.trapPc            := csr.io.trapPc
-  frontend.io.branchFlush       := branchFlush
-  frontend.io.branchFlushTarget := branchFlushTarget
+  frontend.io.branchFlush       := branchFlushQ
+  frontend.io.branchFlushTarget := branchFlushTargetQ
+  frontend.io.branchFlushEarly  := branchFlush && !trapValid
   frontend.io.mretExec          := mretExec
   frontend.io.mretPc            := csr.io.mretPc
   frontend.io.fenceiExec        := fenceiExec
   frontend.io.bpuUpdate         := exu.io.bpuUpdate
   frontend.io.bhtUpdate         := bhtUpdate
   val bpuRecover = WireDefault(0.U.asTypeOf(Valid(new BpuRecover)))
-  bpuRecover.valid         := branchFlush && !trapValid
-  bpuRecover.bits.pc       := exu.io.branchFlushPc
-  bpuRecover.bits.bhtIndex := exu.io.branchFlushBhtIndex
-  bpuRecover.bits.taken    := exu.io.branchFlushTaken
-  bpuRecover.bits.isBranch := exu.io.branchFlushKind === 0.U
-  bpuRecover.bits.rasPtr   := exu.io.branchFlushRasPtr
+  bpuRecover.valid         := branchFlushQ
+  bpuRecover.bits.pc       := branchFlushPcQ
+  bpuRecover.bits.bhtIndex := branchFlushBhtIndexQ
+  bpuRecover.bits.taken    := branchFlushTakenQ
+  bpuRecover.bits.isBranch := branchFlushKindQ === 0.U
+  bpuRecover.bits.rasPtr   := branchFlushRasPtrQ
   frontend.io.bpuRecover   := bpuRecover
   // --- EXU module wiring ---
   exu.io.issue                 := robUnit.io.issue

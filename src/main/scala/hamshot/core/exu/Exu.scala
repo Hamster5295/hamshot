@@ -39,7 +39,7 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val comp      = Output(Vec(2, new Completion))
   val mulComp   = Output(Valid(new Completion))
   val mulReady  = Output(Bool())
-  val mulBypass = Output(Vec(5, Valid(new RegWrite)))
+  val mulBypass = Output(Vec(3, Valid(new RegWrite)))
 
   val branchFlush       = Output(Bool())
   val branchFlushIdx    = Output(UInt(RobConfig.IdxWidth.W))
@@ -106,7 +106,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mulPd     = RegInit(0.U(p.PhysWidth.W))
   val mulResReg = RegInit(0.U(32.W))
   val mulQueue  = RegInit(
-    VecInit(Seq.fill(4)(0.U.asTypeOf(Valid(new MulResult)))),
+    VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new MulResult)))),
   )
 
   val active =
@@ -247,7 +247,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val fast1Valid = stageValid1 && tok1.fast
   val s0Load     = stageValid0 && tok0.load
   val s0Store    = stageValid0 && tok0.store
-  val s0Mdu      = stageValid0 && (tok0.mul || tok0.div)
   val s0MduFast  = stageValid0 && tok0.mul
   val s0MduSlow  = stageValid0 && tok0.div
   val s0Fp       = stageValid0 && tok0.fp
@@ -403,18 +402,18 @@ class Exu(implicit p: HamshotParameter) extends Module {
   mulCur.bits.pd     := mulPd
   mulCur.bits.result := mulResReg
 
-  val mulSrc = Wire(Vec(5, Valid(new MulResult)))
-  for (i <- 0 until 4) mulSrc(i) := mulQueue(i)
-  mulSrc(4)                      := mulCur
-  val mulRank = Wire(Vec(5, UInt(3.W)))
-  for (k <- 0 until 5) {
+  val mulSrc = Wire(Vec(3, Valid(new MulResult)))
+  for (i <- 0 until 2) mulSrc(i) := mulQueue(i)
+  mulSrc(2)                      := mulCur
+  val mulRank = Wire(Vec(3, UInt(2.W)))
+  for (k <- 0 until 3) {
     mulRank(k) :=
       (if (k == 0) 0.U
        else PopCount(VecInit((0 until k).map(i => mulSrc(i).valid)).asUInt))
   }
-  val mulPacked = Wire(Vec(4, Valid(new MulResult)))
-  for (r <- 0 until 4) {
-    val oh = VecInit((0 until 5).map(k =>
+  val mulPacked = Wire(Vec(2, Valid(new MulResult)))
+  for (r <- 0 until 2) {
+    val oh = VecInit((0 until 3).map(k =>
       mulSrc(k).valid && mulRank(k) === r.U,
     )).asUInt
     mulPacked(r).valid := oh.orR
@@ -422,7 +421,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   }
   if (p.Sim) {
     assert(
-      PopCount(VecInit(mulSrc.map(_.valid)).asUInt) <= 4.U,
+      PopCount(VecInit(mulSrc.map(_.valid)).asUInt) <= 2.U,
       "MUL result queue overflow",
     )
   }
@@ -435,24 +434,20 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.mulComp.bits.pd     := mulPacked(0).bits.pd
   io.mulComp.bits.result := mulPacked(0).bits.result
 
-  val mulNext = Wire(Vec(4, Valid(new MulResult)))
-  for (r <- 0 until 4) {
-    if (r < 3) {
-      mulNext(r).valid :=
-        Mux(mulComplete, mulPacked(r + 1).valid, mulPacked(r).valid)
-      mulNext(r).bits :=
-        Mux(mulComplete, mulPacked(r + 1).bits, mulPacked(r).bits)
-    } else {
-      mulNext(r).valid := Mux(mulComplete, false.B, mulPacked(r).valid)
-      mulNext(r).bits  := mulPacked(r).bits
-    }
-  }
+  val mulNext = Wire(Vec(2, Valid(new MulResult)))
+  mulNext(0).valid :=
+    Mux(mulComplete, mulPacked(1).valid, mulPacked(0).valid)
+  mulNext(0).bits :=
+    Mux(mulComplete, mulPacked(1).bits, mulPacked(0).bits)
+  mulNext(1).valid := Mux(mulComplete, false.B, mulPacked(1).valid)
+  mulNext(1).bits  := mulPacked(1).bits
+
   val mulQCount = PopCount(VecInit(mulQueue.map(_.valid)).asUInt)
-  io.mulReady               := (mulQCount +& mulV) < 4.U
+  io.mulReady               := (mulQCount +& mulV) < 2.U
   io.mulBypass(0).valid     := mulCur.valid && mulCur.bits.pd.orR
   io.mulBypass(0).bits.addr := mulCur.bits.pd
   io.mulBypass(0).bits.data := mulCur.bits.result
-  for (i <- 0 until 4) {
+  for (i <- 0 until 2) {
     io.mulBypass(i + 1).valid := mulQueue(i).valid && mulQueue(i).bits.pd.orR
     io.mulBypass(i + 1).bits.addr := mulQueue(i).bits.pd
     io.mulBypass(i + 1).bits.data := mulQueue(i).bits.result
@@ -528,7 +523,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     mulV                        := false.B
     for (q <- mulQueue) q.valid := false.B
   }.otherwise {
-    for (r <- 0 until 4) {
+    for (r <- 0 until 2) {
       val killed = flushNow &&
         youngerThan(mulNext(r).bits.idx, flushIdxNow)
       mulQueue(r).valid := mulNext(r).valid && !killed

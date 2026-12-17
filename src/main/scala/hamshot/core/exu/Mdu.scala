@@ -15,18 +15,17 @@ class MduResp(implicit p: HamshotParameter) extends Bundle {
 }
 
 class MduIO(implicit p: HamshotParameter) extends Bundle {
-  val flush         = Input(Bool())
-  val req           = Flipped(Decoupled(new MduReq))
-  val resp          = Decoupled(new MduResp)
-  val mulFastResult = Output(UInt(p.XLEN.W))
+  val flush = Input(Bool())
+  val req   = Flipped(Decoupled(new MduReq))
+  val resp  = Decoupled(new MduResp)
 }
 
 /**
   * Multi-cycle multiply/divide unit.
   *
   * Requests are accepted when `req.ready` (idle and no pending response).
-  * Multiply results are returned after one cycle; divide/remainder operations
-  * take 32 iteration cycles. `resp.valid` and `resp.bits.result` remain stable
+  * Divide/remainder operations take 32 iteration cycles. `resp.valid` and
+  * `resp.bits.result` remain stable
   * until `resp.ready` is asserted, and no new request is accepted while a
   * response is pending.
   */
@@ -53,25 +52,6 @@ class Mdu(implicit p: HamshotParameter) extends Module {
   val b  = io.req.bits.b
   val op = io.req.bits.op
 
-  val prodSS      = (a.asSInt * b.asSInt)(2 * xlen - 1, 0)
-  val mulLow      = prodSS(xlen - 1, 0).asUInt
-  val mulHiSigned = prodSS(2 * xlen - 1, xlen).asUInt
-  val aNeg        = a(xlen - 1)
-  val bNeg        = b(xlen - 1)
-  val mulHiSU     = mulHiSigned + Mux(bNeg, a, 0.U(xlen.W))
-  val mulHiUU     = mulHiSigned +
-    Mux(aNeg, b, 0.U(xlen.W)) + Mux(bNeg, a, 0.U(xlen.W))
-
-  val mulResult = WireDefault(0.U(xlen.W))
-  switch(op) {
-    is(0.U)(mulResult := mulLow)
-    is(1.U)(mulResult := mulHiSigned)
-    is(2.U)(mulResult := mulHiSU)
-    is(3.U)(mulResult := mulHiUU)
-  }
-
-  io.mulFastResult := mulResult
-
   val isSigned  = !op(0)
   val isRem     = op(1)
   val negA      = isSigned && a(31)
@@ -88,10 +68,7 @@ class Mdu(implicit p: HamshotParameter) extends Module {
   }
 
   when(io.req.valid && io.req.ready) {
-    when(op < 4.U) {
-      respData  := mulResult
-      respValid := true.B
-    }.elsewhen(divZero) {
+    when(divZero) {
       respData  := Mux(isRem, a, allOnes)
       respValid := true.B
     }.elsewhen(overflow) {

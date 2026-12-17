@@ -18,7 +18,7 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val slowReady       = Input(Bool())
   val loadReady       = Input(Bool())
   val mulReady        = Input(Bool())
-  val mulBypass       = Input(Vec(5, Valid(new RegWrite)))
+  val mulBypass       = Input(Vec(3, Valid(new RegWrite)))
   val issue           = Output(Vec(2, Valid(new IssueToken)))
   val issueSpace      = Output(UInt(2.W))
   val waiting         = Output(Bool())
