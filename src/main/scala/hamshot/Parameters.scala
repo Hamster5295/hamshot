@@ -9,7 +9,7 @@ case class FpuParameters(
 case class HamshotParameter(
     val Sim:         Boolean = false,
     val Fpga:        Boolean = false,
-    val IssueDepth:  Int = 12,
+    val IssueDepth:  Int = 10,
     val XLEN:        Int = 32,
     val AddrWidth:   Int = 32,
     val ResetVector: String = "x80000000",
