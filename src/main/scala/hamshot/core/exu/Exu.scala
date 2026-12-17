@@ -54,6 +54,7 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val lsuReqEntry = Output(new LsuReq)
 
   val asyncResp           = Output(Bool())
+  val asyncPd             = Output(UInt(p.PhysWidth.W))
   val issueCount          = Output(UInt(2.W))
   val branchResolved      = Output(Bool())
   val issue0              = Output(Bool())
@@ -116,7 +117,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mulHead     = mulPending(0)
   val mulComplete = mulHead.valid && !io.lsuCompBusy
   val mulNeedPop  =
-    mulPending(1).valid || (mulPending(0).valid && mulS1V)
+    mulPending(1).valid || mulPending(0).valid
   val mulSpace    = !mulNeedPop || mulComplete
   val bypassV     = RegInit(false.B)
   val bypassIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
@@ -381,10 +382,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
     updatePredictor(e1, ctrl1, nextPc1)
   }
 
+  val asyncPd = Mux(mduRespTake, mduPd, fpuPd)
   when(asyncResp) {
     comp(0).valid  := true.B
     comp(0).idx    := Mux(mduRespTake, mduIdx, fpuIdx)
-    comp(0).pd     := Mux(mduRespTake, mduPd, fpuPd)
+    comp(0).pd     := asyncPd
     comp(0).result := Mux(mduRespTake, mdu.io.resp.bits.result, fpuRespResult)
     comp(0).fflags := Mux(fpuRespTake, fpuRespFflags, 0.U)
   }
@@ -514,6 +516,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.branchFlushTarget := branchFlushTarget
   io.bpuUpdate         := bpuUpdate
   io.asyncResp         := asyncResp
+  io.asyncPd           := asyncPd
   io.issueCount        := PopCount(io.issue.map(_.valid))
   io.branchResolved    := (fast0Valid && isCtrlClass(e0.info.opClass)) ||
     (fast1Valid && isCtrlClass(e1.info.opClass))

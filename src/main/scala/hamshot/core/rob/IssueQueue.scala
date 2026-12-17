@@ -9,7 +9,7 @@ class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
   val alloc      = Input(Vec(2, Valid(new DispatchEntry)))
   val token      = Input(Vec(2, new IssueToken))
   val dest       = Input(Vec(2, UInt(p.PhysWidth.W)))
-  val wake       = Input(Vec(5, Valid(UInt(p.PhysWidth.W))))
+  val wake       = Input(Vec(6, Valid(UInt(p.PhysWidth.W))))
   val head       = Input(UInt(RobConfig.IdxWidth.W))
   val flush      = Input(Valid(UInt(RobConfig.IdxWidth.W)))
   val flushEarly = Input(Bool())
@@ -47,14 +47,19 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
   val busy    = RegInit(0.U(p.PhysCount.W))
   val newBusy = io.dest.map(d => UIntToOH(d, p.PhysCount)).reduce(_ | _) &
     ~1.U(p.PhysCount.W)
-  val wakes = io.wake.map(w =>
+  val wakeMasks = io.wake.map(w =>
     Mux(w.valid, UIntToOH(w.bits, p.PhysCount), 0.U),
-  ).reduce(_ | _)
-  busy := (busy & ~wakes) | newBusy
-  def hit(src: UInt) =
-    io.wake.map(w => w.valid && w.bits === src).reduce(_ || _)
-  val free   = ~valid
-  val grants =
+  )
+  val earlyMasks = wakeMasks.take(2).reduce(_ | _)
+  val lateMasks  = wakeMasks.drop(2).reduce(_ | _)
+  busy := (busy & ~(lateMasks | Mux(io.hold, 0.U, earlyMasks))) | newBusy
+  def hitEarly(src: UInt) =
+    io.wake.take(2).map(w => w.valid && w.bits === src).reduce(_ || _)
+  def hitLate(src: UInt) =
+    io.wake.drop(2).map(w => w.valid && w.bits === src).reduce(_ || _)
+  def hit(src: UInt) = hitEarly(src) || hitLate(src)
+  val free           = ~valid
+  val grants         =
     Seq(PriorityEncoderOH(free), Reverse(PriorityEncoderOH(Reverse(free))))
   io.space := Mux(!free.orR, 0.U, Mux(grants(0) === grants(1), 1.U, 2.U))
   val push = (0 until 2).map { i =>
@@ -72,7 +77,7 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
       op =/= OpClass.csr
     val waits = VecInit(s.token.src.map { src =>
       val raw = if (i == 1) src.orR && src === io.dest(0) else false.B
-      raw || (busy(src) && !wakes(src))
+      raw || (busy(src) && !hit(src))
     })
     (Mux(enqueue, grants(i), 0.U), s, waits)
   }
@@ -87,11 +92,14 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
   val killed                = Wire(Vec(n, Bool()))
   for (i <- 0 until n) {
     val s        = slots(i)
-    val waitNext = VecInit(s.token.src.zipWithIndex.map { case (src, j) =>
+    val waitComb = VecInit(s.token.src.zipWithIndex.map { case (src, j) =>
       waiting(i)(j) && !hit(src)
     })
-    waiting(i)       := waitNext
-    operandsReady(i) := valid(i) && !waitNext.asUInt.orR
+    val waitState = VecInit(s.token.src.zipWithIndex.map { case (src, j) =>
+      waiting(i)(j) && !(hitLate(src) || (!io.hold && hitEarly(src)))
+    })
+    waiting(i)       := waitState
+    operandsReady(i) := valid(i) && !waitComb.asUInt.orR
     val priorCtrl  = (older(i) & ctrl).orR
     val priorStore = (older(i) & store).orR
     eligible(i) := operandsReady(i) &&

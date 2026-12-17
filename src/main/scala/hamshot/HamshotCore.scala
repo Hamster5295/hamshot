@@ -418,7 +418,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   directWake.valid := exu.io.asyncResp || csrDeliver
   directWake.bits  := Mux(
     exu.io.asyncResp,
-    exu.io.comp(0).pd,
+    exu.io.asyncPd,
     csrPendingPd,
   )
   robUnit.io.directWake        := directWake
