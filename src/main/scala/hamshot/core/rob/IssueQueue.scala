@@ -102,11 +102,32 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
   def oldest(candidates: UInt) = VecInit((0 until n).map(i =>
     candidates(i) && !(older(i) & candidates).orR,
   )).asUInt
-  val first  = oldest(eligible.asUInt)
-  val noMem  = (first & (ctrl | mem)).orR
-  val noCtrl = (first & ctrl).orR
-  val second = oldest(eligible.asUInt & ~first & ~special &
-    ~Mux(noMem, mem, 0.U) & ~Mux(noCtrl, ctrl, 0.U))
+  def oldest2(candidates: UInt): (UInt, UInt) = {
+    val first  = Wire(Vec(n, Bool()))
+    val second = Wire(Vec(n, Bool()))
+    for (i <- 0 until n) {
+      val olderCand = older(i) & candidates
+      val rank      = PopCount(olderCand)
+      first(i)  := candidates(i) && rank === 0.U
+      second(i) := candidates(i) && rank === 1.U
+    }
+    (first.asUInt, second.asUInt)
+  }
+  val first          = oldest(eligible.asUInt)
+  val firstCtrl      = (first & ctrl).orR
+  val firstMem       = (first & mem).orR
+  val firstSpec      = (first & special).orR
+  val sAny           = eligible.asUInt & ~special
+  val sNoMem         = sAny & ~mem
+  val sNoCtrl        = sNoMem & ~ctrl
+  val (oAny1, oAny2) = oldest2(sAny)
+  val oNoMem         = oldest(sNoMem)
+  val oNoCtrl        = oldest(sNoCtrl)
+  val second         = Mux(
+    firstCtrl,
+    oNoCtrl,
+    Mux(firstMem, oNoMem, Mux(firstSpec, oAny1, oAny2)),
+  )
   val advance =
     !io.hold && !io.trap && !io.flush.valid && !io.flushEarly
   val remove =
