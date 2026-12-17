@@ -211,6 +211,17 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val execEnable   = !stageHold
   val stageValid0  = ex(0).valid && execEnable
   val stageValid1  = ex(1).valid && execEnable
+  // Memory lanes decode their own hold condition directly so the LSU request
+  // path does not pass through the combined stage-hold cone.
+  def memLoadValid(i: Int): Bool = {
+    val e = if (i == 0) e0 else e1
+    ex(i).valid && e.info.opClass === OpClass.load && !responseHold &&
+    !io.lsuLoadFull
+  }
+  def memStoreValid(i: Int): Bool = {
+    val e = if (i == 0) e0 else e1
+    ex(i).valid && e.info.opClass === OpClass.store && !responseHold
+  }
 
   val branchTaken0 =
     branchTaken(e0.info.funct3, alu0.io.equal, alu0.io.lt, alu0.io.ltu)
@@ -231,12 +242,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   val fast0Valid = stageValid0 && isFast(e0.info.opClass)
   val fast1Valid = stageValid1 && isFast(e1.info.opClass)
-  val s0Load     = stageValid0 && e0.info.opClass === OpClass.load
-  val s0Store    = stageValid0 && e0.info.opClass === OpClass.store
+  val s0Load     = memLoadValid(0)
+  val s0Store    = memStoreValid(0)
   val s0Mdu      = stageValid0 && e0.info.opClass === OpClass.mdu
   val s0Fp       = stageValid0 && e0.info.opClass === OpClass.fp
-  val s1Load     = stageValid1 && e1.info.opClass === OpClass.load
-  val s1Store    = stageValid1 && e1.info.opClass === OpClass.store
+  val s1Load     = memLoadValid(1)
+  val s1Store    = memStoreValid(1)
   val lsuOnSlot1 = s1Load || s1Store
 
   val ctrlTarget0 = controlTarget(e0)
