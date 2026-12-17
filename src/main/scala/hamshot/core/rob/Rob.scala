@@ -189,6 +189,15 @@ class Rob(implicit p: HamshotParameter) extends Module {
   // wake their consumers while leaving RR; all WB completions also publish
   // their destination tag. The latter covers loads, divides and trapping
   // instructions without placing ALU/SQ data on the select path.
+  // Serial CSR/system completions are delivered on the comp port one cycle
+  // before any consumer can exist; register their wakeup so the comp mux is
+  // off the IQ wakeup/select path.
+  val ext0WakeValid = RegInit(false.B)
+  val ext0WakePd    = Reg(UInt(p.PhysWidth.W))
+  val comp0Write    = io.comp(0).valid && !io.comp(0).exc && io.comp(0).pd.orR
+  val ext0WakeNow   = comp0Write && !io.wbBypass(0).valid
+  ext0WakeValid := ext0WakeNow
+  when(ext0WakeNow)(ext0WakePd := io.comp(0).pd)
   val complete = io.comp.zipWithIndex.map { case (c, i) =>
     val pd = c.pd
     val w  = prf.io.write(i)
@@ -198,14 +207,24 @@ class Rob(implicit p: HamshotParameter) extends Module {
     if (i < 2) {
       val fast = io.active(i) && !io.hold && io.executing(i).fixed &&
         io.executing(i).pd.orR
-      iq.io.wake(i).valid     := fast
-      iq.io.wake(i).bits      := io.executing(i).pd
-      iq.io.wake(i + 2).valid := w.valid
-      iq.io.wake(i + 2).bits  := pd
+      iq.io.wake(i).valid := fast
+      iq.io.wake(i).bits  := io.executing(i).pd
+      // Wake from the execute writeback token rather than the top-level comp
+      // bus so serial CSR/system completions do not sit on the wakeup path.
+      if (i == 0) {
+        iq.io.wake(2).valid := io.wbBypass(0).valid || ext0WakeValid
+        iq.io.wake(2).bits  := Mux(
+          io.wbBypass(0).valid,
+          io.wbBypass(0).bits.addr,
+          ext0WakePd,
+        )
+      } else {
+        iq.io.wake(i + 2).valid := io.wbBypass(i).valid
+        iq.io.wake(i + 2).bits  := io.wbBypass(i).bits.addr
+      }
     } else {
-      // Load wakeup uses the registered LSU completion, off the bus path.
-      iq.io.wake(4).valid := w.valid
-      iq.io.wake(4).bits  := pd
+      iq.io.wake(4).valid := io.wbBypass(2).valid
+      iq.io.wake(4).bits  := io.wbBypass(2).bits.addr
     }
     Mux(c.valid, UIntToOH(c.idx, Depth), 0.U)
   }.reduce(_ | _)
