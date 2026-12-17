@@ -88,10 +88,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val undoTail        = Reg(UInt(IdxWidth.W))
   val undoCount       = RegInit(0.U(CountWidth.W))
   val recovering      = undoCount.orR
-  val fault           = RegInit(false.B)
-  val faultId         = Reg(UInt(IdxWidth.W))
-  val cause           = Reg(UInt(6.W))
-  val tval            = Reg(UInt(32.W))
+  val excBits         = RegInit(VecInit(Seq.fill(Depth)(false.B)))
+  val excCause        = RegInit(VecInit(Seq.fill(Depth)(0.U(6.W))))
+  val excTval         = RegInit(VecInit(Seq.fill(Depth)(0.U(32.W))))
   val taken           = Reg(UInt(Depth.W))
   val targets         = Mem(Depth, UInt(32.W))
   val flags           = if (p.ExtF) Some(Mem(Depth, UInt(5.W))) else None
@@ -132,7 +131,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
   // can reuse port zero after all earlier producers have retired.
   val first   = payload.read(head)
   val csrHead = serial && serialId === head
-  io.csrSource := prf.io.readData(0)
+  prf.io.readAddr(if (p.ExtF) 5 else 4) := serialSrc
+  io.csrSource                          := prf.io.readData(if (p.ExtF) 5 else 4)
   for (i <- 0 until 2) {
     val token = io.executing(i)
     val data  = payload.read(token.idx)
@@ -140,8 +140,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     e.waiveAs[DispatchEntry](_.src1Val, _.src2Val, _.src3Val) :<= data
     for (j <- 0 until 2) {
       val port = 2 * i + j
-      prf.io.readAddr(port) :=
-        (if (port == 0) Mux(csrHead, serialSrc, token.src(j)) else token.src(j))
+      prf.io.readAddr(port) := token.src(j)
     }
     e.src1Val := prf.io.readData(2 * i)
     e.src2Val := prf.io.readData(2 * i + 1)
@@ -199,31 +198,27 @@ class Rob(implicit p: HamshotParameter) extends Module {
   if (p.ExtF)
     when(io.comp(0).valid)(flags.get.write(io.comp(0).idx, io.comp(0).fflags))
 
-  // A younger fault cannot retire before the oldest fault, and any redirect
-  // killing the oldest also kills all younger faults.
-  val faults = io.comp.map(c => (c.valid && c.exc, c.idx, c.cause, c.tval)) :+
-    ((
-      io.alloc(0).valid && io.alloc(0).bits.exc,
-      tail,
-      io.alloc(0).bits.cause,
-      io.alloc(0).bits.tval,
-    ))
-  val oldest =
-    faults.foldLeft((fault: Bool, faultId: UInt, cause: UInt, tval: UInt)) {
-      case ((v, id, why, value), (hit, idx, reason, bad)) =>
-        val replace = hit && (!v || (idx - head) < (id - head))
-        (
-          v || hit,
-          Mux(replace, idx, id),
-          Mux(replace, reason, why),
-          Mux(replace, bad, value),
-        )
+  when(io.alloc(0).valid) {
+    excBits(tail) := io.alloc(0).bits.exc
+    when(io.alloc(0).bits.exc) {
+      excCause(tail) := io.alloc(0).bits.cause
+      excTval(tail)  := io.alloc(0).bits.tval
     }
-  fault := oldest._1 && !io.trapValid &&
-    (!io.branchFlush || (oldest._2 - head) <= branchDist)
-  faultId := oldest._2
-  cause   := oldest._3
-  tval    := oldest._4
+  }
+  when(io.alloc(1).valid) {
+    excBits(tail + 1.U) := io.alloc(1).bits.exc
+    when(io.alloc(1).bits.exc) {
+      excCause(tail + 1.U) := io.alloc(1).bits.cause
+      excTval(tail + 1.U)  := io.alloc(1).bits.tval
+    }
+  }
+  for (c <- io.comp) {
+    when(c.valid && c.exc) {
+      excBits(c.idx)  := true.B
+      excCause(c.idx) := c.cause
+      excTval(c.idx)  := c.tval
+    }
+  }
 
   for (i <- 0 until 2) {
     val idx  = head + i.U
@@ -233,9 +228,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
       data
     e.valid  := count > i.U
     e.done   := done(idx)
-    e.exc    := fault && faultId === idx
-    e.cause  := cause
-    e.result := tval
+    e.exc    := excBits(idx)
+    e.cause  := excCause(idx)
+    e.result := excTval(idx)
     e.taken  := taken(idx)
     e.fflags := (if (p.ExtF) flags.get.read(idx) else 0.U)
     val update = mapping.read(Mux(recovering, undoTail - (i + 1).U, idx))
