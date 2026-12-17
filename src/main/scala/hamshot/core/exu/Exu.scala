@@ -27,7 +27,6 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
 
   val csrFrm    = Input(UInt(3.W))
   val trapValid = Input(Bool())
-  val head      = Input(UInt(RobConfig.IdxWidth.W))
 
   val lsuStoreRespHandshake = Input(Bool())
   val lsuLoadFull           = Input(Bool())
@@ -40,6 +39,7 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
 
   val branchFlush       = Output(Bool())
   val branchFlushIdx    = Output(UInt(RobConfig.IdxWidth.W))
+  val branchFlushSeq    = Output(UInt((RobConfig.IdxWidth + 1).W))
   val branchFlushTarget = Output(UInt(32.W))
   val bpuUpdate         = Output(Valid(new BpuUpdate))
 
@@ -98,7 +98,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val rr = RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
   val ex = RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new ExecuteEntry)))))
   val exIdxReg = RegInit(VecInit(Seq.fill(2)(0.U(RobConfig.IdxWidth.W))))
-  val exPdReg  = RegInit(VecInit(Seq.fill(2)(0.U(p.PhysWidth.W))))
+  val exSeqReg =
+    RegInit(VecInit(Seq.fill(2)(0.U((RobConfig.IdxWidth + 1).W))))
+  val exPdReg = RegInit(VecInit(Seq.fill(2)(0.U(p.PhysWidth.W))))
   val wb    = RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new Completion)))))
   val lsuWb = RegInit(0.U.asTypeOf(Valid(new Completion)))
 
@@ -108,8 +110,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val compNext  =
     WireDefault(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new Completion)))))
 
-  val branchFlush       = WireDefault(false.B)
-  val branchFlushIdx    = WireDefault(0.U(RobConfig.IdxWidth.W))
+  val branchFlush    = WireDefault(false.B)
+  val branchFlushIdx = WireDefault(0.U(RobConfig.IdxWidth.W))
+  val branchFlushSeq =
+    WireDefault(0.U((RobConfig.IdxWidth + 1).W))
   val branchFlushTarget = WireDefault(0.U(32.W))
   val branchFlushType   = WireDefault(0.U(2.W))
   val branchFlushPc     = WireDefault(0.U(32.W))
@@ -364,8 +368,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
     flushBhtNow    := e1.predBhtIndex
     flushRasNow    := e1.predRasPtr
   }
-  val flushOutValid  = RegInit(false.B)
-  val flushOutIdx    = RegInit(0.U(RobConfig.IdxWidth.W))
+  val flushOutValid = RegInit(false.B)
+  val flushOutIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
+  val flushOutSeq   =
+    RegInit(0.U((RobConfig.IdxWidth + 1).W))
   val flushOutTarget = RegInit(0.U(32.W))
   val flushOutPc     = RegInit(0.U(32.W))
   val flushOutTaken  = RegInit(false.B)
@@ -375,6 +381,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   flushOutValid := flushNow && !io.trapValid
   when(flushNow) {
     flushOutIdx    := flushIdxNow
+    flushOutSeq    := Mux(mispredict1, exSeqReg(1), exSeqReg(0))
     flushOutTarget := flushTargetNow
     flushOutPc     := flushPcNow
     flushOutTaken  := flushTakenNow
@@ -385,6 +392,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   when(flushOutValid) {
     branchFlush       := true.B
     branchFlushIdx    := flushOutIdx
+    branchFlushSeq    := flushOutSeq
     branchFlushTarget := flushOutTarget
     branchFlushPc     := flushOutPc
     branchFlushTaken  := flushOutTaken
@@ -401,15 +409,17 @@ class Exu(implicit p: HamshotParameter) extends Module {
     compNext(0).bits  := slowComp
   }.otherwise {
     // Preserve a branch's own completion on the redirect edge; drop only a
-    // younger same-pair lane.
-    def branchAge       = (flushIdxNow - io.head)(RobConfig.IdxWidth - 1, 0)
-    def laneAge(i: Int) = (exIdx(i) - io.head)(RobConfig.IdxWidth - 1, 0)
-    val keep0           = !flushNow || laneAge(0) <= branchAge
-    val keep1           = !flushNow || laneAge(1) <= branchAge
+    // younger same-pair lane. Sequence numbers are half-window older/younger
+    // discriminators (difference msb clear means same or older).
+    val branchSeq = Mux(mispredict1, exSeqReg(1), exSeqReg(0))
+    val keep0     =
+      !flushNow || !(branchSeq - exSeqReg(0))(RobConfig.IdxWidth)
+    val keep1 =
+      !flushNow || !(branchSeq - exSeqReg(1))(RobConfig.IdxWidth)
     compNext(0).valid := lane0.valid && keep0
-    compNext(0).bits := lane0.bits
+    compNext(0).bits  := lane0.bits
     compNext(1).valid := lane1.valid && keep1
-    compNext(1).bits := lane1.bits
+    compNext(1).bits  := lane1.bits
   }
 
   mdu.io.req.valid   := s0Mdu && mduState === mduIdle
@@ -440,23 +450,23 @@ class Exu(implicit p: HamshotParameter) extends Module {
   when(io.trapValid) {
     for (i <- 0 until 2) { rr(i).valid := false.B; ex(i).valid := false.B }
   }.elsewhen(flushNow) {
-    // Preserve an older RR instruction and kill younger ones. EX completions
-    // from this cycle are captured into WB above.
+    // Preserve older RR/issue instructions and kill younger ones. Sequence
+    // numbers discriminate age within the live ROB window without the head.
+    val branchSeq = Mux(mispredict1, exSeqReg(1), exSeqReg(0))
     for (i <- 0 until 2) {
-      val age      = (rr(i).bits.idx - io.head)(RobConfig.IdxWidth - 1, 0)
-      val flushAge = (flushIdxNow - io.head)(RobConfig.IdxWidth - 1, 0)
-      val older    = rr(i).valid && rr(i).bits.idx =/= flushIdxNow &&
-        age < flushAge
+      val rrDiff = branchSeq - rr(i).bits.seq
+      val older  = rr(i).valid && rrDiff =/= 0.U &&
+        !rrDiff(RobConfig.IdxWidth)
       ex(i).valid := older
       when(older) {
         ex(i).bits  := io.operands(i)
         exIdxReg(i) := rr(i).bits.idx
+        exSeqReg(i) := rr(i).bits.seq
         exPdReg(i)  := rr(i).bits.pd
       }
-      val issueAge = (io.issue(i).bits.idx - io.head)(RobConfig.IdxWidth - 1, 0)
-      val issueOlder = io.issue(i).valid &&
-        io.issue(i).bits.idx =/= flushIdxNow &&
-        issueAge < flushAge
+      val issueDiff  = branchSeq - io.issue(i).bits.seq
+      val issueOlder = io.issue(i).valid && issueDiff =/= 0.U &&
+        !issueDiff(RobConfig.IdxWidth)
       rr(i).valid := issueOlder
       rr(i).bits  := io.issue(i).bits
     }
@@ -467,6 +477,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
       when(rr(i).valid) {
         ex(i).bits  := io.operands(i)
         exIdxReg(i) := rr(i).bits.idx
+        exSeqReg(i) := rr(i).bits.seq
         exPdReg(i)  := rr(i).bits.pd
       }
     }
@@ -488,6 +499,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.wbBypass(2).bits.data := lsuWb.bits.result
   io.branchFlush           := branchFlush
   io.branchFlushIdx        := branchFlushIdx
+  io.branchFlushSeq        := branchFlushSeq
   io.branchFlushTarget     := branchFlushTarget
   io.bpuUpdate             := bpuUpdate
   io.asyncResp             := asyncResp

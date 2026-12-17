@@ -7,6 +7,7 @@ import hamshot.HamshotParameter
 class RenameIO(implicit p: HamshotParameter) extends Bundle {
   val alloc      = Input(Vec(2, Valid(new DispatchEntry)))
   val tail       = Input(UInt(RobConfig.IdxWidth.W))
+  val tailSeq    = Input(UInt((RobConfig.IdxWidth + 1).W))
   val token      = Output(Vec(2, new IssueToken))
   val record     = Output(Vec(2, new RenameRecord))
   val retire     = Input(Vec(2, Valid(new RenameRecord)))
@@ -42,6 +43,7 @@ class Rename(implicit p: HamshotParameter) extends Module {
     rec.old := Mux(writes, lookup(dst), 0.U)
     val t = io.token(i)
     t.idx   := io.tail + i.U
+    t.seq   := io.tailSeq + i.U
     t.pd    := rec.pd
     t.fixed := d.opClass === hamshot.isa.OpClass.alu ||
       d.opClass === hamshot.isa.OpClass.lui ||

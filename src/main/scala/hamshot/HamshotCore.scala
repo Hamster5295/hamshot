@@ -394,7 +394,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.loadReady         := !lsu.io.loadFull
   exu.io.csrFrm                := csr.io.frm
   exu.io.trapValid             := trapValid
-  exu.io.head                  := head
   exu.io.lsuStoreRespHandshake := lsu.io.storeRespHandshake
   exu.io.lsuLoadFull           := lsu.io.loadFull
   exu.io.lsuSync               := lsu.io.sync
@@ -411,6 +410,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.trapPc         := csr.io.trapPc
   robUnit.io.branchFlush    := branchFlush
   robUnit.io.branchFlushIdx := branchFlushIdx
+  robUnit.io.branchFlushSeq := exu.io.branchFlushSeq
   robUnit.io.storeRetire    := storeRetire
 
   // Dispatch reserves SQ entries in program order, even for out-of-order fills.

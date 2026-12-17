@@ -13,6 +13,7 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val trapPc          = Input(UInt(32.W))
   val branchFlush     = Input(Bool())
   val branchFlushIdx  = Input(UInt(RobConfig.IdxWidth.W))
+  val branchFlushSeq  = Input(UInt((RobConfig.IdxWidth + 1).W))
   val storeRetire     = Input(Bool())
   val hold            = Input(Bool())
   val slowReady       = Input(Bool())
@@ -81,6 +82,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val prf             = Module(new PhysicalRegFile)
   val head            = RegInit(0.U(IdxWidth.W))
   val tail            = RegInit(0.U(IdxWidth.W))
+  val tailSeq         = RegInit(0.U((IdxWidth + 1).W))
   val count           = RegInit(0.U(CountWidth.W))
   val archPc          = RegInit(p.ResetValue.U(32.W))
   val done            = RegInit(0.U(Depth.W))
@@ -109,6 +111,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
 
   rename.io.alloc      := io.alloc
   rename.io.tail       := tail
+  rename.io.tailSeq    := tailSeq
   rename.io.recovering := recovering
   iq.io.reclaim        := rename.io.reclaim
   iq.io.alloc          := io.alloc
@@ -280,8 +283,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
     head   := head + io.commitCount
     archPc := Mux(io.canCommit1, nextPc(h1, head + 1.U), nextPc(h, head))
   }
-  count := count + allocCount - io.commitCount
-  tail  := tail + allocCount
+  count   := count + allocCount - io.commitCount
+  tail    := tail + allocCount
+  tailSeq := tailSeq + allocCount
   when(io.alloc(0).valid && io.firstSerial) {
     serial    := true.B
     serialId  := tail
@@ -303,8 +307,13 @@ class Rob(implicit p: HamshotParameter) extends Module {
     when(!recovering)(undoTail := tail)
     undoCount := remaining + count - Mux(io.trapValid, 0.U, survivors)
     tail      := Mux(io.trapValid, head, branchTail)
-    count     := Mux(io.trapValid, 0.U, survivors)
-    when(io.trapValid)(archPc  := io.trapPc)
+    tailSeq   := Mux(
+      io.trapValid,
+      Cat(0.U(1.W), head),
+      io.branchFlushSeq + 1.U,
+    )
+    count                                   := Mux(io.trapValid, 0.U, survivors)
+    when(io.trapValid)(archPc                                   := io.trapPc)
     when(io.trapValid || (serialId - head) > branchDist)(serial := false.B)
   }
   io.intRegs := 0.U.asTypeOf(io.intRegs)

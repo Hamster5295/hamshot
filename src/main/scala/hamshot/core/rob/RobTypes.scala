@@ -54,6 +54,7 @@ class RenameRecord(implicit p: HamshotParameter) extends Bundle {
 /** Physical source addresses follow the selected instruction into execute. */
 class IssueToken(implicit p: HamshotParameter) extends Bundle {
   val idx   = UInt(RobConfig.IdxWidth.W)
+  val seq   = UInt((RobConfig.IdxWidth + 1).W)
   val pd    = UInt(p.PhysWidth.W)
   val fixed = Bool()
   val slow  = Bool()
