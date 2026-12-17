@@ -557,8 +557,14 @@ class Exu(implicit p: HamshotParameter) extends Module {
       mulS1Op  := e0.info.funct3
     }
     for (r <- 0 until 2) {
-      val killed = flushNow &&
-        youngerThan(mulNext(r).bits.idx, flushIdxNow)
+      // Compare against both possible branch indices in parallel so the
+      // ALU/mispredict result only drives the final select.
+      val idx    = mulNext(r).bits.idx
+      val killed = Mux(
+        mispredict1,
+        youngerThan(idx, issIdx1),
+        mispredict0 && youngerThan(idx, issIdx0),
+      )
       mulPending(r).valid := mulNext(r).valid && !killed
       mulPending(r).bits  := mulNext(r).bits
     }

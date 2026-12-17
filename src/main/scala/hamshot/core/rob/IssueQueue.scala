@@ -76,8 +76,9 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     val enqueue = a.valid && !a.bits.exc && op =/= OpClass.system &&
       op =/= OpClass.csr
     val waits = VecInit(s.token.src.map { src =>
-      val raw = if (i == 1) src.orR && src === io.dest(0) else false.B
-      raw || (busy(src) && !hit(src))
+      val raw  = if (i == 1) src.orR && src === io.dest(0) else false.B
+      val woke = hitLate(src) || (!io.hold && hitEarly(src))
+      raw || (busy(src) && !woke)
     })
     (Mux(enqueue, grants(i), 0.U), s, waits)
   }
