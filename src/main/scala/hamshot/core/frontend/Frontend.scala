@@ -122,10 +122,11 @@ class Frontend(implicit p: HamshotParameter) extends Module {
 
   val redirectValid = io.trapValid || io.branchFlush ||
     io.mretExec || io.fenceiExec
-  val dispatchBlock = io.branchFlush || io.mretExec || io.fenceiExec ||
-    io.irqValid
-  val robSpace     = RobConfig.Depth.U - io.count
-  val dispatchBase =
+  // Serialized system instructions already block dispatch through
+  // serializeActive; keep only non-serial redirects here.
+  val dispatchBlock = io.branchFlush || io.irqValid
+  val robSpace      = RobConfig.Depth.U - io.count
+  val dispatchBase  =
     out0Valid && !io.serializeActive && !dispatchBlock
   val store0 = di0.opClass === OpClass.store && !firstExc
   val store1 = di1.opClass === OpClass.store
@@ -140,13 +141,12 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val slot1Remains    = out1Valid && !consume1
   val stageEmptyAfter =
     !out0Valid || (consume0 && (!out1Valid || consume1))
-  // Trap redirect clears the slots with priority; fetchReady can ignore it
-  // because FetchUnit gates output valid with its own redirect input.
-  val slotRedirect = io.branchFlush || io.mretExec || io.fenceiExec
-  val takeFetch    = !slotRedirect && stageEmptyAfter
-  val shiftFetch   = !slotRedirect && consume0 && slot1Remains
-  val fetchReady0  = takeFetch || shiftFetch
-  val fetchReady1  = takeFetch
+  // Redirect clears the slots with priority; FetchUnit gates output valid with
+  // its own redirect input, so ready need not depend on redirect sources.
+  val takeFetch   = stageEmptyAfter
+  val shiftFetch  = consume0 && slot1Remains
+  val fetchReady0 = takeFetch || shiftFetch
+  val fetchReady1 = takeFetch
 
   val earlyRas = WireDefault(0.U.asTypeOf(Vec(2, Valid(new BpuRasUpdate))))
   def rasCall(inst: UInt): Bool =
