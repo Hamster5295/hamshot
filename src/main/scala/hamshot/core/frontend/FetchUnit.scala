@@ -130,7 +130,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     4.U(5.W) - Cat(0.U(2.W), metaSkip),
     0.U(5.W),
   )
-  val hwCountEff = hwCount + addCount
 
   // Read the four buffered halfwords starting at hwHead. A 4-entry bank only
   // needs a 4:1 row mux, shared by all four output slots.
@@ -146,39 +145,17 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     bufHalf(i) := bankData((headBank + i.U)(1, 0))
   }
 
-  // Effective halfword stream: buffered halfwords followed immediately by the
-  // appended response packet, so extraction does not wait a cycle for the
-  // response register write when the buffer has a partial instruction.
-  val respBase = (metaSkip(1, 0) - hwCount(1, 0))(1, 0)
-  def effHalf(i: Int): Halfword = {
-    val h        = Wire(new Halfword)
-    val inBuf    = i.U < hwCount
-    val inResp   = !inBuf && i.U(5.W) < hwCountEff
-    val respElem = respHalf((respBase + i.U(2.W))(1, 0))
-    h.data := Mux(
-      inBuf,
-      bufHalf(i).data,
-      Mux(inResp, respElem, 0.U(16.W)),
-    )
-    h.fault := Mux(
-      inBuf,
-      bufHalf(i).fault,
-      inResp && io.imem.resp.bits.fault,
-    )
-    h
-  }
-
   // Halfword stream extraction: up to two instructions per cycle.
-  val h0 = effHalf(0)
-  val h1 = effHalf(1)
-  val h2 = effHalf(2)
-  val h3 = effHalf(3)
+  val h0 = bufHalf(0)
+  val h1 = bufHalf(1)
+  val h2 = bufHalf(2)
+  val h3 = bufHalf(3)
 
   rvc0.io.inst := h0.data
 
   val first32    = h0.data(1, 0) === "b11".U
   val firstNeed  = Mux(first32, 2.U(3.W), 1.U(3.W))
-  val haveFirst  = hwCountEff >= firstNeed
+  val haveFirst  = hwCount >= firstNeed
   val faultFirst = Mux(first32, h0.fault || h1.fault, h0.fault)
 
   val secondData = Mux(first32, h2.data, h1.data)
@@ -186,7 +163,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val second32      = secondData(1, 0) === "b11".U
   val secondHalfIdx = Mux(first32, 2.U(3.W), 1.U(3.W))
   val secondNeed    = Mux(second32, 2.U(3.W), 1.U(3.W))
-  val haveSecond    = hwCountEff >= (secondHalfIdx + secondNeed)
+  val haveSecond    = hwCount >= (secondHalfIdx + secondNeed)
   val faultSecond   = Mux(
     second32,
     Mux(first32, h2.fault || h3.fault, h1.fault || h2.fault),
