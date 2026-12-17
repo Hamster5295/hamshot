@@ -158,10 +158,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  // Fixed-latency instructions wake from the registered issue token so the
-  // wake path never traverses execute/LSU combinational logic. Other completions
-  // wake one cycle later (or directly on the shared result port two/three).
-  val delayed  = Wire(Vec(2, Valid(UInt(p.PhysWidth.W))))
+  // Fixed-latency instructions wake from the registered issue token; other
+  // completions (CSR, DIV/FP, LSU and multiply results) wake from their
+  // already-registered completion record.
   val complete = io.comp.zipWithIndex.map { case (c, i) =>
     val pd = c.pd
     val w  = prf.io.write(i)
@@ -172,22 +171,16 @@ class Rob(implicit p: HamshotParameter) extends Module {
       val e     = io.executing(i)
       val early = io.active(i) && !io.hold &&
         !e.load && !e.store && !e.mul && !e.div && !e.fp && e.pd.orR
-      iq.io.wake(i).valid := early
-      iq.io.wake(i).bits  := e.pd
-      delayed(i).valid    := w.valid && !early
-      delayed(i).bits     := pd
+      iq.io.wake(i).valid := early || w.valid
+      iq.io.wake(i).bits  := Mux(early, e.pd, pd)
     } else {
       iq.io.wake(i).valid := w.valid
       iq.io.wake(i).bits  := pd
     }
     Mux(c.valid, UIntToOH(c.idx, Depth), 0.U)
   }.reduce(_ | _)
-  val late = Mux(delayed(0).valid, delayed(0), delayed(1))
-  iq.io.wake(4).valid := RegNext(late.valid, false.B)
-  iq.io.wake(4).bits  := RegNext(late.bits)
-  iq.io.wake(5).valid := io.mulWake.valid && io.mulWake.bits.orR
-  iq.io.wake(5).bits  := io.mulWake.bits
-  if (p.Sim) assert(!(delayed(0).valid && delayed(1).valid))
+  iq.io.wake(4).valid := io.mulWake.valid && io.mulWake.bits.orR
+  iq.io.wake(4).bits  := io.mulWake.bits
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
   }.reduce(_ | _)
