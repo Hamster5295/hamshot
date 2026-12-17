@@ -17,94 +17,62 @@ class PhysicalRegFileIO(implicit p: HamshotParameter) extends Bundle {
   val draining = Output(Bool())
 }
 
-/** Two single-write banks with a small pending-write queue. Up to two pending
-  * writes are committed per cycle; the queue forwards to readers until its
-  * entries reach the banks. Queue entries are ordered oldest first and keep
-  * write data visible even when more than two producers finish together. */
+/** Four-write-port physical register file. All completions commit in the
+  * cycle they arrive, so reads never stall on a pending writeback queue. */
 class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
-  val io     = IO(new PhysicalRegFileIO)
-  val qDepth = 3
-  val queue  = RegInit(
-    VecInit(Seq.fill(qDepth)(0.U.asTypeOf(Valid(new RegWrite)))),
-  )
+  val io = IO(new PhysicalRegFileIO)
+  io.draining := false.B
 
-  val nCand = qDepth + 4
-  val cand  = Wire(Vec(nCand, Valid(new RegWrite)))
-  for (i <- 0 until qDepth) cand(i)     := queue(i)
-  for (i <- 0 until 4) cand(qDepth + i) := io.write(i)
-  val candValid = VecInit(cand.map(_.valid)).asUInt
-  val firstOh   = PriorityEncoderOH(candValid)
-  val remValid  = candValid & ~firstOh
-  val secondOh  = PriorityEncoderOH(remValid)
-  val port0     = Wire(Valid(new RegWrite))
-  val port1     = Wire(Valid(new RegWrite))
-  port0.valid := firstOh.orR
-  port0.bits  := Mux1H(firstOh, cand.map(_.bits))
-  port1.valid := secondOh.orR
-  port1.bits  := Mux1H(secondOh, cand.map(_.bits))
-  io.draining := PopCount(VecInit(queue.map(_.valid)).asUInt) >= 2.U
-  if (p.Sim) {
-    assert(
-      PopCount(VecInit(queue.map(_.valid)).asUInt) <= qDepth.U,
-      "writeback queue overflow",
-    )
-    for (w <- io.write) when(w.valid)(assert(w.bits.addr =/= 0.U))
-    when(port0.valid && port1.valid) {
-      assert(port0.bits.addr =/= port1.bits.addr)
-    }
-  }
-
-  val remaining = candValid & ~firstOh & ~secondOh
-  val prefix    = Wire(Vec(nCand + 1, UInt(3.W)))
-  prefix(0) := 0.U
-  for (k <- 0 until nCand) {
-    prefix(k + 1) := prefix(k) + remaining(k)
-  }
-  if (p.Sim) assert(prefix(nCand) <= qDepth.U, "writeback queue overflow")
-  val next = Wire(Vec(qDepth, Valid(new RegWrite)))
-  for (r <- 0 until qDepth) {
-    val oh = VecInit((0 until nCand).map(k =>
-      if (k >= r + 2) remaining(k) && prefix(k) === r.U else false.B,
-    )).asUInt
-    next(r).valid := oh.orR
-    next(r).bits  := Mux1H(oh, cand.map(_.bits))
-  }
-  queue := next
-
-  val ports  = Seq(port0, port1)
   val values = if (p.Fpga) {
-    // Each write port owns a 1W distributed RAM. A one-bit live value table
-    // selects the bank without resetting or copying the wide arrays.
-    val banks = ports.map { w =>
+    // Each write port owns a 1W distributed RAM; a two-bit live value table
+    // selects the bank holding the latest write for each physical tag.
+    val banks = (0 until 4).map { i =>
       val mem = Mem(p.PhysCount, UInt(32.W))
-      when(w.valid)(mem.write(w.bits.addr, w.bits.data))
+      when(io.write(i).valid)(mem.write(
+        io.write(i).bits.addr,
+        io.write(i).bits.data,
+      ))
       mem
     }
-    val latest                        = Reg(UInt(p.PhysCount.W))
-    def writeMask(w: Valid[RegWrite]) =
-      Mux(w.valid, UIntToOH(w.bits.addr, p.PhysCount), 0.U)
-    latest := (latest & ~writeMask(port0)) | writeMask(port1)
-    io.readAddr.map(a => Mux(latest(a), banks(1).read(a), banks(0).read(a)))
+    val latest = RegInit(VecInit(Seq.fill(p.PhysCount)(0.U(2.W))))
+    for (i <- 0 until 4) {
+      when(io.write(i).valid) {
+        latest(io.write(i).bits.addr) := i.U
+      }
+    }
+    io.readAddr.map { a =>
+      val bank = latest(a)
+      val b0   = banks(0).read(a)
+      val b1   = banks(1).read(a)
+      val b2   = banks(2).read(a)
+      val b3   = banks(3).read(a)
+      MuxLookup(bank, b0)(
+        Seq(0.U -> b0, 1.U -> b1, 2.U -> b2, 3.U -> b3),
+      )
+    }
   } else {
-    // A single array avoids duplicating storage in standard-cell synthesis.
     val mem = Mem(p.PhysCount, UInt(32.W))
-    ports.foreach(w => when(w.valid)(mem.write(w.bits.addr, w.bits.data)))
+    for (i <- 0 until 4) {
+      when(io.write(i).valid)(mem.write(
+        io.write(i).bits.addr,
+        io.write(i).bits.data,
+      ))
+    }
     io.readAddr.map(a => mem.read(a))
   }
-  // The draining hold guarantees at most one pending queue entry whenever
-  // executed operands or a serialized CSR actually consume read data.
+
+  if (p.Sim) {
+    for (w <- io.write) when(w.valid)(assert(w.bits.addr =/= 0.U))
+  }
+
+  // Only multiply results can still be pending outside the register file.
   for (i <- io.readAddr.indices) {
     val a          = io.readAddr(i)
-    val hitQ       = queue(0).valid && queue(0).bits.addr === a
     val hitF0      = io.fwd(0).valid && io.fwd(0).bits.addr === a
     val hitF1      = io.fwd(1).valid && io.fwd(1).bits.addr === a
-    val bypassHit  = hitQ || hitF0 || hitF1
-    val bypassData = Mux(
-      hitF0,
-      io.fwd(0).bits.data,
-      Mux(hitF1, io.fwd(1).bits.data, queue(0).bits.data),
-    )
-    val selected = Mux(bypassHit, bypassData, values(i))
+    val bypassHit  = hitF0 || hitF1
+    val bypassData = Mux(hitF0, io.fwd(0).bits.data, io.fwd(1).bits.data)
+    val selected   = Mux(bypassHit, bypassData, values(i))
     io.readData(i) := Mux(a === 0.U, 0.U, selected)
   }
 }
