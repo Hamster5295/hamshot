@@ -8,7 +8,7 @@ import hamshot.isa.OpClass
 class RobIO(implicit p: HamshotParameter) extends Bundle {
   val alloc            = Input(Vec(2, Valid(new DispatchEntry)))
   val firstSerial      = Input(Bool())
-  val comp             = Input(Vec(3, new Completion))
+  val comp             = Input(Vec(4, new Completion))
   val trapValid        = Input(Bool())
   val trapPc           = Input(UInt(32.W))
   val branchFlush      = Input(Bool())
@@ -184,8 +184,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
     Mux(c.valid, UIntToOH(c.idx, Depth), 0.U)
   }.reduce(_ | _)
   val late = Mux(delayed(0).valid, delayed(0), delayed(1))
-  iq.io.wake(3).valid := RegNext(late.valid, false.B)
-  iq.io.wake(3).bits  := RegNext(late.bits)
+  iq.io.wake(4).valid := RegNext(late.valid, false.B)
+  iq.io.wake(4).bits  := RegNext(late.bits)
   if (p.Sim) assert(!(delayed(0).valid && delayed(1).valid))
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)

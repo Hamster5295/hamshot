@@ -12,7 +12,7 @@ class RegWrite(implicit p: HamshotParameter) extends Bundle {
 class PhysicalRegFileIO(implicit p: HamshotParameter) extends Bundle {
   val readAddr = Input(Vec(if (p.ExtF) 6 else 5, UInt(p.PhysWidth.W)))
   val readData = Output(Vec(readAddr.size, UInt(32.W)))
-  val write    = Input(Vec(3, Valid(new RegWrite)))
+  val write    = Input(Vec(4, Valid(new RegWrite)))
   val fwd      = Input(Vec(2, Valid(new RegWrite)))
   val draining = Output(Bool())
 }
@@ -23,15 +23,15 @@ class PhysicalRegFileIO(implicit p: HamshotParameter) extends Bundle {
   * write data visible even when more than two producers finish together. */
 class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
   val io     = IO(new PhysicalRegFileIO)
-  val qDepth = 2
+  val qDepth = 3
   val queue  = RegInit(
     VecInit(Seq.fill(qDepth)(0.U.asTypeOf(Valid(new RegWrite)))),
   )
 
-  val nCand = qDepth + 3
+  val nCand = qDepth + 4
   val cand  = Wire(Vec(nCand, Valid(new RegWrite)))
   for (i <- 0 until qDepth) cand(i)     := queue(i)
-  for (i <- 0 until 3) cand(qDepth + i) := io.write(i)
+  for (i <- 0 until 4) cand(qDepth + i) := io.write(i)
   val candValid = VecInit(cand.map(_.valid)).asUInt
   val firstOh   = PriorityEncoderOH(candValid)
   val remValid  = candValid & ~firstOh

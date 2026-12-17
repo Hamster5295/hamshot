@@ -60,10 +60,11 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val serializeActive = robUnit.io.serializeActive
 
-  val comp = Wire(Vec(3, new Completion))
+  val comp = Wire(Vec(4, new Completion))
   comp(0) := exu.io.comp(0)
   comp(1) := exu.io.comp(1)
   comp(2) := Mux(exu.io.mulComp.valid, exu.io.mulComp.bits, lsu.io.comp)
+  comp(3) := exu.io.bypassComp
 
   val branchFlush       = exu.io.branchFlush
   val branchFlushIdx    = exu.io.branchFlushIdx
@@ -160,7 +161,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mretNow   = sysExecNow && headEntry.info.systemOp === SystemOp.mret
   val sysNopNow = sysExecNow && !mretNow
 
-  val csrDeliver = csrPending && !trapValid
+  val csrDeliver =
+    csrPending && !trapValid && !robUnit.io.draining
   when(csrDeliver) {
     comp(0).valid  := true.B
     comp(0).idx    := csrPendingIdx
@@ -421,6 +423,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.lsuSync               := lsu.io.sync
   exu.io.lsuBypassHit          := lsu.io.bypassHit
   exu.io.lsuBypassData         := lsu.io.bypassData
+  exu.io.lsuBypassEff          := lsu.io.bypassEff
+  exu.io.lsuBypassFunc         := lsu.io.bypassFunc
   // --- ROB module wiring ---
   robUnit.io.alloc(0).valid :=
     frontend.io.disp1 && !branchFlush && !trapValid

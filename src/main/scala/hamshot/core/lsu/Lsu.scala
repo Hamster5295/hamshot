@@ -60,6 +60,8 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val sync       = Output(new LsuSync)
   val bypassHit  = Output(Bool())
   val bypassData = Output(UInt(32.W))
+  val bypassEff  = Output(UInt(32.W))
+  val bypassFunc = Output(UInt(3.W))
   val lateValid  = Output(Bool())
 
   val memBusy            = Output(Bool())
@@ -251,13 +253,12 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  val bypassValue =
-    extractLoad(fwdData, effAddr, e0.funct3)
-
   io.comp       := comp
   io.sync       := sync
   io.bypassHit  := loadBypassStart
-  io.bypassData := bypassValue
+  io.bypassData := fwdData
+  io.bypassEff  := effAddr
+  io.bypassFunc := e0.funct3
   io.lateValid  :=
     memState === memLoadRsp && io.dmem.resp.valid &&
       !io.dmem.resp.bits.fault

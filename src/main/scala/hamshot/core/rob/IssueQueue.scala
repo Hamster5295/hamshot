@@ -9,7 +9,7 @@ class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
   val alloc      = Input(Vec(2, Valid(new DispatchEntry)))
   val token      = Input(Vec(2, new IssueToken))
   val dest       = Input(Vec(2, UInt(p.PhysWidth.W)))
-  val wake       = Input(Vec(4, Valid(UInt(p.PhysWidth.W))))
+  val wake       = Input(Vec(5, Valid(UInt(p.PhysWidth.W))))
   val head       = Input(UInt(RobConfig.IdxWidth.W))
   val flush      = Input(Valid(UInt(RobConfig.IdxWidth.W)))
   val flushEarly = Input(Bool())

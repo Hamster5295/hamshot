@@ -35,11 +35,14 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val lsuSync               = Input(new LsuSync)
   val lsuBypassHit          = Input(Bool())
   val lsuBypassData         = Input(UInt(32.W))
+  val lsuBypassEff          = Input(UInt(32.W))
+  val lsuBypassFunc         = Input(UInt(3.W))
 
-  val comp      = Output(Vec(2, new Completion))
-  val mulComp   = Output(Valid(new Completion))
-  val mulReady  = Output(Bool())
-  val mulBypass = Output(Vec(2, Valid(new RegWrite)))
+  val comp       = Output(Vec(2, new Completion))
+  val mulComp    = Output(Valid(new Completion))
+  val bypassComp = Output(new Completion)
+  val mulReady   = Output(Bool())
+  val mulBypass  = Output(Vec(2, Valid(new RegWrite)))
 
   val branchFlush       = Output(Bool())
   val branchFlushIdx    = Output(UInt(RobConfig.IdxWidth.W))
@@ -104,6 +107,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mulPending = RegInit(
     VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new MulResult)))),
   )
+  val bypassV    = RegInit(false.B)
+  val bypassIdx  = RegInit(0.U(RobConfig.IdxWidth.W))
+  val bypassPd   = RegInit(0.U(p.PhysWidth.W))
+  val bypassRaw  = RegInit(0.U(32.W))
+  val bypassEff  = RegInit(0.U(32.W))
+  val bypassFunc = RegInit(0.U(3.W))
 
   val active =
     RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
@@ -149,6 +158,19 @@ class Exu(implicit p: HamshotParameter) extends Module {
   def youngerThan(idx: UInt, ref: UInt): Bool = {
     val d = idx - ref
     d =/= 0.U && (idx - io.robHead) > (ref - io.robHead)
+  }
+
+  def extractLoad(merged: UInt, eff: UInt, funct3: UInt): UInt = {
+    val shifted = merged >> Cat(eff(1, 0), 0.U(3.W))
+    val loaded  = WireDefault(shifted)
+    switch(funct3) {
+      is("b000".U)(loaded := Cat(Fill(24, shifted(7)), shifted(7, 0)))
+      is("b001".U)(loaded := Cat(Fill(16, shifted(15)), shifted(15, 0)))
+      is("b010".U)(loaded := shifted)
+      is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
+      is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
+    }
+    loaded
   }
 
   def executeSlot(
@@ -344,22 +366,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
     updatePredictor(e1, ctrl1, nextPc1)
   }
 
-  // Fully store-forwarded loads complete on their slot's normal result port.
-  when(s0Load && io.lsuBypassHit) {
-    comp(0).valid  := true.B
-    comp(0).idx    := issIdx0
-    comp(0).pd     := issPd0
-    comp(0).result := io.lsuBypassData
-    comp(0).nextPc := e0.pc + e0.len
-  }
-  when(s1Load && io.lsuBypassHit) {
-    comp(1).valid  := true.B
-    comp(1).idx    := issIdx1
-    comp(1).pd     := issPd1
-    comp(1).result := io.lsuBypassData
-    comp(1).nextPc := e1.pc + e1.len
-  }
-
   // Synchronous LSU completions (store execute start or misaligned traps)
   // use the issuing slot's result port, avoiding a collision with the
   // asynchronous load-response completion port.
@@ -386,6 +392,16 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(0).result := Mux(mduRespTake, mdu.io.resp.bits.result, fpuRespResult)
     comp(0).fflags := Mux(fpuRespTake, fpuRespFflags, 0.U)
   }
+
+  val loadBypassFire = (s0Load || s1Load) && io.lsuBypassHit && !io.trapValid
+  val bypassIdxNext  = Mux(lsuOnSlot1, issIdx1, issIdx0)
+  val bypassPdNext   = Mux(lsuOnSlot1, issPd1, issPd0)
+  val bypassResult   = extractLoad(bypassRaw, bypassEff, bypassFunc)
+  io.bypassComp        := 0.U.asTypeOf(new Completion)
+  io.bypassComp.valid  := bypassV
+  io.bypassComp.idx    := bypassIdx
+  io.bypassComp.pd     := bypassPd
+  io.bypassComp.result := bypassResult
 
   // Fixed-latency multiply. Operands feed the multiplier in EX and the result
   // is appended to a three-entry pending queue at the edge. Early-woken
@@ -514,8 +530,17 @@ class Exu(implicit p: HamshotParameter) extends Module {
   when(io.trapValid) {
     mduState                      := mduIdle
     fpuState                      := fpuIdle
+    bypassV                       := false.B
     for (q <- mulPending) q.valid := false.B
   }.otherwise {
+    bypassV := loadBypassFire
+    when(loadBypassFire) {
+      bypassIdx  := bypassIdxNext
+      bypassPd   := bypassPdNext
+      bypassRaw  := io.lsuBypassData
+      bypassEff  := io.lsuBypassEff
+      bypassFunc := io.lsuBypassFunc
+    }
     for (r <- 0 until 2) {
       val killed = flushNow &&
         youngerThan(mulNext(r).bits.idx, flushIdxNow)
