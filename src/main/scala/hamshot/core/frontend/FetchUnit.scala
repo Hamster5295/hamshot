@@ -209,8 +209,10 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val firstLen  = Mux(first32, 4.U(4.W), 2.U(4.W))
   val secondLen = Mux(second32, 4.U(4.W), 2.U(4.W))
 
+  val pcPlus2 = (streamPc + 2.U)(31, 0)
+  val pcPlus4 = (streamPc + 4.U)(31, 0)
   io.bpuQuery(0).pc := streamPc
-  io.bpuQuery(1).pc := streamPc + firstLen
+  io.bpuQuery(1).pc := Mux(first32, pcPlus4, pcPlus2)
 
   val out0 = WireDefault(0.U.asTypeOf(new FetchInst))
   out0.pc := streamPc
@@ -232,7 +234,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   io.bpuQuery(0).inst := out0.inst
 
   val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
-  out1.pc := streamPc + firstLen
+  out1.pc := Mux(first32, pcPlus4, pcPlus2)
   when(!faultSecond) {
     out1.raw := secondData
     when(second32) {
