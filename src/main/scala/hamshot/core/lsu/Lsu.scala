@@ -216,8 +216,14 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val directLoadAddr =
     Mux(idleQueuedLoadReq, Cat(qHead.eff(31, 2), 0.U(2.W)), wordAddr)
 
-  val lqPush = loadMissStart && !idleDirectLoadReq && !io.trapValid
-  val lqPop  = idleQueuedLoadReq || lqDropHead
+  val lqPush = loadMissStart && !io.trapValid &&
+    (memState =/= memIdle || storeCommitStart || !lqEmpty)
+  val lqPop = idleQueuedLoadReq || lqDropHead
+  // The tail slot is free whenever the queue is not full; write tail metadata
+  // on any aligned load so its enables do not depend on the forwarding check.
+  val lqWriteTail       = loadStart
+  val captureActiveLoad = memState === memIdle && !storeCommitStart &&
+    !io.trapValid && lqEmpty && loadStart
 
   val lqPushEntry = Wire(new LoadQueueEntry)
   lqPushEntry.idx     := io.reqIdx
@@ -329,13 +335,6 @@ class Lsu(implicit p: HamshotParameter) extends Module {
         memFwdMask   := qHead.fwdMask
         nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
       }.elsewhen(idleDirectLoadReq) {
-        memIdx       := io.reqIdx
-        memPd        := e0.pd
-        memEffAddr   := effAddr
-        memFunct3    := e0.funct3
-        reqAddrReg   := wordAddr
-        memFwdData   := fwdData
-        memFwdMask   := fwdMask
         nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
       }
     }.elsewhen(memState === memLoadReq) {
@@ -356,6 +355,15 @@ class Lsu(implicit p: HamshotParameter) extends Module {
       }
     }
   }
+  when(captureActiveLoad) {
+    memIdx     := io.reqIdx
+    memPd      := e0.pd
+    memEffAddr := effAddr
+    memFunct3  := e0.funct3
+    reqAddrReg := wordAddr
+    memFwdData := fwdData
+    memFwdMask := fwdMask
+  }
   memState := nextMemState
   when(io.trapValid) {
     memKilled := false.B
@@ -369,6 +377,15 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     memKilled := false.B
   }
 
+  val lqCountPlus  = (lqCount + 1.U)(lqCountW - 1, 0)
+  val lqCountMinus = (lqCount - 1.U)(lqCountW - 1, 0)
+  val lqCountNext  = Mux(
+    lqPush && !lqPop,
+    lqCountPlus,
+    Mux(lqPop && !lqPush, lqCountMinus, lqCount),
+  )
+  val lqTailNext = (lqTail + 1.U)(lqPtrW - 1, 0)
+  val lqHeadNext = (lqHead + 1.U)(lqPtrW - 1, 0)
   when(io.trapValid) {
     lqHead  := 0.U
     lqTail  := 0.U
@@ -376,7 +393,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   }.otherwise {
     // The tail slot is free whenever the queue is not full; writing it
     // unconditionally keeps the RAM enable off the forwarding/AGU path.
-    when(!lqFull) {
+    when(!lqFull && lqWriteTail) {
       lqEntries.write(lqTail, lqPushEntry)
     }
     when(io.branchFlush) {
@@ -388,15 +405,17 @@ class Lsu(implicit p: HamshotParameter) extends Module {
         }
       }
     }
-    when(lqPush) {
+    when(lqWriteTail) {
       lqIdx(lqTail)    := io.reqIdx
       lqKilled(lqTail) := false.B
-      lqTail           := (lqTail + 1.U)(lqPtrW - 1, 0)
+    }
+    when(lqPush) {
+      lqTail := lqTailNext
     }
     when(lqPop) {
       lqKilled(lqHead) := false.B
-      lqHead           := (lqHead + 1.U)(lqPtrW - 1, 0)
+      lqHead           := lqHeadNext
     }
-    lqCount := lqCount + lqPush.asUInt - lqPop.asUInt
+    lqCount := lqCountNext
   }
 }
