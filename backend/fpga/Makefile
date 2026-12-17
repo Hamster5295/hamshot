@@ -8,6 +8,9 @@ init:
 run: init
 	@cd vivado && $(VIVADO) -mode batch -source ../script/synth.tcl
 
+synth: init
+	@cd vivado && $(VIVADO) -mode batch -source ../script/synth_only.tcl
+
 clean:
 	@rm -rf vivado report
 
