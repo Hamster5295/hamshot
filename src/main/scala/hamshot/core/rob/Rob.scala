@@ -186,26 +186,34 @@ class Rob(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  // A result is available for early issue in the same cycle that it is
-  // accepted by the writeback queue; its data is either written to the PRF at
-  // that edge or forwarded from the pending-write queue on the next cycle.
+  // Fixed-latency instructions wake from the registered issue token so the
+  // wake path never traverses execute/LSU combinational logic. Other completions
+  // wake one cycle later (or directly on the shared result port two/three).
+  val delayed  = Wire(Vec(2, Valid(UInt(p.PhysWidth.W))))
   val complete = io.comp.zipWithIndex.map { case (c, i) =>
     val pd = c.pd
     val w  = prf.io.write(i)
     w.valid     := c.valid && !c.exc && pd.orR
     w.bits.addr := pd
     w.bits.data := c.result
-    val earlyMul = if (i < 2) {
-      io.active(i) && !io.hold && io.executing(i).mul &&
-      io.executing(i).pd.orR
-    } else false.B
-    iq.io.wake(i).valid := w.valid || earlyMul
-    iq.io.wake(i).bits  :=
-      (if (i < 2) {
-         Mux(earlyMul && !w.valid, io.executing(i).pd, pd)
-       } else pd)
+    if (i < 2) {
+      val e     = io.executing(i)
+      val early = io.active(i) && !io.hold &&
+        !e.load && !e.store && !e.div && !e.fp && e.pd.orR
+      iq.io.wake(i).valid := early
+      iq.io.wake(i).bits  := e.pd
+      delayed(i).valid    := w.valid && !early
+      delayed(i).bits     := pd
+    } else {
+      iq.io.wake(i).valid := w.valid
+      iq.io.wake(i).bits  := pd
+    }
     Mux(c.valid, UIntToOH(c.idx, Depth), 0.U)
   }.reduce(_ | _)
+  val late = Mux(delayed(0).valid, delayed(0), delayed(1))
+  iq.io.wake(3).valid := RegNext(late.valid, false.B)
+  iq.io.wake(3).bits  := RegNext(late.bits)
+  if (p.Sim) assert(!(delayed(0).valid && delayed(1).valid))
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
   }.reduce(_ | _)

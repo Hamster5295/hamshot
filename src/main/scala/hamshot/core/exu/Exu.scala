@@ -103,12 +103,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val fpuIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
   val fpuPd    = RegInit(0.U(p.PhysWidth.W))
 
-  val mulV      = RegInit(false.B)
-  val mulIdx    = RegInit(0.U(RobConfig.IdxWidth.W))
-  val mulPd     = RegInit(0.U(p.PhysWidth.W))
-  val mulResReg = RegInit(0.U(32.W))
-  val mulQueue  = RegInit(
-    VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new MulResult)))),
+  val mulPending = RegInit(
+    VecInit(Seq.fill(3)(0.U.asTypeOf(Valid(new MulResult)))),
   )
 
   val active =
@@ -387,10 +383,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(0).fflags := Mux(fpuRespTake, fpuRespFflags, 0.U)
   }
 
-  // Fixed-latency multiply with a registered result. The multiply happens
-  // while the instruction is in EX; the result is captured into mulV and is
-  // available next cycle for both completion and forwarding. Consumers are
-  // woken one cycle early and receive the registered result through mulBypass.
+  // Fixed-latency multiply. Operands feed the multiplier in EX and the result
+  // is appended to a three-entry pending queue at the edge. Early-woken
+  // consumers bypass pending entries until the registry/write queue has them.
   val mulCalcFull = (e0.src1Val.asSInt * e0.src2Val.asSInt)(63, 0)
   val mulCalcLo   = mulCalcFull(31, 0).asUInt
   val mulCalcHi   = mulCalcFull(63, 32).asUInt
@@ -403,59 +398,69 @@ class Exu(implicit p: HamshotParameter) extends Module {
     is(2.U)(mulCalcRes := mulCalcHiSU)
     is(3.U)(mulCalcRes := mulCalcHiUU)
   }
+  val captureMul = s0MduFast && !io.trapValid &&
+    !(flushNow && youngerThan(issIdx0, flushIdxNow))
+  val captured = Wire(Valid(new MulResult))
+  captured.valid       := captureMul
+  captured.bits.idx    := issIdx0
+  captured.bits.pd     := issPd0
+  captured.bits.result := mulCalcRes
 
-  val mulCur = Wire(Valid(new MulResult))
-  mulCur.valid       := mulV
-  mulCur.bits.idx    := mulIdx
-  mulCur.bits.pd     := mulPd
-  mulCur.bits.result := mulResReg
-
-  // mulV holds the just-computed product; the two-entry queue holds older
-  // products that could not use the shared third completion port.
-  val mulHead = Wire(Valid(new MulResult))
-  mulHead.valid := mulQueue(0).valid || mulV
-  mulHead.bits  := Mux(mulQueue(0).valid, mulQueue(0).bits, mulCur.bits)
-  val mulSecond = Wire(Valid(new MulResult))
-  mulSecond.valid := mulQueue(1).valid ||
-    (mulQueue(0).valid && mulV)
-  mulSecond.bits := Mux(mulQueue(1).valid, mulQueue(1).bits, mulCur.bits)
+  val mulSrc = Wire(Vec(4, Valid(new MulResult)))
+  for (i <- 0 until 3) mulSrc(i) := mulPending(i)
+  mulSrc(3)                      := captured
+  val mulRank = Wire(Vec(4, UInt(3.W)))
+  for (k <- 0 until 4) {
+    mulRank(k) :=
+      (if (k == 0) 0.U
+       else PopCount(VecInit((0 until k).map(i => mulSrc(i).valid)).asUInt))
+  }
+  val mulPacked = Wire(Vec(3, Valid(new MulResult)))
+  for (r <- 0 until 3) {
+    val oh = VecInit((0 until 4).map(k =>
+      mulSrc(k).valid && mulRank(k) === r.U,
+    )).asUInt
+    mulPacked(r).valid := oh.orR
+    mulPacked(r).bits  := Mux1H(oh, mulSrc.map(_.bits))
+  }
   if (p.Sim) {
     assert(
-      PopCount(VecInit(mulQueue.map(_.valid) :+ mulV).asUInt) <= 2.U,
+      PopCount(VecInit(mulSrc.map(_.valid)).asUInt) <= 3.U,
       "MUL result queue overflow",
     )
   }
 
-  val mulComplete = mulHead.valid && !io.lsuCompBusy
+  val mulComplete = mulPacked(0).valid && !io.lsuCompBusy
   io.mulComp.valid       := mulComplete
   io.mulComp.bits        := 0.U.asTypeOf(new Completion)
   io.mulComp.bits.valid  := mulComplete
-  io.mulComp.bits.idx    := mulHead.bits.idx
-  io.mulComp.bits.pd     := mulHead.bits.pd
-  io.mulComp.bits.result := mulHead.bits.result
+  io.mulComp.bits.idx    := mulPacked(0).bits.idx
+  io.mulComp.bits.pd     := mulPacked(0).bits.pd
+  io.mulComp.bits.result := mulPacked(0).bits.result
 
-  val mulNext = Wire(Vec(2, Valid(new MulResult)))
-  mulNext(0).valid := Mux(mulComplete, mulSecond.valid, mulHead.valid)
-  mulNext(0).bits  := Mux(mulComplete, mulSecond.bits, mulHead.bits)
-  mulNext(1).valid := !mulComplete && mulSecond.valid
-  mulNext(1).bits  := mulSecond.bits
+  val mulNext = Wire(Vec(3, Valid(new MulResult)))
+  for (r <- 0 until 3) {
+    if (r < 2) {
+      mulNext(r).valid :=
+        Mux(mulComplete, mulPacked(r + 1).valid, mulPacked(r).valid)
+      mulNext(r).bits :=
+        Mux(mulComplete, mulPacked(r + 1).bits, mulPacked(r).bits)
+    } else {
+      mulNext(r).valid := Mux(mulComplete, false.B, mulPacked(r).valid)
+      mulNext(r).bits  := mulPacked(r).bits
+    }
+  }
 
   val activeMul = active(0).valid && tok0.mul
   io.mulReady :=
     (PopCount(
-      VecInit(mulQueue.map(_.valid) :+ mulV).asUInt,
-    ) +& activeMul) < 2.U
-  io.mulBypass(0).valid     := mulCur.valid && mulCur.bits.pd.orR
-  io.mulBypass(0).bits.addr := mulCur.bits.pd
-  io.mulBypass(0).bits.data := mulCur.bits.result
-  for (i <- 0 until 2) {
-    io.mulBypass(i + 1).valid := mulQueue(i).valid && mulQueue(i).bits.pd.orR
-    io.mulBypass(i + 1).bits.addr := mulQueue(i).bits.pd
-    io.mulBypass(i + 1).bits.data := mulQueue(i).bits.result
+      VecInit(mulPending.map(_.valid)).asUInt,
+    ) +& activeMul) < 3.U
+  for (i <- 0 until 3) {
+    io.mulBypass(i).valid := mulPending(i).valid && mulPending(i).bits.pd.orR
+    io.mulBypass(i).bits.addr := mulPending(i).bits.pd
+    io.mulBypass(i).bits.data := mulPending(i).bits.result
   }
-
-  val captureMul = s0MduFast && !io.trapValid &&
-    !(flushNow && youngerThan(issIdx0, flushIdxNow))
 
   mdu.io.req.valid   := s0MduSlow && mduState === mduIdle
   mdu.io.req.bits.op := e0.info.funct3
@@ -524,22 +529,15 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.branchFlushRasPtr   := branchFlushRas
 
   when(io.trapValid) {
-    mduState                    := mduIdle
-    fpuState                    := fpuIdle
-    mulV                        := false.B
-    for (q <- mulQueue) q.valid := false.B
+    mduState                      := mduIdle
+    fpuState                      := fpuIdle
+    for (q <- mulPending) q.valid := false.B
   }.otherwise {
-    for (r <- 0 until 2) {
+    for (r <- 0 until 3) {
       val killed = flushNow &&
         youngerThan(mulNext(r).bits.idx, flushIdxNow)
-      mulQueue(r).valid := mulNext(r).valid && !killed
-      mulQueue(r).bits  := mulNext(r).bits
-    }
-    mulV := captureMul
-    when(captureMul) {
-      mulIdx    := issIdx0
-      mulPd     := issPd0
-      mulResReg := mulCalcRes
+      mulPending(r).valid := mulNext(r).valid && !killed
+      mulPending(r).bits  := mulNext(r).bits
     }
     when(mduState === mduIdle) {
       when(mduReqFire) {
