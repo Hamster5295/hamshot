@@ -98,15 +98,13 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
     val hitQ       = queue(0).valid && queue(0).bits.addr === a
     val hitF0      = io.fwd(0).valid && io.fwd(0).bits.addr === a
     val hitF1      = io.fwd(1).valid && io.fwd(1).bits.addr === a
+    val bypassHit  = hitQ || hitF0 || hitF1
     val bypassData = Mux(
       hitF0,
       io.fwd(0).bits.data,
-      Mux(
-        hitF1,
-        io.fwd(1).bits.data,
-        Mux(hitQ, queue(0).bits.data, values(i)),
-      ),
+      Mux(hitF1, io.fwd(1).bits.data, queue(0).bits.data),
     )
-    io.readData(i) := Mux(a === 0.U, 0.U, bypassData)
+    val selected = Mux(bypassHit, bypassData, values(i))
+    io.readData(i) := Mux(a === 0.U, 0.U, selected)
   }
 }
