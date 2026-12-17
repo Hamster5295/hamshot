@@ -1,4 +1,4 @@
 Sim = true
 
 [Branch]
-TageDepth = 512
+TageDepth = 1024

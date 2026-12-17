@@ -9,7 +9,7 @@ case class FpuParameters(
 case class HamshotParameter(
     val Sim:         Boolean = false,
     val Fpga:        Boolean = false,
-    val IssueDepth:  Int = 8,
+    val IssueDepth:  Int = 12,
     val XLEN:        Int = 32,
     val AddrWidth:   Int = 32,
     val ResetVector: String = "x80000000",
@@ -33,7 +33,7 @@ case class HamshotParameter(
   // Unified rename namespace. p0 is immutable, including for the initial
   // mappings of all architectural registers. f0 may acquire a nonzero mapping.
   val ArchWidth = if (ExtF) 6 else 5
-  val PhysCount = if (ExtF) 96 else if (Fpga) 64 else 48
+  val PhysCount = if (ExtF) 96 else 64
   val PhysWidth = log2Ceil(PhysCount)
 
   val ResetValue: BigInt =

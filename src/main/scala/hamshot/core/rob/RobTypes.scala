@@ -7,7 +7,7 @@ import hamshot.HamshotParameter
 import hamshot.isa.DecodeInfo
 
 object RobConfig {
-  val Depth      = 16
+  val Depth      = 32
   val IdxWidth   = log2Ceil(Depth)
   val CountWidth = IdxWidth + 1
   val PtrWidth   = IdxWidth
