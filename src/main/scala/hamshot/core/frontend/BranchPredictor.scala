@@ -5,8 +5,12 @@ import chisel3.util._
 import hamshot.HamshotParameter
 
 class BpuQuery extends Bundle {
-  val pc   = UInt(32.W)
-  val inst = UInt(32.W)
+  val pc       = UInt(32.W)
+  val isCondBr = Bool()
+  val isJal    = Bool()
+  val isJalr   = Bool()
+  val isReturn = Bool()
+  val imm      = UInt(32.W)
 }
 
 class BpuPrediction(implicit p: HamshotParameter) extends Bundle {
@@ -218,40 +222,17 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
         Mux(c === 3.U, 3.U, c + 1.U),
       )
 
-    def branchImm(inst: UInt): UInt =
-      Cat(
-        Fill(20, inst(31)),
-        inst(7),
-        inst(30, 25),
-        inst(11, 8),
-        0.U(1.W),
-      )
-    def jalImm(inst: UInt): UInt =
-      Cat(
-        Fill(12, inst(31)),
-        inst(19, 12),
-        inst(20),
-        inst(30, 21),
-        0.U(1.W),
-      )
-
     for (i <- 0 until 2) {
-      val pc       = io.query(i).pc
-      val inst     = io.query(i).inst
-      val btbIdx   = btbIndex(pc)
-      val btEntry  = btb.read(btbIdx)
-      val hit      = btbValid(btbIdx) && btEntry.tag === btbTag(pc)
-      val isCondBr = inst(6, 0) === "b1100011".U
-      val isJal    = inst(6, 0) === "b1101111".U
-      val isJalr   = inst(6, 0) === "b1100111".U
-      val isReturn = isJalr &&
-        (inst(19, 15) === 1.U || inst(19, 15) === 5.U)
+      val pc           = io.query(i).pc
+      val btbIdx       = btbIndex(pc)
+      val btEntry      = btb.read(btbIdx)
+      val hit          = btbValid(btbIdx) && btEntry.tag === btbTag(pc)
+      val isCondBr     = io.query(i).isCondBr
+      val isJal        = io.query(i).isJal
+      val isJalr       = io.query(i).isJalr
+      val isReturn     = io.query(i).isReturn
       val returnOk     = isReturn && !rasEmpty
-      val directTarget = Mux(
-        isCondBr,
-        pc + branchImm(inst),
-        pc + jalImm(inst),
-      )
+      val directTarget = (pc + io.query(i).imm)(31, 0)
 
       val baseIdx =
         pc(baseBits + 1, 2) ^ Cat(pc(1), 0.U((baseBits - 1).W))
