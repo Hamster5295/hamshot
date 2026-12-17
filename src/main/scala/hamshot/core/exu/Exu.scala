@@ -409,15 +409,17 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mulCalcFull = (e0.src1Val.asSInt * e0.src2Val.asSInt)(63, 0)
   val mulCalcLo   = mulCalcFull(31, 0).asUInt
   val mulCalcHi   = mulCalcFull(63, 32).asUInt
-  val mulCalcHiSU = mulCalcHi + Mux(e0.src2Val(31), e0.src1Val, 0.U(32.W))
-  val mulCalcHiUU = mulCalcHiSU + Mux(e0.src1Val(31), e0.src2Val, 0.U(32.W))
-  val mulCalcRes  = WireDefault(0.U(32.W))
-  switch(e0.info.funct3) {
-    is(0.U)(mulCalcRes := mulCalcLo)
-    is(1.U)(mulCalcRes := mulCalcHi)
-    is(2.U)(mulCalcRes := mulCalcHiSU)
-    is(3.U)(mulCalcRes := mulCalcHiUU)
-  }
+  // Compute both high-part sign corrections in parallel with the DSP
+  // multiply, then add a single selected correction after the product.
+  val mulCorrA      = Mux(e0.src2Val(31), e0.src1Val, 0.U(32.W))
+  val mulCorrB      = Mux(e0.src1Val(31), e0.src2Val, 0.U(32.W))
+  val mulCorrAB     = mulCorrA + mulCorrB
+  val mulCorrection = MuxLookup(e0.info.funct3, 0.U(32.W))(
+    Seq(2.U -> mulCorrA, 3.U -> mulCorrAB),
+  )
+  val mulCalcHiRes = mulCalcHi + mulCorrection
+  val mulCalcRes   =
+    Mux(e0.info.funct3 === 0.U, mulCalcLo, mulCalcHiRes)
   val captureMul = s0MduFast && !io.trapValid
   val captured   = Wire(Valid(new MulResult))
   captured.valid       := captureMul
