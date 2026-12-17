@@ -5,12 +5,7 @@ import chisel3.util._
 import hamshot.HamshotParameter
 
 class BpuQuery extends Bundle {
-  val pc       = UInt(32.W)
-  val isCondBr = Bool()
-  val isJal    = Bool()
-  val isJalr   = Bool()
-  val isReturn = Bool()
-  val imm      = UInt(32.W)
+  val pc = UInt(32.W)
 }
 
 class BpuPrediction(implicit p: HamshotParameter) extends Bundle {
@@ -61,11 +56,12 @@ class BpuRecover(implicit p: HamshotParameter) extends Bundle {
 }
 
 class BtbEntry(implicit p: HamshotParameter) extends Bundle {
-  val tag               = UInt(p.Branch.TargetBuf.TagWidth.W)
-  val target            = UInt(32.W)
-  val targetPlus2       = UInt(32.W)
-  val targetPlus4       = UInt(32.W)
-  val targetAlignedNext = UInt(32.W)
+  val tag      = UInt(p.Branch.TargetBuf.TagWidth.W)
+  val target   = UInt(32.W)
+  val isCond   = Bool()
+  val isJal    = Bool()
+  val isJalr   = Bool()
+  val isReturn = Bool()
 }
 
 class TageEntry(val tagW: Int, val ctrW: Int) extends Bundle {
@@ -94,8 +90,8 @@ class TageEntry(val tagW: Int, val ctrW: Int) extends Bundle {
   *   pointer carried with each instruction for recovery on branch flushes.
   */
 class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
-  val query         = Input(Vec(2, new BpuQuery))
-  val prediction    = Output(Vec(2, new BpuPrediction))
+  val query         = Input(Vec(3, new BpuQuery))
+  val prediction    = Output(Vec(3, new BpuPrediction))
   val update        = Input(Valid(new BpuUpdate))
   val bhtUpdate     = Input(Vec(2, Valid(new BpuBhtUpdate)))
   val fetchUpdate   = Input(Vec(2, Valid(new BpuFetchUpdate)))
@@ -232,17 +228,16 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
         Mux(c === 3.U, 3.U, c + 1.U),
       )
 
-    for (i <- 0 until 2) {
-      val pc           = io.query(i).pc
-      val btbIdx       = btbIndex(pc)
-      val btEntry      = btb.read(btbIdx)
-      val hit          = btbValid(btbIdx) && btEntry.tag === btbTag(pc)
-      val isCondBr     = io.query(i).isCondBr
-      val isJal        = io.query(i).isJal
-      val isJalr       = io.query(i).isJalr
-      val isReturn     = io.query(i).isReturn
-      val returnOk     = isReturn && !rasEmpty
-      val directTarget = (pc + io.query(i).imm)(31, 0)
+    for (i <- 0 until 3) {
+      val pc       = io.query(i).pc
+      val btbIdx   = btbIndex(pc)
+      val btEntry  = btb.read(btbIdx)
+      val hit      = btbValid(btbIdx) && btEntry.tag === btbTag(pc)
+      val isCond   = btEntry.isCond
+      val isJal    = btEntry.isJal
+      val isJalr   = btEntry.isJalr
+      val isReturn = btEntry.isReturn
+      val returnOk = isReturn && !rasEmpty
 
       val baseIdx =
         pc(baseBits + 1, 2) ^ Cat(pc(1), 0.U((baseBits - 1).W))
@@ -267,37 +262,14 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
         ),
       )
 
-      val btbTarget      = Mux(hit, btEntry.target, pc)
-      val btbPlus2       = Mux(hit, btEntry.targetPlus2, pcPlus2(pc))
-      val btbPlus4       = Mux(hit, btEntry.targetPlus4, pcPlus4(pc))
-      val btbAlignedNext =
-        Mux(hit, btEntry.targetAlignedNext, alignedNext(pc))
-      val directTake        = isCondBr || isJal
-      val directPlus2       = pcPlus2(directTarget)
-      val directPlus4       = pcPlus4(directTarget)
-      val directAlignedNext = alignedNext(directTarget)
-      val selectedTarget    = Mux(
-        directTake,
-        directTarget,
-        Mux(returnOk, rasTop, btbTarget),
-      )
-      io.prediction(i).taken := Mux(
-        isCondBr,
-        dirPred,
-        Mux(isJal, true.B, Mux(isJalr, returnOk || hit, false.B)),
-      )
-      io.prediction(i).target      := selectedTarget
-      io.prediction(i).targetPlus2 :=
-        Mux(directTake, directPlus2, Mux(returnOk, rasTopPlus2, btbPlus2))
-      io.prediction(i).targetPlus4 :=
-        Mux(directTake, directPlus4, Mux(returnOk, rasTopPlus4, btbPlus4))
-      io.prediction(i).targetAlignedNext :=
-        Mux(
-          directTake,
-          directAlignedNext,
-          Mux(returnOk, rasTopAlignedNext, btbAlignedNext),
-        )
-      io.prediction(i).bhtIndex := histHash(pc) ^ ghr
+      val target = Mux(returnOk, rasTop, Mux(hit, btEntry.target, pc))
+      io.prediction(i).taken :=
+        hit && (!isCond || dirPred)
+      io.prediction(i).target            := target
+      io.prediction(i).targetPlus2       := pcPlus2(target)
+      io.prediction(i).targetPlus4       := pcPlus4(target)
+      io.prediction(i).targetAlignedNext := alignedNext(target)
+      io.prediction(i).bhtIndex          := histHash(pc) ^ ghr
     }
 
     // Return-address stack update from early fetch classification.
@@ -353,19 +325,29 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     val btbUpdValid  = RegInit(false.B)
     val btbUpdPc     = RegInit(0.U(32.W))
     val btbUpdTarget = RegInit(0.U(32.W))
-    btbUpdValid := io.update.valid && io.update.bits.isIndirect
-    when(io.update.valid && io.update.bits.isIndirect) {
+    val btbUpdIsCond = RegInit(false.B)
+    val btbUpdIsJal  = RegInit(false.B)
+    val btbUpdIsJalr = RegInit(false.B)
+    val btbUpdIsRet  = RegInit(false.B)
+    btbUpdValid := io.update.valid
+    when(io.update.valid) {
       btbUpdPc     := io.update.bits.pc
       btbUpdTarget := io.update.bits.target
+      btbUpdIsCond := io.update.bits.isBranch
+      btbUpdIsJal  :=
+        !io.update.bits.isBranch && !io.update.bits.isIndirect
+      btbUpdIsJalr := io.update.bits.isIndirect
+      btbUpdIsRet  := io.update.bits.isReturn
     }
     when(btbUpdValid) {
       val writeIdx  = btbIndex(btbUpdPc)
       val writeData = Wire(new BtbEntry)
-      writeData.tag               := btbTag(btbUpdPc)
-      writeData.target            := btbUpdTarget
-      writeData.targetPlus2       := pcPlus2(btbUpdTarget)
-      writeData.targetPlus4       := pcPlus4(btbUpdTarget)
-      writeData.targetAlignedNext := alignedNext(btbUpdTarget)
+      writeData.tag      := btbTag(btbUpdPc)
+      writeData.target   := btbUpdTarget
+      writeData.isCond   := btbUpdIsCond
+      writeData.isJal    := btbUpdIsJal
+      writeData.isJalr   := btbUpdIsJalr
+      writeData.isReturn := btbUpdIsRet
       btb.write(writeIdx, writeData)
       btbValid(writeIdx) := true.B
     }

@@ -49,7 +49,7 @@ case class HamshotParameter(
 }
 
 case class TargetBufferParameters(
-    val Depth: Int = 64,
+    val Depth: Int = 256,
 ) {
   require(
     Depth >= 2 && (Depth & (Depth - 1)) == 0,
