@@ -5,14 +5,17 @@ import chisel3.util._
 import hamshot.HamshotParameter
 
 class BpuQuery extends Bundle {
-  val pc   = UInt(32.W)
-  val inst = UInt(32.W)
+  val pc     = UInt(32.W)
+  val pcAlt  = UInt(32.W)
+  val useAlt = Bool()
+  val inst   = UInt(32.W)
 }
 
 class BpuPrediction(implicit p: HamshotParameter) extends Bundle {
-  val taken    = Bool()
-  val target   = UInt(32.W)
-  val bhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
+  val taken      = Bool()
+  val target     = UInt(32.W)
+  val targetNext = UInt(32.W)
+  val bhtIndex   = UInt(p.Branch.Gshare.GhrWidth.W)
 }
 
 class BpuUpdate(implicit p: HamshotParameter) extends Bundle {
@@ -234,57 +237,85 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
 
     for (i <- 0 until 2) {
       val pc       = io.query(i).pc
+      val pcAlt    = io.query(i).pcAlt
+      val useAlt   = io.query(i).useAlt
       val inst     = io.query(i).inst
-      val btbIdx   = btbIndex(pc)
+      val pcSel    = if (i == 1) Mux(useAlt, pcAlt, pc) else pc
+      val btbIdx   = btbIndex(pcSel)
       val btEntry  = btb.read(btbIdx)
-      val hit      = btbValid(btbIdx) && btEntry.tag === btbTag(pc)
+      val hit      = btbValid(btbIdx) && btEntry.tag === btbTag(pcSel)
       val isCondBr = inst(6, 0) === "b1100011".U
       val isJal    = inst(6, 0) === "b1101111".U
       val isJalr   = inst(6, 0) === "b1100111".U
       val isReturn = isJalr &&
         (inst(19, 15) === 1.U || inst(19, 15) === 5.U)
-      val returnOk     = isReturn && !rasEmpty
-      val directTarget = Mux(
-        isCondBr,
-        pc + branchImm(inst),
-        pc + jalImm(inst),
-      )
+      val returnOk   = isReturn && !rasEmpty
+      val condImm    = branchImm(inst)
+      val jalImmV    = jalImm(inst)
+      val immSel     = Mux(isCondBr, condImm, jalImmV)
+      val pcSelPlus8 =
+        if (i == 1) Mux(useAlt, pcAlt + 8.U, pc + 8.U)
+        else pc + 8.U
+      val directTarget   = pcSel + immSel
+      val directNextBase = pcSelPlus8 + immSel
+      val directNext     = Cat(directNextBase(31, 3), 0.U(3.W))
 
       val baseIdx =
-        pc(baseBits + 1, 2) ^ Cat(pc(1), 0.U((baseBits - 1).W))
+        pcSel(baseBits + 1, 2) ^ Cat(pcSel(1), 0.U((baseBits - 1).W))
       val baseVal  = baseBht.read(baseIdx) ^ initCnt
       val basePred = baseVal(gshareParam.RecordWidth - 1)
 
-      val idx0    = tageIndex(pc, ghr, tageHist(0))
-      val idx1    = tageIndex(pc, ghr, tageHist(1))
-      val tg0     = tageTagOf(pc, ghr, tageHist(0))
-      val tg1     = tageTagOf(pc, ghr, tageHist(1))
+      // For the second fetch slot the instruction length is known only from
+      // the first instruction's low bits. Preselect the TAGE hash/LUT address
+      // so the length mux sits after the XOR hashing instead of before it.
+      val (idx0, idx1, tg0, tg1) =
+        if (i == 1) {
+          val idx0A = tageIndex(pc, ghr, tageHist(0))
+          val idx1A = tageIndex(pc, ghr, tageHist(1))
+          val tg0A  = tageTagOf(pc, ghr, tageHist(0))
+          val tg1A  = tageTagOf(pc, ghr, tageHist(1))
+          val idx0B = tageIndex(pcAlt, ghr, tageHist(0))
+          val idx1B = tageIndex(pcAlt, ghr, tageHist(1))
+          val tg0B  = tageTagOf(pcAlt, ghr, tageHist(0))
+          val tg1B  = tageTagOf(pcAlt, ghr, tageHist(1))
+          (
+            Mux(useAlt, idx0B, idx0A),
+            Mux(useAlt, idx1B, idx1A),
+            Mux(useAlt, tg0B, tg0A),
+            Mux(useAlt, tg1B, tg1A),
+          )
+        } else {
+          (
+            tageIndex(pc, ghr, tageHist(0)),
+            tageIndex(pc, ghr, tageHist(1)),
+            tageTagOf(pc, ghr, tageHist(0)),
+            tageTagOf(pc, ghr, tageHist(1)),
+          )
+        }
       val qEntry0 = tageMem(0).read(idx0)
       val qEntry1 = tageMem(1).read(idx1)
       val m0      = qEntry0.valid && qEntry0.tag === tg0
       val m1      = qEntry1.valid && qEntry1.tag === tg1
-      val dirPred = Mux(
-        m1,
-        qEntry1.ctr(tageCw - 1),
-        Mux(
-          m0,
-          qEntry0.ctr(tageCw - 1),
-          basePred,
-        ),
-      )
+      val dirPred = (m1 && qEntry1.ctr(tageCw - 1)) ||
+        (!m1 && m0 && qEntry0.ctr(tageCw - 1)) ||
+        (!m1 && !m0 && basePred)
+      val nonCondTaken = isJal || (isJalr && (returnOk || hit))
 
-      val btbTarget = Mux(hit, btEntry.target, pc)
-      io.prediction(i).taken := Mux(
-        isCondBr,
-        dirPred,
-        Mux(isJal, true.B, Mux(isJalr, returnOk || hit, false.B)),
-      )
+      val btbTarget     = Mux(hit, btEntry.target, pcSel)
+      val btbTargetNext = Cat((btbTarget + 8.U)(31, 3), 0.U(3.W))
+      val rasTopNext    = Cat((rasTop + 8.U)(31, 3), 0.U(3.W))
+      io.prediction(i).taken  := Mux(isCondBr, dirPred, nonCondTaken)
       io.prediction(i).target := Mux(
         isCondBr || isJal,
         directTarget,
         Mux(returnOk, rasTop, btbTarget),
       )
-      io.prediction(i).bhtIndex := histHash(pc) ^ ghr
+      io.prediction(i).targetNext := Mux(
+        isCondBr || isJal,
+        directNext,
+        Mux(returnOk, rasTopNext, btbTargetNext),
+      )
+      io.prediction(i).bhtIndex := histHash(pcSel) ^ ghr
     }
 
     // Return-address stack update from early fetch classification.
@@ -345,15 +376,21 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       btbValid(writeIdx) := true.B
     }
 
-    // Commit-order TAGE training. Two conditional branches can retire in the
-    // same cycle; a two-entry pending queue preserves both updates while
-    // keeping a single training write port on the base and tagged tables.
-    val in0V   = io.bhtUpdate(0).valid && io.bhtUpdate(0).bits.isBranch
-    val in1V   = io.bhtUpdate(1).valid && io.bhtUpdate(1).bits.isBranch
+    // Commit-order TAGE training. Register the commit training request first
+    // to keep the commit path out of the table read/write path; a two-entry
+    // pending queue preserves both updates when two branches retire together.
+    val bhtUpdateQ = RegInit(
+      VecInit(
+        Seq.fill(2)(0.U.asTypeOf(Valid(new BpuBhtUpdate))),
+      ),
+    )
+    bhtUpdateQ := io.bhtUpdate
+    val in0V   = bhtUpdateQ(0).valid && bhtUpdateQ(0).bits.isBranch
+    val in1V   = bhtUpdateQ(1).valid && bhtUpdateQ(1).bits.isBranch
     val c0V    = in0V || in1V
-    val c0Bits = Mux(in0V, io.bhtUpdate(0).bits, io.bhtUpdate(1).bits)
+    val c0Bits = Mux(in0V, bhtUpdateQ(0).bits, bhtUpdateQ(1).bits)
     val c1V    = in0V && in1V
-    val c1Bits = io.bhtUpdate(1).bits
+    val c1Bits = bhtUpdateQ(1).bits
 
     val qCount    = RegInit(0.U(2.W))
     val q0        = RegInit(0.U.asTypeOf(new BpuBhtUpdate))
@@ -509,10 +546,11 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     ghr := Mux(io.recover.valid, ghrRecovered, ghrAfter1)
   } else {
     for (i <- 0 until 2) {
-      io.prediction(i).taken    := false.B
-      io.prediction(i).target   := io.query(i).pc
-      io.prediction(i).bhtIndex := 0.U
-      io.rasCheckpoint(i)       := 0.U
+      io.prediction(i).taken      := false.B
+      io.prediction(i).target     := io.query(i).pc
+      io.prediction(i).targetNext := io.query(i).pc
+      io.prediction(i).bhtIndex   := 0.U
+      io.rasCheckpoint(i)         := 0.U
     }
   }
 }

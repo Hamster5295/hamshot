@@ -16,7 +16,9 @@ class MduResp(implicit p: HamshotParameter) extends Bundle {
 
 class MduIO(implicit p: HamshotParameter) extends Bundle {
   val req           = Flipped(Decoupled(new MduReq))
+  val mulReq        = Flipped(Decoupled(new MduReq))
   val resp          = Decoupled(new MduResp)
+  val respSoon      = Output(Bool())
   val mulFastResult = Output(UInt(p.XLEN.W))
 }
 
@@ -43,26 +45,38 @@ class Mdu(implicit p: HamshotParameter) extends Module {
   val negRReg      = RegInit(false.B)
   val respValid    = RegInit(false.B)
   val respData     = RegInit(0.U(xlen.W))
+  val mulA         = RegInit(0.U(xlen.W))
+  val mulB         = RegInit(0.U(xlen.W))
+  val mulOp        = RegInit(0.U(3.W))
 
   io.req.ready        := !busy && !respValid
+  io.mulReq.ready     := true.B
   io.resp.valid       := respValid
   io.resp.bits.result := respData
+
+  when(io.mulReq.valid && io.mulReq.ready) {
+    mulA  := io.mulReq.bits.a
+    mulB  := io.mulReq.bits.b
+    mulOp := io.mulReq.bits.op
+  }
 
   val a  = io.req.bits.a
   val b  = io.req.bits.b
   val op = io.req.bits.op
 
-  val prodSS      = (a.asSInt * b.asSInt)(2 * xlen - 1, 0)
+  val prodSS      = (mulA.asSInt * mulB.asSInt)(2 * xlen - 1, 0)
   val mulLow      = prodSS(xlen - 1, 0).asUInt
   val mulHiSigned = prodSS(2 * xlen - 1, xlen).asUInt
-  val aNeg        = a(xlen - 1)
-  val bNeg        = b(xlen - 1)
-  val mulHiSU     = mulHiSigned + Mux(bNeg, a, 0.U(xlen.W))
-  val mulHiUU     = mulHiSigned +
-    Mux(aNeg, b, 0.U(xlen.W)) + Mux(bNeg, a, 0.U(xlen.W))
+  val aNeg        = mulA(xlen - 1)
+  val bNeg        = mulB(xlen - 1)
+  val corrSU      = Mux(bNeg, mulA, 0.U(xlen.W))
+  val corrUU      = Mux(aNeg, mulB, 0.U(xlen.W)) +
+    Mux(bNeg, mulA, 0.U(xlen.W))
+  val mulHiSU = mulHiSigned + corrSU
+  val mulHiUU = mulHiSigned + corrUU
 
   val mulResult = WireDefault(0.U(xlen.W))
-  switch(op) {
+  switch(mulOp) {
     is(0.U)(mulResult := mulLow)
     is(1.U)(mulResult := mulHiSigned)
     is(2.U)(mulResult := mulHiSU)
@@ -81,6 +95,9 @@ class Mdu(implicit p: HamshotParameter) extends Module {
   val minSigned = (BigInt(1) << (xlen - 1)).U(xlen.W)
   val allOnes   = ((BigInt(1) << xlen) - 1).U(xlen.W)
   val overflow  = isSigned && (a === minSigned) && (b === allOnes)
+  io.respSoon :=
+    (io.req.valid && io.req.ready && (op < 4.U || divZero || overflow)) ||
+      (busy && count === (xlen - 1).U)
 
   when(io.resp.valid && io.resp.ready) {
     respValid := false.B

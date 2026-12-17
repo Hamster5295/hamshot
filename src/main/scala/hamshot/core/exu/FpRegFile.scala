@@ -14,16 +14,19 @@ class FpRegFileIO(implicit p: HamshotParameter) extends Bundle {
 
 /**
   * Dual-commit floating-point register file.
-  * Reads are combinational. Writes occur on the rising clock edge; port 1 has
+  * Reads are asynchronous with the addresses registered internally, matching
+  * the one-cycle issue-stage read timing. Writes occur on the rising clock edge; port 1 has
   * priority when both write ports target the same register. f0 is writable.
   */
 class FpRegFile(implicit p: HamshotParameter) extends Module {
   val io = IO(new FpRegFileIO)
 
-  val regs = RegInit(VecInit(Seq.fill(32)(0.U(p.XLEN.W))))
+  val regs      = RegInit(VecInit(Seq.fill(32)(0.U(p.XLEN.W))))
+  val readAddrQ = RegInit(VecInit(Seq.fill(6)(0.U(5.W))))
+  readAddrQ := io.readAddr
 
   for (i <- 0 until 6) {
-    io.readData(i) := regs(io.readAddr(i))
+    io.readData(i) := regs(readAddrQ(i))
   }
 
   io.regs := regs

@@ -10,10 +10,13 @@ class RegWrite(implicit p: HamshotParameter) extends Bundle {
 }
 
 class RegFileIO(implicit p: HamshotParameter) extends Bundle {
-  val readAddr = Vec(4, Input(UInt(p.XRegAddrWidth.W)))
-  val readData = Vec(4, Output(UInt(p.XLEN.W)))
-  val write    = Vec(2, Input(Valid(new RegWrite)))
-  val regs     = Output(Vec(1 << p.XRegAddrWidth, UInt(p.XLEN.W)))
+  val readAddr     = Vec(4, Input(UInt(p.XRegAddrWidth.W)))
+  val readData     = Vec(4, Output(UInt(p.XLEN.W)))
+  val readHold     = Input(Bool())
+  val archReadAddr = Input(UInt(p.XRegAddrWidth.W))
+  val archReadData = Output(UInt(p.XLEN.W))
+  val write        = Vec(2, Input(Valid(new RegWrite)))
+  val regs         = Output(Vec(1 << p.XRegAddrWidth, UInt(p.XLEN.W)))
 }
 
 /**
@@ -41,13 +44,14 @@ class RegFile(implicit p: HamshotParameter) extends Module {
   val readAddrQ =
     RegInit(VecInit(Seq.fill(4)(0.U(p.XRegAddrWidth.W))))
 
-  readAddrQ := io.readAddr
+  when(!io.readHold) {
+    readAddrQ := io.readAddr
+  }
 
-  for (i <- 0 until 4) {
-    val addr = readAddrQ(i)
-    val d0   = bank0.read(addr)
-    val d1   = bank1.read(addr)
-    io.readData(i) := Mux(
+  def readValue(addr: UInt): UInt = {
+    val d0 = bank0.read(addr)
+    val d1 = bank1.read(addr)
+    Mux(
       addr === 0.U,
       0.U,
       Mux(
@@ -57,6 +61,11 @@ class RegFile(implicit p: HamshotParameter) extends Module {
       ),
     )
   }
+
+  for (i <- 0 until 4) {
+    io.readData(i) := readValue(readAddrQ(i))
+  }
+  io.archReadData := readValue(io.archReadAddr)
 
   when(io.write(0).valid && io.write(0).bits.addr =/= 0.U) {
     bank0.write(io.write(0).bits.addr, io.write(0).bits.data)

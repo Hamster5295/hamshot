@@ -4,10 +4,10 @@ import chisel3._
 import chisel3.util._
 import hamshot.FetchPort
 import hamshot.HamshotParameter
+import hamshot.core.rob.AllocEntry
 import hamshot.core.rob.Completion
 import hamshot.core.rob.RatEntry
 import hamshot.core.rob.RobConfig
-import hamshot.core.rob.RobEntry
 import hamshot.core.rob.SourceInfo
 import hamshot.isa.DecodeInfo
 import hamshot.isa.OpClass
@@ -17,18 +17,14 @@ import hamshot.isa.TrapCause
 class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val imem = new FetchPort
 
-  val robEntries      = Input(Vec(RobConfig.Depth, new RobEntry))
   val ratView         = Input(Vec(32, new RatEntry))
   val fratView        = Input(Vec(32, new RatEntry))
+  val robDone         = Input(Vec(RobConfig.Depth, Bool()))
   val head            = Input(UInt(RobConfig.IdxWidth.W))
   val tail            = Input(UInt(RobConfig.IdxWidth.W))
   val count           = Input(UInt(RobConfig.CountWidth.W))
   val serializeActive = Input(Bool())
-
-  val intReadAddr = Output(Vec(4, UInt(5.W)))
-  val fpReadAddr  = Output(Vec(6, UInt(5.W)))
-  val intReadData = Input(Vec(4, UInt(32.W)))
-  val fpReadData  = Input(Vec(6, UInt(32.W)))
+  val headNextPc      = Input(UInt(32.W))
 
   val csrMstatusFS = Input(UInt(2.W))
   val csrFrm       = Input(UInt(3.W))
@@ -51,8 +47,8 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val disp1       = Output(Bool())
   val disp2       = Output(Bool())
   val firstSerial = Output(Bool())
-  val allocEntry0 = Output(new RobEntry)
-  val allocEntry1 = Output(new RobEntry)
+  val allocEntry0 = Output(new AllocEntry)
+  val allocEntry1 = Output(new AllocEntry)
   val allocCount  = Output(UInt(2.W))
 
   val stallFetchEmpty = Output(Bool())
@@ -88,8 +84,6 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   bpu.io.recover             := io.bpuRecover
   io.imem <> fetchUnit.io.imem
 
-  val headEntry = io.robEntries(io.head)
-
   def usesFpState(info: DecodeInfo): Bool =
     info.opClass === OpClass.fp || info.writeFpRd ||
       info.useFpRs1 || info.useFpRs2 || info.useFpRs3
@@ -115,106 +109,63 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   def resolveSource(
       use:        Bool,
       addr:       UInt,
-      regData:    UInt,
+      map:        RatEntry,
       bypassEn:   Bool = false.B,
       bypassAddr: UInt = 0.U,
       bypassTag:  UInt = 0.U,
   ): SourceInfo = {
-    val src      = Wire(new SourceInfo)
-    val mapId    = Wire(UInt(RobConfig.IdxWidth.W))
-    val mapValid = Wire(Bool())
-    val robDone  = Wire(Bool())
-    val robValue = Wire(UInt(32.W))
-    val map      = Wire(new RatEntry)
-    map      := io.ratView(addr)
-    mapId    := map.id
-    mapValid := map.valid
-    dontTouch(mapId)
-    val robEntry = io.robEntries(mapId)
-    robDone   := robEntry.done
-    robValue  := robEntry.result
-    src.ready := true.B
-    src.value := regData
-    src.tag   := 0.U
+    val src = Wire(new SourceInfo)
+    src.ready  := true.B
+    src.mapped := false.B
+    src.tag    := 0.U
     when(use) {
-      src.tag := mapId
-      when(mapValid) {
-        src.ready := false.B
-        src.value := 0.U
-        when(robDone) {
-          src.ready := true.B
-          src.value := robValue
-        }
+      when(map.valid) {
+        src.mapped := true.B
+        src.ready  := io.robDone(map.id)
+        src.tag    := map.id
       }
       when(bypassEn && addr === bypassAddr) {
-        src.ready := false.B
-        src.value := 0.U
-        src.tag   := bypassTag
+        src.ready  := false.B
+        src.mapped := true.B
+        src.tag    := bypassTag
       }
     }
     src
   }
+
+  def resolveIntSource(
+      use:        Bool,
+      addr:       UInt,
+      bypassEn:   Bool = false.B,
+      bypassAddr: UInt = 0.U,
+      bypassTag:  UInt = 0.U,
+  ): SourceInfo =
+    resolveSource(use, addr, io.ratView(addr), bypassEn, bypassAddr, bypassTag)
 
   def resolveFpSource(
       use:        Bool,
       addr:       UInt,
-      regData:    UInt,
       bypassEn:   Bool = false.B,
       bypassAddr: UInt = 0.U,
       bypassTag:  UInt = 0.U,
-  ): SourceInfo = {
-    val src      = Wire(new SourceInfo)
-    val mapId    = Wire(UInt(RobConfig.IdxWidth.W))
-    val mapValid = Wire(Bool())
-    val robDone  = Wire(Bool())
-    val robValue = Wire(UInt(32.W))
-    val map      = Wire(new RatEntry)
-    map      := io.fratView(addr)
-    mapId    := map.id
-    mapValid := map.valid
-    dontTouch(mapId)
-    val robEntry = io.robEntries(mapId)
-    robDone   := robEntry.done
-    robValue  := robEntry.result
-    src.ready := true.B
-    src.value := regData
-    src.tag   := 0.U
-    when(use) {
-      src.tag := mapId
-      when(mapValid) {
-        src.ready := false.B
-        src.value := 0.U
-        when(robDone) {
-          src.ready := true.B
-          src.value := robValue
-        }
-      }
-      when(bypassEn && addr === bypassAddr) {
-        src.ready := false.B
-        src.value := 0.U
-        src.tag   := bypassTag
-      }
-    }
-    src
-  }
+  ): SourceInfo =
+    resolveSource(use, addr, io.fratView(addr), bypassEn, bypassAddr, bypassTag)
 
   val slot0IntBypass = di0.writeRd && di0.rd =/= 0.U
   val slot0FpBypass  = di0.writeFpRd && di0.rd =/= 0.U
 
-  val src1_0 = resolveSource(di0.useRs1, di0.rs1, io.intReadData(0))
-  val src2_0 = resolveSource(di0.useRs2, di0.rs2, io.intReadData(1))
-  val src1_1 = resolveSource(
+  val src1_0 = resolveIntSource(di0.useRs1, di0.rs1)
+  val src2_0 = resolveIntSource(di0.useRs2, di0.rs2)
+  val src1_1 = resolveIntSource(
     di1.useRs1,
     di1.rs1,
-    io.intReadData(2),
     slot0IntBypass,
     di0.rd,
     io.tail,
   )
-  val src2_1 = resolveSource(
+  val src2_1 = resolveIntSource(
     di1.useRs2,
     di1.rs2,
-    io.intReadData(3),
     slot0IntBypass,
     di0.rd,
     io.tail,
@@ -227,13 +178,12 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val fpSrc2_1 = WireDefault(0.U.asTypeOf(new SourceInfo))
   val fpSrc3_1 = WireDefault(0.U.asTypeOf(new SourceInfo))
   if (p.ExtF) {
-    fpSrc1_0 := resolveFpSource(di0.useFpRs1, di0.rs1, io.fpReadData(0))
-    fpSrc2_0 := resolveFpSource(di0.useFpRs2, di0.rs2, io.fpReadData(1))
-    fpSrc3_0 := resolveFpSource(di0.useFpRs3, di0.rs3, io.fpReadData(2))
+    fpSrc1_0 := resolveFpSource(di0.useFpRs1, di0.rs1)
+    fpSrc2_0 := resolveFpSource(di0.useFpRs2, di0.rs2)
+    fpSrc3_0 := resolveFpSource(di0.useFpRs3, di0.rs3)
     fpSrc1_1 := resolveFpSource(
       di1.useFpRs1,
       di1.rs1,
-      io.fpReadData(3),
       slot0FpBypass,
       di0.rd,
       io.tail,
@@ -241,7 +191,6 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     fpSrc2_1 := resolveFpSource(
       di1.useFpRs2,
       di1.rs2,
-      io.fpReadData(4),
       slot0FpBypass,
       di0.rd,
       io.tail,
@@ -249,7 +198,6 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     fpSrc3_1 := resolveFpSource(
       di1.useFpRs3,
       di1.rs3,
-      io.fpReadData(5),
       slot0FpBypass,
       di0.rd,
       io.tail,
@@ -328,7 +276,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     Mux(
       io.branchFlush,
       io.branchFlushTarget,
-      Mux(io.fenceiExec, headEntry.pc + headEntry.len, io.mretPc),
+      Mux(io.fenceiExec, io.headNextPc, io.mretPc),
     ),
   )
 
@@ -361,35 +309,19 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   dispSlots(0) := nextSlot0
   dispSlots(1) := nextSlot1
 
-  // Integer register file reads take one cycle: issue the addresses for the
-  // slots that will be at the dispatch head next cycle.
-  io.intReadAddr(0) := nextSlot0.fetch.inst(19, 15)
-  io.intReadAddr(1) := nextSlot0.fetch.inst(24, 20)
-  io.intReadAddr(2) := nextSlot1.fetch.inst(19, 15)
-  io.intReadAddr(3) := nextSlot1.fetch.inst(24, 20)
+  val entry0 = WireDefault(0.U.asTypeOf(new AllocEntry))
+  entry0.pc   := f0.pc
+  entry0.inst := (if (p.Sim) f0.inst else 0.U(32.W))
+  entry0.len  := f0.len
+  entry0.info := di0
 
-  // Floating-point register file reads remain combinational and track the
-  // current dispatch slots.
-  if (p.ExtF) {
-    io.fpReadAddr(0) := di0.rs1
-    io.fpReadAddr(1) := di0.rs2
-    io.fpReadAddr(2) := di0.rs3
-    io.fpReadAddr(3) := di1.rs1
-    io.fpReadAddr(4) := di1.rs2
-    io.fpReadAddr(5) := di1.rs3
-  } else {
-    io.fpReadAddr := 0.U.asTypeOf(Vec(6, UInt(5.W)))
-  }
+  entry0.src1Ready  := src1_0.ready
+  entry0.src2Ready  := src2_0.ready
+  entry0.src1Mapped := src1_0.mapped
+  entry0.src2Mapped := src2_0.mapped
+  entry0.src1Tag    := src1_0.tag
+  entry0.src2Tag    := src2_0.tag
 
-  val entry0 = WireDefault(0.U.asTypeOf(new RobEntry))
-  entry0.valid     := true.B
-  entry0.done      := false.B
-  entry0.pc        := f0.pc
-  entry0.inst      := (if (p.Sim) f0.inst else 0.U(32.W))
-  entry0.len       := f0.len
-  entry0.info      := di0
-  entry0.src1Ready := src1_0.ready
-  entry0.src2Ready := src2_0.ready
   val initialTval = Mux(
     f0.fault,
     f0.pc,
@@ -399,27 +331,24 @@ class Frontend(implicit p: HamshotParameter) extends Module {
       rawInst(f0),
     ),
   )
-  entry0.src1Val     := src1_0.value
-  entry0.result      := initialTval
-  entry0.src2Val     := src2_0.value
-  entry0.src1Tag     := src1_0.tag
-  entry0.src2Tag     := src2_0.tag
-  entry0.fpSrc1Ready := fpSrc1_0.ready
-  entry0.fpSrc2Ready := fpSrc2_0.ready
-  entry0.fpSrc3Ready := fpSrc3_0.ready
-  entry0.fpSrc1Val   := fpSrc1_0.value
-  entry0.fpSrc2Val   := fpSrc2_0.value
-  entry0.fpSrc3Val   := fpSrc3_0.value
-  entry0.fpSrc1Tag   := fpSrc1_0.tag
-  entry0.fpSrc2Tag   := fpSrc2_0.tag
-  entry0.fpSrc3Tag   := fpSrc3_0.tag
-  entry0.predTaken   := f0.predTaken
-  entry0.targetAddr  :=
+
+  entry0.fpSrc1Ready  := fpSrc1_0.ready
+  entry0.fpSrc2Ready  := fpSrc2_0.ready
+  entry0.fpSrc3Ready  := fpSrc3_0.ready
+  entry0.fpSrc1Mapped := fpSrc1_0.mapped
+  entry0.fpSrc2Mapped := fpSrc2_0.mapped
+  entry0.fpSrc3Mapped := fpSrc3_0.mapped
+  entry0.fpSrc1Tag    := fpSrc1_0.tag
+  entry0.fpSrc2Tag    := fpSrc2_0.tag
+  entry0.fpSrc3Tag    := fpSrc3_0.tag
+  entry0.predTaken    := f0.predTaken
+  entry0.predTarget   :=
     Mux(di0.opClass === OpClass.csr, rawInst(f0), f0.predTarget)
-  entry0.predBhtIndex := f0.predBhtIndex
-  entry0.predRasPtr   := f0.predRasPtr
-  entry0.exc          := firstExc
-  entry0.cause        := Mux(
+  entry0.predBhtIndex  := f0.predBhtIndex
+  entry0.predRasPtr    := f0.predRasPtr
+  entry0.exc           := firstExc
+  entry0.initialResult := initialTval
+  entry0.cause         := Mux(
     f0.fault,
     TrapCause.InstructionAccessFault.U,
     Mux(
@@ -433,29 +362,30 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     ),
   )
 
-  val entry1 = WireDefault(0.U.asTypeOf(new RobEntry))
-  entry1.valid       := true.B
-  entry1.pc          := f1.pc
-  entry1.inst        := (if (p.Sim) f1.inst else 0.U(32.W))
-  entry1.len         := f1.len
-  entry1.info        := di1
-  entry1.src1Ready   := src1_1.ready
-  entry1.src2Ready   := src2_1.ready
-  entry1.src1Val     := src1_1.value
-  entry1.src2Val     := src2_1.value
-  entry1.src1Tag     := src1_1.tag
-  entry1.src2Tag     := src2_1.tag
-  entry1.fpSrc1Ready := fpSrc1_1.ready
-  entry1.fpSrc2Ready := fpSrc2_1.ready
-  entry1.fpSrc3Ready := fpSrc3_1.ready
-  entry1.fpSrc1Val   := fpSrc1_1.value
-  entry1.fpSrc2Val   := fpSrc2_1.value
-  entry1.fpSrc3Val   := fpSrc3_1.value
-  entry1.fpSrc1Tag   := fpSrc1_1.tag
-  entry1.fpSrc2Tag   := fpSrc2_1.tag
-  entry1.fpSrc3Tag   := fpSrc3_1.tag
-  entry1.predTaken   := f1.predTaken
-  entry1.targetAddr  :=
+  val entry1 = WireDefault(0.U.asTypeOf(new AllocEntry))
+  entry1.pc   := f1.pc
+  entry1.inst := (if (p.Sim) f1.inst else 0.U(32.W))
+  entry1.len  := f1.len
+  entry1.info := di1
+
+  entry1.src1Ready  := src1_1.ready
+  entry1.src2Ready  := src2_1.ready
+  entry1.src1Mapped := src1_1.mapped
+  entry1.src2Mapped := src2_1.mapped
+  entry1.src1Tag    := src1_1.tag
+  entry1.src2Tag    := src2_1.tag
+
+  entry1.fpSrc1Ready  := fpSrc1_1.ready
+  entry1.fpSrc2Ready  := fpSrc2_1.ready
+  entry1.fpSrc3Ready  := fpSrc3_1.ready
+  entry1.fpSrc1Mapped := fpSrc1_1.mapped
+  entry1.fpSrc2Mapped := fpSrc2_1.mapped
+  entry1.fpSrc3Mapped := fpSrc3_1.mapped
+  entry1.fpSrc1Tag    := fpSrc1_1.tag
+  entry1.fpSrc2Tag    := fpSrc2_1.tag
+  entry1.fpSrc3Tag    := fpSrc3_1.tag
+  entry1.predTaken    := f1.predTaken
+  entry1.predTarget   :=
     Mux(di1.opClass === OpClass.csr, rawInst(f1), f1.predTarget)
   entry1.predBhtIndex := f1.predBhtIndex
   entry1.predRasPtr   := f1.predRasPtr

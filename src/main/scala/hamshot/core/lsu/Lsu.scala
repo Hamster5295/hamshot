@@ -39,13 +39,11 @@ class LsuReq extends Bundle {
 }
 
 class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
-  val idx     = UInt(RobConfig.IdxWidth.W)
-  val addr    = UInt(32.W)
-  val eff     = UInt(32.W)
-  val fwdData = UInt(32.W)
-  val fwdMask = UInt(4.W)
-  val nextPc  = UInt(32.W)
-  val funct3  = UInt(3.W)
+  val idx    = UInt(RobConfig.IdxWidth.W)
+  val addr   = UInt(32.W)
+  val eff    = UInt(32.W)
+  val nextPc = UInt(32.W)
+  val funct3 = UInt(3.W)
 }
 
 class LsuIO(implicit p: HamshotParameter) extends Bundle {
@@ -62,13 +60,15 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val trapValid   = Input(Bool())
   val branchFlush = Input(Bool())
 
-  val comp       = Output(new Completion)
-  val sync       = Output(new LsuSync)
-  val bypassHit  = Output(Bool())
-  val bypassData = Output(UInt(32.W))
-  val lateValid  = Output(Bool())
-  val lateIdx    = Output(UInt(RobConfig.IdxWidth.W))
-  val lateData   = Output(UInt(32.W))
+  val comp             = Output(new Completion)
+  val sync             = Output(new LsuSync)
+  val loadWakeBpValid  = Output(Bool())
+  val loadWakeBpIdx    = Output(UInt(RobConfig.IdxWidth.W))
+  val loadWakeMemValid = Output(Bool())
+  val loadWakeMemIdx   = Output(UInt(RobConfig.IdxWidth.W))
+  val loadDoneValid    = Output(Bool())
+  val loadDoneIdx      = Output(UInt(RobConfig.IdxWidth.W))
+  val loadDoneResult   = Output(UInt(32.W))
 
   val startValid = Output(Bool())
   val startIdx   = Output(UInt(RobConfig.IdxWidth.W))
@@ -85,40 +85,61 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /**
-  * Load/store unit: address and alignment checks, store data formatting,
-  * store-to-load forwarding scan, data-port state machine and load response
-  * assembly. It returns a single slot completion for memory operations.
+  * Load/store unit: address/alignment checks, store data formatting,
+  * store-to-load forwarding, load result pipeline and data-port state machine.
+  *
+  * Loads are split into two stages: execute computes address/alignment and a
+  * fast byte-coverage mask; the next stage performs the forwarding-data select
+  * (or bus-response merge) from registered load metadata and captures the
+  * completed result in a registered completion slot. A one-cycle lookahead mask
+  * lets dependent instructions issue before the completion register is written,
+  * preserving the original load-to-use latency.
   */
 class Lsu(implicit p: HamshotParameter) extends Module {
   val io = IO(new LsuIO)
 
-  val memIdle     = 0.U(3.W)
-  val memLoadReq  = 1.U(3.W)
-  val memLoadRsp  = 2.U(3.W)
-  val memStoReq   = 3.U(3.W)
-  val memStoRsp   = 4.U(3.W)
-  val memState    = RegInit(memIdle)
-  val memIdx      = RegInit(0.U(RobConfig.IdxWidth.W))
-  val memEffAddr  = RegInit(0.U(32.W))
-  val memNextPc   = RegInit(0.U(32.W))
-  val memFunct3   = RegInit(0.U(3.W))
-  val reqAddrReg  = RegInit(0.U(32.W))
-  val reqDataReg  = RegInit(0.U(32.W))
-  val reqStrbReg  = RegInit(0.U(4.W))
-  val reqValidOut = RegInit(false.B)
-  val reqWriteOut = RegInit(false.B)
-  val memFwdData  = RegInit(0.U(32.W))
-  val memFwdMask  = RegInit(0.U(4.W))
+  val stIdle     = RegInit(true.B)
+  val stLoadReq  = RegInit(false.B)
+  val stLoadRsp  = RegInit(false.B)
+  val stStoReq   = RegInit(false.B)
+  val stStoRsp   = RegInit(false.B)
+  val memIdx     = RegInit(0.U(RobConfig.IdxWidth.W))
+  val memIdxOh   = RegInit(0.U(RobConfig.Depth.W))
+  val memBelow   = RegInit(0.U(RobConfig.Depth.W))
+  val memEffAddr = RegInit(0.U(32.W))
+  val memNextPc  = RegInit(0.U(32.W))
+  val memFunct3  = RegInit(0.U(3.W))
+  val reqAddrReg = RegInit(0.U(32.W))
+  val reqDataReg = RegInit(0.U(32.W))
+  val reqStrbReg = RegInit(0.U(4.W))
+
+  val bpValid   = RegInit(false.B)
+  val bpIdx     = RegInit(0.U(RobConfig.IdxWidth.W))
+  val bpIdxOh   = RegInit(0.U(RobConfig.Depth.W))
+  val bpBelow   = RegInit(0.U(RobConfig.Depth.W))
+  val bpEffAddr = RegInit(0.U(32.W))
+  val bpFunct3  = RegInit(0.U(3.W))
+  val bpNextPc  = RegInit(0.U(32.W))
+
+  val ldDoneValid  = RegInit(false.B)
+  val ldDoneExc    = RegInit(false.B)
+  val ldDoneIdx    = RegInit(0.U(RobConfig.IdxWidth.W))
+  val ldDoneOh     = RegInit(0.U(RobConfig.Depth.W))
+  val ldDoneResult = RegInit(0.U(32.W))
+  val ldDoneNextPc = RegInit(0.U(32.W))
+  val ldDoneTval   = RegInit(0.U(32.W))
 
   val lqDepth   = 4
   val lqEntries = RegInit(
     VecInit(Seq.fill(lqDepth)(0.U.asTypeOf(new LoadQueueEntry))),
   )
-  val lqHead  = RegInit(0.U(2.W))
-  val lqTail  = RegInit(0.U(2.W))
-  val lqCount = RegInit(0.U(3.W))
-  val lqEmpty = lqCount === 0.U
-  val lqFull  = lqCount === lqDepth.U
+  val lqHeadPtr = RegInit(0.U(3.W))
+  val lqTailPtr = RegInit(0.U(3.W))
+  val lqHead    = lqHeadPtr(1, 0)
+  val lqTail    = lqTailPtr(1, 0)
+  val lqEmpty   = lqHeadPtr === lqTailPtr
+  val lqFull    =
+    lqHeadPtr(2) =/= lqTailPtr(2) && lqHeadPtr(1, 0) === lqTailPtr(1, 0)
 
   val e0 = io.reqEntry
 
@@ -154,94 +175,73 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val storeDataShifted = storeDataRaw << Cat(storeAddr(1, 0), 0.U(3.W))
   val storeData        = storeDataShifted(31, 0)
 
-  // Forwarding scan runs in physical ROB order: every lane has a fixed index,
-  // so no ROB-entry variable-index mux is needed. Entry age is compared
-  // against the load's age distance from head, then four 1-bit match masks are
-  // rotated into age order and priority-encoded from the newest end.
-  def rotRightConst(m: UInt, amt: Int): UInt =
-    if (amt == 0) m
-    else Cat(m(amt - 1, 0), m(RobConfig.Depth - 1, amt))
-
-  def ageRotate(m: UInt): UInt = {
-    var x = m
-    for (b <- 0 until log2Ceil(RobConfig.Depth)) {
-      val amt = 1 << b
-      x = Mux(io.head(b), rotRightConst(x, amt), x)
-    }
-    x
-  }
-
   val loadWordAddr = Cat(loadAddr(31, 2), 0.U(2.W))
-  val loadDist     = (io.reqIdx - io.head)(RobConfig.IdxWidth - 1, 0)
-  val fwdBytes     = Wire(Vec(4, UInt(8.W)))
-  val fwdBits      = Wire(Vec(4, Bool()))
-  val byteMatchP   = Wire(Vec(4, Vec(RobConfig.Depth, Bool())))
-  for (i <- 0 until RobConfig.Depth) {
-    val st   = io.storeView(i)
-    val dist = (i.U(RobConfig.IdxWidth.W) - io.head)(
-      RobConfig.IdxWidth - 1,
-      0,
+
+  def eqWord30(a: UInt, b: UInt): Bool = {
+    val chunks = (0 until 10).map(k =>
+      a(3 * k + 2, 3 * k) === b(3 * k + 2, 3 * k),
     )
-    val hit = st.valid && dist < loadDist && st.targetAddr === loadWordAddr
-    for (bi <- 0 until 4) {
-      byteMatchP(bi)(i) := hit && st.stStrb(bi)
-    }
+    val g0 = chunks.slice(0, 5).reduce(_ && _)
+    val g1 = chunks.slice(5, 10).reduce(_ && _)
+    g0 && g1
   }
+
+  def or16(xs: Seq[Bool]): Bool = {
+    val u = VecInit(xs).asUInt
+    u(5, 0).orR || u(11, 6).orR || u(15, 12).orR
+  }
+
+  // Fast execute-stage byte-coverage mask: only address/strb comparison is
+  // needed to decide whether the load is fully store-forwarded.
+  val loadDist    = (io.reqIdx - io.head)(RobConfig.IdxWidth - 1, 0)
+  val loadWordTag = loadWordAddr(31, 2)
+  val execAddrEq  = Wire(Vec(RobConfig.Depth, Bool()))
+  val execStrb    = Wire(Vec(RobConfig.Depth, UInt(4.W)))
+  for (i <- 0 until RobConfig.Depth) {
+    val st         = io.storeView(i)
+    val olderDelta = (io.reqIdx - i.U)(RobConfig.IdxWidth - 1, 0)
+    val olderOk    = st.valid && olderDelta =/= 0.U && olderDelta <= loadDist
+    execAddrEq(i) := eqWord30(st.targetAddr(31, 2), loadWordTag)
+    execStrb(i)   := Mux(olderOk, st.stStrb, 0.U(4.W))
+  }
+  val execFwdMask = Wire(Vec(4, Bool()))
   for (bi <- 0 until 4) {
-    val matchP   = byteMatchP(bi).asUInt
-    val matchAge = ageRotate(matchP)
-    val newest   = PriorityEncoder(Reverse(matchAge))
-    val phys     = wrapAdd(
-      io.head,
-      (RobConfig.Depth - 1).U(RobConfig.IdxWidth.W) - newest,
-      RobConfig.IdxWidth,
-    )
-    val byteLane = VecInit(
+    execFwdMask(bi) := or16(
       (0 until RobConfig.Depth).map(i =>
-        io.storeView(i).result(8 * bi + 7, 8 * bi),
+        execStrb(i)(bi) && execAddrEq(i),
       ),
     )
-    fwdBits(bi)  := matchP.orR
-    fwdBytes(bi) := byteLane(phys)
   }
-  val fwdData = Cat(fwdBytes(3), fwdBytes(2), fwdBytes(1), fwdBytes(0))
-  val fwdMask = Cat(fwdBits(3), fwdBits(2), fwdBits(1), fwdBits(0))
+  val execByteMask = Mux(
+    loadAddr(1, 0) === 0.U,
+    "b0001".U(4.W),
+    Mux(
+      loadAddr(1, 0) === 1.U,
+      "b0010".U(4.W),
+      Mux(loadAddr(1, 0) === 2.U, "b0100".U(4.W), "b1000".U(4.W)),
+    ),
+  )
+  val execNeedMask = Mux(
+    e0.funct3(1, 0) === 0.U,
+    execByteMask,
+    Mux(
+      e0.funct3(1, 0) === 1.U,
+      Mux(loadAddr(1), "b1100".U(4.W), "b0011".U(4.W)),
+      "b1111".U(4.W),
+    ),
+  )
+  val execFwdMiss    = (execNeedMask & ~execFwdMask.asUInt).orR
+  val execFwdCovered = !execFwdMiss
 
   val isLoad    = e0.opClass === OpClass.load
   val isStore   = e0.opClass === OpClass.store
   val loadStart = io.reqValid && isLoad && loadAligned
   val loadMisal = io.reqValid && isLoad && !loadAligned
 
-  val loadNeedMask = WireDefault("b1111".U(4.W))
-  switch(e0.funct3) {
-    is("b000".U)(loadNeedMask := ("b0001".U(4.W) << loadAddr(1, 0)))
-    is("b001".U)(loadNeedMask := ("b0011".U(4.W) << loadAddr(1, 0)))
-  }
-  val loadFwdCovered = (fwdMask & loadNeedMask) === loadNeedMask
-
-  def extractLoad(merged: UInt, eff: UInt, funct3: UInt): UInt = {
-    val shifted = merged >> Cat(eff(1, 0), 0.U(3.W))
-    val loaded  = WireDefault(shifted)
-    switch(funct3) {
-      is("b000".U)(loaded := Cat(Fill(24, shifted(7)), shifted(7, 0)))
-      is("b001".U)(loaded := Cat(Fill(16, shifted(15)), shifted(15, 0)))
-      is("b010".U)(loaded := shifted)
-      is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
-      is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
-    }
-    loaded
-  }
-
-  val loadBypassStart = loadStart && loadFwdCovered
-  val loadMissStart   = loadStart && !loadFwdCovered
-  val storeExecStart  = io.reqValid && isStore && storeAligned
-  val storeMisal      = io.reqValid && isStore && !storeAligned
-
-  val loadRespTake =
-    memState === memLoadRsp && io.dmem.resp.valid && !io.branchFlush
-  val storeRespHandshake =
-    memState === memStoRsp && io.dmem.resp.valid && !io.branchFlush
-  val storeRetire =
+  val busRespValid       = stLoadRsp && io.dmem.resp.valid
+  val loadRespTake       = busRespValid && !bpValid && !io.branchFlush
+  val storeRespHandshake = stStoRsp && io.dmem.resp.valid
+  val storeRetire        =
     storeRespHandshake && !io.dmem.resp.bits.fault && !io.trapValid
   val storeFault =
     storeRespHandshake && io.dmem.resp.bits.fault
@@ -249,36 +249,40 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   headStoreReadyReg := headStoreReadyComb && !storeRetire && !io.trapValid
 
   val storeCommitStart =
-    headStoreReady && memState === memIdle && !io.trapValid && !io.branchFlush
+    headStoreReady && stIdle && !io.trapValid && !io.branchFlush
 
-  val respDone = io.dmem.resp.valid && !io.branchFlush
+  val missCond        = execFwdMiss || storeRetire
+  val loadBypassStart = loadStart && !missCond
+  val loadMissStart   = loadStart && missCond
+  val storeExecStart  = io.reqValid && isStore && storeAligned
+  val storeMisal      = io.reqValid && isStore && !storeAligned
+
+  val respDone = io.dmem.resp.valid
   val qHead    = lqEntries(lqHead)
 
-  val idleStoreReq      = memState === memIdle && storeCommitStart
-  val idleQueuedLoadReq = memState === memIdle && !storeCommitStart &&
-    !lqEmpty && !io.trapValid
-  val idleDirectLoadReq = memState === memIdle && !storeCommitStart &&
-    lqEmpty && !io.trapValid && loadMissStart
-  val directReq =
-    idleStoreReq || idleQueuedLoadReq || idleDirectLoadReq
+  val idleStoreReq      = storeCommitStart
+  val idleQueuedLoadReq =
+    stIdle && !storeCommitStart && !lqEmpty && !io.trapValid
+  val directLoadSlot    = stIdle && !storeCommitStart && lqEmpty
+  val idleDirectLoadReq =
+    directLoadSlot && !io.trapValid && loadMissStart
+  val directReq  = idleStoreReq || idleQueuedLoadReq || idleDirectLoadReq
   val directAddr = Mux(
     idleStoreReq,
     io.headStore.targetAddr,
-    Mux(idleQueuedLoadReq, qHead.addr, Cat(loadAddr(31, 2), 0.U(2.W))),
+    Mux(idleQueuedLoadReq, qHead.addr, loadWordAddr),
   )
 
-  val lqPush           = loadMissStart && !idleDirectLoadReq && !io.trapValid
+  val lqSlotWrite      = loadStart && !io.trapValid
   val lqPop            = idleQueuedLoadReq
-  val loadCompleteNext = idleDirectLoadReq && io.dmem.req.ready
+  val loadCompleteNext = false.B
 
   val lqPushEntry = Wire(new LoadQueueEntry)
-  lqPushEntry.idx     := io.reqIdx
-  lqPushEntry.addr    := Cat(loadAddr(31, 2), 0.U(2.W))
-  lqPushEntry.eff     := loadAddr
-  lqPushEntry.fwdData := fwdData
-  lqPushEntry.fwdMask := fwdMask
-  lqPushEntry.nextPc  := e0.pc + e0.len
-  lqPushEntry.funct3  := e0.funct3
+  lqPushEntry.idx    := io.reqIdx
+  lqPushEntry.addr   := loadWordAddr
+  lqPushEntry.eff    := loadAddr
+  lqPushEntry.nextPc := e0.pc + e0.len
+  lqPushEntry.funct3 := e0.funct3
 
   val comp = WireDefault(0.U.asTypeOf(new Completion))
   val sync = WireDefault(0.U.asTypeOf(new LsuSync))
@@ -297,7 +301,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   }
   when(storeExecStart) {
     sync.valid  := true.B
-    sync.nextPc := e0.pc + e0.len
+    sync.nextPc := Cat(storeAddr(31, 2), 0.U(2.W))
     sync.store  := true.B
     sync.stAddr := Cat(storeAddr(31, 2), 0.U(2.W))
     sync.stData := storeData
@@ -305,48 +309,128 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     sync.stEff  := storeAddr
   }
 
+  // Next-stage load processing: bus response has priority over a pending
+  // bypass load; the bypass entry is held one cycle and loads are stalled if
+  // both would otherwise need the single completion slot/destination.
+  val procBusRaw   = busRespValid && !bpValid
+  val procSelValid = busRespValid || bpValid
+  val procActual   = bpValid || (busRespValid && !io.branchFlush)
+  val procIdx      = Mux(bpValid, bpIdx, memIdx)
+  val procIdxOh    = Mux(bpValid, bpIdxOh, memIdxOh)
+  val procEff      = Mux(bpValid, bpEffAddr, memEffAddr)
+  val procNextPc   = Mux(bpValid, bpNextPc, memNextPc)
+  val procWordAddr = Cat(procEff(31, 2), 0.U(2.W))
+
+  def highest16(mask: UInt): (Bool, UInt) = {
+    def h4(b: UInt): (Bool, UInt) = {
+      val any = b.orR
+      val idx = Cat(b(3) || b(2), b(3) || (!b(2) && b(1)))
+      (any, idx)
+    }
+    val g    = (0 until 4).map(k => h4(mask(4 * k + 3, 4 * k)))
+    val any  = g.map(_._1).reduce(_ || _)
+    val gidx = Cat(
+      g(3)._1 || g(2)._1,
+      g(3)._1 || (!g(2)._1 && g(1)._1),
+    )
+    val lo = VecInit(g.map(_._2))(gidx)
+    (any, Cat(gidx, lo))
+  }
+
+  def mux4x(d: Seq[UInt], sel: UInt): UInt = {
+    val lo = Mux(sel(0), d(1), d(0))
+    val hi = Mux(sel(0), d(3), d(2))
+    Mux(sel(1), hi, lo)
+  }
+
+  def storeByte(sel: UInt, bi: Int): UInt = {
+    val groups = (0 until 4).map(k =>
+      mux4x(
+        (0 until 4).map(j =>
+          io.storeView(4 * k + j).result(8 * bi + 7, 8 * bi),
+        ),
+        sel(1, 0),
+      ),
+    )
+    mux4x(groups, sel(3, 2))
+  }
+
+  // Forwarding data scan over completed stores in ROB order, driven from the
+  // registered load being processed this cycle.
+  val procLoadDist = (procIdx - io.head)(RobConfig.IdxWidth - 1, 0)
+  val procHitP     = Wire(Vec(RobConfig.Depth, Bool()))
+  val procAddrEq   = Wire(Vec(RobConfig.Depth, Bool()))
+  for (i <- 0 until RobConfig.Depth) {
+    val st         = io.storeView(i)
+    val olderDelta = (procIdx - i.U)(RobConfig.IdxWidth - 1, 0)
+    procAddrEq(i) := eqWord30(st.targetAddr(31, 2), procWordAddr(31, 2))
+    procHitP(i)   := st.valid && olderDelta =/= 0.U &&
+      olderDelta <= procLoadDist && procAddrEq(i)
+  }
+  val procFwdBits  = Wire(Vec(4, Bool()))
+  val procFwdBytes = Wire(Vec(4, UInt(8.W)))
+  val belowLoad    = Mux(bpValid, bpBelow, memBelow)
+  for (bi <- 0 until 4) {
+    val hitMask = VecInit(
+      (0 until RobConfig.Depth).map(i =>
+        procHitP(i) && io.storeView(i).stStrb(bi),
+      ),
+    ).asUInt
+    val lowHits            = hitMask & belowLoad
+    val highHits           = hitMask & ~belowLoad
+    val (lowAny, lowIdx)   = highest16(lowHits)
+    val (highAny, highIdx) = highest16(highHits)
+    val selIdx             = Mux(lowAny, lowIdx, highIdx)
+    procFwdBits(bi)  := lowAny || highAny
+    procFwdBytes(bi) := storeByte(selIdx, bi)
+  }
+  val procFwdData =
+    Cat(procFwdBytes(3), procFwdBytes(2), procFwdBytes(1), procFwdBytes(0))
+  val procFwdMask =
+    Cat(procFwdBits(3), procFwdBits(2), procFwdBits(1), procFwdBits(0))
+
   val respBytes = Wire(Vec(4, UInt(8.W)))
   for (bi <- 0 until 4) {
     respBytes(bi) := Mux(
-      memFwdMask(bi),
-      memFwdData(8 * bi + 7, 8 * bi),
+      procFwdBits(bi),
+      procFwdBytes(bi),
       io.dmem.resp.bits.rdata(8 * bi + 7, 8 * bi),
     )
   }
-  val respMerged =
-    Cat(respBytes(3), respBytes(2), respBytes(1), respBytes(0))
-  val respLoaded = extractLoad(respMerged, memEffAddr, memFunct3)
+  val respMerged = Cat(respBytes(3), respBytes(2), respBytes(1), respBytes(0))
 
-  when(loadRespTake) {
-    comp.valid  := true.B
-    comp.idx    := memIdx
-    comp.nextPc := memNextPc
-    when(io.dmem.resp.bits.fault) {
-      comp.exc   := true.B
-      comp.cause := TrapCause.LoadAccessFault.U
-      comp.tval  := memEffAddr
-    }.otherwise {
-      comp.result := respLoaded
+  def extractLoad(merged: UInt, eff: UInt, funct3: UInt): UInt = {
+    val shifted = merged >> Cat(eff(1, 0), 0.U(3.W))
+    val loaded  = WireDefault(shifted)
+    switch(funct3) {
+      is("b000".U)(loaded := Cat(Fill(24, shifted(7)), shifted(7, 0)))
+      is("b001".U)(loaded := Cat(Fill(16, shifted(15)), shifted(15, 0)))
+      is("b010".U)(loaded := shifted)
+      is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
+      is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
     }
+    loaded
   }
 
-  val bypassValue =
-    extractLoad(fwdData, loadAddr, e0.funct3)
+  val procExc    = procBusRaw && io.dmem.resp.bits.fault
+  val bpLoaded   = extractLoad(procFwdData, bpEffAddr, bpFunct3)
+  val busLoaded  = extractLoad(respMerged, memEffAddr, memFunct3)
+  val procLoaded = Mux(bpValid, bpLoaded, busLoaded)
 
-  io.comp       := comp
-  io.sync       := sync
-  io.bypassHit  := loadBypassStart
-  io.bypassData := bypassValue
-  io.lateValid  :=
-    memState === memLoadRsp && io.dmem.resp.valid &&
-      !io.dmem.resp.bits.fault
-  io.lateIdx    := memIdx
-  io.lateData   := respLoaded
-  io.startValid := loadMissStart
-  io.startIdx   := io.reqIdx
+  io.comp             := comp
+  io.sync             := sync
+  io.loadWakeBpValid  := bpValid
+  io.loadWakeBpIdx    := bpIdx
+  io.loadWakeMemValid := !bpValid && busRespValid && !io.dmem.resp.bits.fault
+  io.loadWakeMemIdx   := memIdx
+  io.loadDoneValid    := ldDoneValid && !ldDoneExc
+  io.loadDoneIdx      := ldDoneIdx
+  io.loadDoneResult   := ldDoneResult
+  io.startValid       := false.B
+  io.startIdx         := io.reqIdx
 
-  io.memIdle            := memState === memIdle
-  io.memBusy            := memState =/= memIdle
+  io.memIdle            := stIdle
+  io.memBusy            := !stIdle
   io.loadRespTake       := loadRespTake
   io.loadCompleteNext   := loadCompleteNext
   io.storeRespHandshake := storeRespHandshake
@@ -355,82 +439,136 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.storeIdx           := memIdx
   io.loadFull           := lqFull
 
-  io.dmem.req.valid      := reqValidOut || directReq
+  io.dmem.req.valid      := stLoadReq || stStoReq || directReq
   io.dmem.req.bits.write :=
-    Mux(directReq, idleStoreReq, reqWriteOut)
+    Mux(directReq, idleStoreReq, stStoReq)
   io.dmem.req.bits.addr :=
     Mux(directReq, directAddr, reqAddrReg)
   io.dmem.req.bits.wdata :=
     Mux(directReq, io.headStore.result, reqDataReg)
   io.dmem.req.bits.wstrb :=
     Mux(directReq, io.headStore.stStrb, reqStrbReg)
-  io.dmem.resp.ready := (memState === memLoadRsp || memState === memStoRsp) &&
-    !io.branchFlush
+  io.dmem.resp.ready :=
+    Mux(
+      stStoRsp,
+      true.B,
+      stLoadRsp && !bpValid && !io.branchFlush,
+    )
 
-  val nextMemState = WireDefault(memState)
-  when(io.trapValid) {
-    nextMemState := memIdle
-  }.otherwise {
-    when(memState === memIdle) {
-      when(storeCommitStart) {
-        memIdx       := io.head
-        reqAddrReg   := io.headStore.targetAddr
-        reqDataReg   := io.headStore.result
-        reqStrbReg   := io.headStore.stStrb
-        nextMemState := Mux(io.dmem.req.ready, memStoRsp, memStoReq)
-      }.elsewhen(!lqEmpty) {
-        memIdx       := qHead.idx
-        memEffAddr   := qHead.eff
-        memNextPc    := qHead.nextPc
-        memFunct3    := qHead.funct3
-        reqAddrReg   := qHead.addr
-        memFwdData   := qHead.fwdData
-        memFwdMask   := qHead.fwdMask
-        nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
-      }.elsewhen(loadMissStart) {
-        memIdx       := io.reqIdx
-        memEffAddr   := loadAddr
-        memNextPc    := e0.pc + e0.len
-        memFunct3    := e0.funct3
-        reqAddrReg   := Cat(loadAddr(31, 2), 0.U(2.W))
-        memFwdData   := fwdData
-        memFwdMask   := fwdMask
-        nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
-      }
-    }.elsewhen(memState === memLoadReq) {
-      when(io.dmem.req.ready) {
-        nextMemState := memLoadRsp
-      }
-    }.elsewhen(memState === memLoadRsp) {
-      when(respDone) {
-        nextMemState := memIdle
-      }
-    }.elsewhen(memState === memStoReq) {
-      when(io.dmem.req.ready) {
-        nextMemState := memStoRsp
-      }
-    }.elsewhen(memState === memStoRsp) {
-      when(respDone) {
-        nextMemState := memIdle
-      }
+  // Keep idle-cycle metadata muxes independent of the late load-miss
+  // decision; the selected values are unused unless a request actually starts.
+  val nextMemIdx = Mux(
+    storeCommitStart,
+    io.head,
+    Mux(!lqEmpty, qHead.idx, io.reqIdx),
+  )
+  val nextReqAddr = Mux(
+    storeCommitStart,
+    io.headStore.targetAddr,
+    Mux(!lqEmpty, qHead.addr, loadWordAddr),
+  )
+  val nextMemEffAddr = Mux(!lqEmpty, qHead.eff, loadAddr)
+  val nextMemNextPc  = Mux(!lqEmpty, qHead.nextPc, e0.pc + e0.len)
+  val nextMemFunct3  = Mux(!lqEmpty, qHead.funct3, e0.funct3)
+
+  val reqReady          = io.dmem.req.ready
+  val startStore        = stIdle && storeCommitStart
+  val idleLoadSlot      = stIdle && !storeCommitStart
+  val startLoadNoMiss   = idleLoadSlot && !lqEmpty
+  val loadOrReqNoMiss   = startLoadNoMiss || stLoadReq
+  val missAllowed       = !io.trapValid && idleLoadSlot && lqEmpty
+  val nextLoadReqNoMiss =
+    !io.trapValid && !reqReady && loadOrReqNoMiss
+  val missReqEarly = !io.trapValid && !reqReady && idleLoadSlot && lqEmpty
+  val nextLoadReq  = nextLoadReqNoMiss ||
+    (missReqEarly && loadStart && missCond)
+  val nextLoadRspNoMiss = !io.trapValid &&
+    ((reqReady && loadOrReqNoMiss) || (stLoadRsp && !loadRespTake))
+  val missRspEarly = !io.trapValid && reqReady && idleLoadSlot && lqEmpty
+  val nextLoadRsp  = nextLoadRspNoMiss ||
+    (missRspEarly && loadStart && missCond)
+  val nextIdleNoMiss = io.trapValid ||
+    (stIdle && !startStore && !startLoadNoMiss) ||
+    (stLoadRsp && loadRespTake) || (stStoRsp && respDone)
+  val nextIdle   = nextIdleNoMiss && !(missAllowed && loadStart && missCond)
+  val storeOrReq = startStore || stStoReq
+  val nextStoReq = !io.trapValid && !reqReady && storeOrReq
+  val nextStoRsp = !io.trapValid &&
+    ((reqReady && storeOrReq) || (stStoRsp && !respDone))
+  when(!io.trapValid && stIdle) {
+    memIdx     := nextMemIdx
+    memIdxOh   := UIntToOH(nextMemIdx, RobConfig.Depth)
+    memBelow   := UIntToOH(nextMemIdx, RobConfig.Depth) - 1.U
+    reqAddrReg := nextReqAddr
+    memEffAddr := nextMemEffAddr
+    memNextPc  := nextMemNextPc
+    memFunct3  := nextMemFunct3
+    when(storeCommitStart) {
+      reqDataReg := io.headStore.result
+      reqStrbReg := io.headStore.stStrb
     }
   }
-  memState    := nextMemState
-  reqValidOut := nextMemState === memLoadReq || nextMemState === memStoReq
-  reqWriteOut := nextMemState === memStoReq
+  stIdle    := nextIdle
+  stLoadReq := nextLoadReq
+  stLoadRsp := nextLoadRsp
+  stStoReq  := nextStoReq
+  stStoRsp  := nextStoRsp
 
+  // Completion register update. The payload registers are free-running while
+  // !trap; ldDoneValid qualifies when the captured completion is consumed.
   when(io.trapValid) {
-    lqHead  := 0.U
-    lqTail  := 0.U
-    lqCount := 0.U
+    ldDoneValid := false.B
+    ldDoneOh    := 0.U
+    bpValid     := false.B
   }.otherwise {
-    when(lqPush) {
-      lqEntries(lqTail) := lqPushEntry
-      lqTail            := (lqTail + 1.U)(1, 0)
+    ldDoneValid  := procActual
+    ldDoneExc    := procExc
+    ldDoneIdx    := procIdx
+    ldDoneOh     := Mux(procExc, 0.U(RobConfig.Depth.W), procIdxOh)
+    ldDoneNextPc := procNextPc
+    ldDoneTval   := procEff
+    ldDoneResult := procLoaded
+
+    bpValid := loadBypassStart
+    when(loadStart) {
+      bpIdx     := io.reqIdx
+      bpIdxOh   := UIntToOH(io.reqIdx, RobConfig.Depth)
+      bpBelow   := UIntToOH(io.reqIdx, RobConfig.Depth) - 1.U
+      bpEffAddr := loadAddr
+      bpFunct3  := e0.funct3
+      bpNextPc  := e0.pc + e0.len
     }
-    when(lqPop) {
-      lqHead := (lqHead + 1.U)(1, 0)
+  }
+
+  // LQ management. Writing the tail slot on every aligned load start avoids
+  // waiting for the late bypass/miss decision on the wide entry registers;
+  // only the wrapped pointers advance when the load is actually queued/popped.
+  val tailInc       = (lqTailPtr + 1.U)(2, 0)
+  val tailBase      = Mux(io.trapValid, 0.U, lqTailPtr)
+  val lqTailAdvance =
+    !io.trapValid && loadMissStart && !directLoadSlot
+  val lqTailNext = Mux(lqTailAdvance, tailInc, tailBase)
+  val headBase   = Mux(io.trapValid, 0.U, lqHeadPtr)
+  val headInc    = Mux(io.trapValid, 0.U, (lqHeadPtr + 1.U)(2, 0))
+  val lqHeadNext = Mux(lqPop, headInc, headBase)
+  when(lqSlotWrite) {
+    lqEntries(lqTail) := lqPushEntry
+  }
+  lqTailPtr := lqTailNext
+  lqHeadPtr := lqHeadNext
+
+  // Completion output from the registered load-completion slot.
+  when(ldDoneValid) {
+    comp.valid  := true.B
+    comp.idx    := ldDoneIdx
+    comp.nextPc := ldDoneNextPc
+    when(ldDoneExc) {
+      comp.result := ldDoneTval
+      comp.exc    := true.B
+      comp.cause  := TrapCause.LoadAccessFault.U
+      comp.tval   := ldDoneTval
+    }.otherwise {
+      comp.result := ldDoneResult
     }
-    lqCount := lqCount + lqPush.asUInt - lqPop.asUInt
   }
 }
