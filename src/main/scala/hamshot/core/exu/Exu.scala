@@ -49,9 +49,12 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val branchFlushTarget = Output(UInt(32.W))
   val bpuUpdate         = Output(Valid(new BpuUpdate))
 
-  val lsuReqValid = Output(Bool())
-  val lsuReqIdx   = Output(UInt(RobConfig.IdxWidth.W))
-  val lsuReqEntry = Output(new LsuReq)
+  val lsuReqValid  = Output(Bool())
+  val lsuReqIdx    = Output(UInt(RobConfig.IdxWidth.W))
+  val lsuReqEntry  = Output(new LsuReq)
+  val fastReqValid = Output(Bool())
+  val fastReqIdx   = Output(UInt(RobConfig.IdxWidth.W))
+  val fastReqEntry = Output(new LsuReq)
 
   val asyncResp           = Output(Bool())
   val asyncPd             = Output(UInt(p.PhysWidth.W))
@@ -131,6 +134,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   val active =
     RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
+  // EX/MEM register for load/store requests: EX computes the effective
+  // address, and the LSU performs forwarding/queueing from this register.
+  val aguValid  = RegInit(false.B)
+  val aguIdx    = RegInit(0.U(RobConfig.IdxWidth.W))
+  val aguReq    = RegInit(0.U.asTypeOf(new LsuReq))
   val issValid0 = active(0).valid
   val issValid1 = active(1).valid
   val issIdx0   = active(0).bits.idx
@@ -248,11 +256,13 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val stage0IsLoad     = issValid0 && tok0.load
   val stage1IsLoad     = issValid1 && tok1.load
   val stageLoadBlocked = (stage0IsLoad || stage1IsLoad) && io.lsuLoadFull
+  val aguBlocked       = aguValid && aguReq.load && io.lsuLoadFull
   val mulStall         = issValid0 && tok0.mul && !mulSpace
-  val stageHold        = stageLoadBlocked || asyncResp || drain || mulStall
-  val execEnable       = !stageHold
-  val stageValid0      = issValid0 && execEnable
-  val stageValid1      = issValid1 && execEnable
+  val stageHold        =
+    stageLoadBlocked || aguBlocked || asyncResp || drain || mulStall
+  val execEnable  = !stageHold
+  val stageValid0 = issValid0 && execEnable
+  val stageValid1 = issValid1 && execEnable
 
   val branchTaken0 =
     branchTaken(e0.info.funct3, alu0.io.equal, alu0.io.lt, alu0.io.ltu)
@@ -325,25 +335,28 @@ class Exu(implicit p: HamshotParameter) extends Module {
   }
   val fpuReqFire = fpStart && fpuReqReady
 
-  def lsuReq(e: ExecuteEntry, pd: UInt, load: Bool, store: Bool): LsuReq = {
-    val out = WireDefault(0.U.asTypeOf(new LsuReq))
-    out.src1Val := e.src1Val
-    out.src2Val := e.src2Val
-    out.imm     := e.info.imm
-    out.funct3  := e.info.funct3
-    out.load    := load
-    out.store   := store
-    out.pd      := pd
-    out
-  }
+  val activeMem    = s0Load || s0Store || lsuOnSlot1
+  val activeMemIdx = Mux(lsuOnSlot1, issIdx1, issIdx0)
+  val activeMemPd  = Mux(lsuOnSlot1, issPd1, issPd0)
+  val memSrc1Val   = Mux(lsuOnSlot1, e1.src1Val, e0.src1Val)
+  val memSrc2Val   = Mux(lsuOnSlot1, e1.src2Val, e0.src2Val)
+  val memImm       = Mux(lsuOnSlot1, e1.info.imm, e0.info.imm)
+  val memFunct3    = Mux(lsuOnSlot1, e1.info.funct3, e0.info.funct3)
+  val activeLsuReq = WireDefault(0.U.asTypeOf(new LsuReq))
+  activeLsuReq.effAddr      := memSrc1Val + memImm
+  activeLsuReq.storeDataRaw := memSrc2Val
+  activeLsuReq.funct3       := memFunct3
+  activeLsuReq.load         := Mux(lsuOnSlot1, tok1.load, tok0.load)
+  activeLsuReq.store        := Mux(lsuOnSlot1, tok1.store, tok0.store)
+  activeLsuReq.pd           := activeMemPd
 
-  io.lsuReqValid := s0Load || s0Store || lsuOnSlot1
-  io.lsuReqIdx   := Mux(lsuOnSlot1, issIdx1, issIdx0)
-  io.lsuReqEntry := Mux(
-    lsuOnSlot1,
-    lsuReq(e1, issPd1, tok1.load, tok1.store),
-    lsuReq(e0, issPd0, tok0.load, tok0.store),
-  )
+  val captureMem = activeMem
+  io.lsuReqValid  := aguValid && !aguBlocked
+  io.lsuReqIdx    := aguIdx
+  io.lsuReqEntry  := aguReq
+  io.fastReqValid := activeMem && activeLsuReq.load
+  io.fastReqIdx   := activeMemIdx
+  io.fastReqEntry := activeLsuReq
 
   when(fast0Valid) {
     comp(0).valid  := true.B
@@ -394,8 +407,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val loadBypassFire = io.lsuBypassHit && !io.trapValid
   val syncFire       = io.lsuSync.valid && !io.trapValid
   if (p.Sim) assert(!(loadBypassFire && syncFire))
-  val bypassIdxNext = Mux(lsuOnSlot1, issIdx1, issIdx0)
-  val bypassPdNext  = Mux(lsuOnSlot1, issPd1, issPd0)
+  val bypassIdxNext = aguIdx
+  val bypassPdNext  = aguReq.pd
   val bypassResult  = Mux(
     bypassSync,
     bypassRaw,
@@ -532,6 +545,16 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.branchFlushTaken    := branchFlushTaken
   io.branchFlushBhtIndex := branchFlushBht
   io.branchFlushRasPtr   := branchFlushRas
+
+  when(io.trapValid) {
+    aguValid := false.B
+  }.elsewhen(!aguBlocked) {
+    aguValid := captureMem
+    when(captureMem) {
+      aguIdx := activeMemIdx
+      aguReq := activeLsuReq
+    }
+  }
 
   when(io.trapValid) {
     mduState                      := mduIdle

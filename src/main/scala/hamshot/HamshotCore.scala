@@ -461,6 +461,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   lsu.io.reqValid       := exu.io.lsuReqValid
   lsu.io.reqIdx         := exu.io.lsuReqIdx
   lsu.io.reqEntry       := exu.io.lsuReqEntry
+  lsu.io.fastValid      := exu.io.fastReqValid
+  lsu.io.fastIdx        := exu.io.fastReqIdx
+  lsu.io.fastEntry      := exu.io.fastReqEntry
   lsu.io.trapValid      := trapValid
   lsu.io.branchFlush    := branchFlushQ
 

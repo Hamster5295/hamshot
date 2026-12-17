@@ -17,15 +17,14 @@ class LsuSync extends Bundle {
   val tval  = UInt(32.W)
 }
 
-/** Narrow execution snapshot handed from the issue stage to the LSU. */
+/** Registered address-generation snapshot handed from EX to the LSU. */
 class LsuReq(implicit p: HamshotParameter) extends Bundle {
-  val src1Val = UInt(32.W)
-  val src2Val = UInt(32.W)
-  val imm     = UInt(32.W)
-  val funct3  = UInt(3.W)
-  val load    = Bool()
-  val store   = Bool()
-  val pd      = UInt(p.PhysWidth.W)
+  val effAddr      = UInt(32.W)
+  val storeDataRaw = UInt(32.W)
+  val funct3       = UInt(3.W)
+  val load         = Bool()
+  val store        = Bool()
+  val pd           = UInt(p.PhysWidth.W)
 }
 
 class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
@@ -51,6 +50,11 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val reqValid = Input(Bool())
   val reqIdx   = Input(UInt(RobConfig.IdxWidth.W))
   val reqEntry = Input(new LsuReq)
+
+  // Direct EX-cycle load request for the idle-port fast path.
+  val fastValid = Input(Bool())
+  val fastIdx   = Input(UInt(RobConfig.IdxWidth.W))
+  val fastEntry = Input(new LsuReq)
 
   val trapValid      = Input(Bool())
   val branchFlush    = Input(Bool())
@@ -93,6 +97,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val reqAddrReg = RegInit(0.U(32.W))
   val memFwdData = RegInit(0.U(32.W))
   val memFwdMask = RegInit(0.U(4.W))
+  val fastDup    = RegInit(false.B)
 
   val lqDepth   = 8
   val lqPtrW    = log2Ceil(lqDepth)
@@ -125,7 +130,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   io.storeSpace           := sq.io.storeSpace
   io.headStore            := sq.io.headStore
 
-  val effAddr  = e0.src1Val + e0.imm
+  val effAddr  = e0.effAddr
   val wordAddr = Cat(effAddr(31, 2), 0.U(2.W))
   // Loads and stores share lane selection; funct3(2) only controls extension.
   val aligned  = WireDefault(true.B)
@@ -138,7 +143,16 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     }
     is("b10".U)(aligned := effAddr(1, 0) === 0.U)
   }
-  val storeDataRaw     = e0.src2Val
+  // Direct EX-cycle load fast path alignment and word address.
+  val fastEffAddr = io.fastEntry.effAddr
+  val fastWord    = Cat(fastEffAddr(31, 2), 0.U(2.W))
+  val fastAligned = WireDefault(true.B)
+  switch(io.fastEntry.funct3(1, 0)) {
+    is("b01".U)(fastAligned := fastEffAddr(0) === 0.U)
+    is("b10".U)(fastAligned := fastEffAddr(1, 0) === 0.U)
+  }
+
+  val storeDataRaw     = e0.storeDataRaw
   val storeDataShifted = storeDataRaw << Cat(effAddr(1, 0), 0.U(3.W))
   val storeData        = storeDataShifted(31, 0)
 
@@ -146,9 +160,13 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val fwdData = sq.io.fwdData
   val fwdMask = sq.io.fwdMask
 
+  // The EX-cycle fast load is replayed by the AGU stage only to provide its
+  // store-forwarding snapshot to the response path, so suppress duplicate
+  // queue/bypass/memory side effects on that replay cycle.
+  val aguIsFast = fastDup && io.reqValid && io.reqEntry.load
   // Loads may pass unresolved control flow; a redirect marks younger
   // queued or in-flight loads killed and suppresses their completion.
-  val reqValid = io.reqValid
+  val reqValid = io.reqValid && !aguIsFast
   if (p.Sim) when(io.branchFlush && reqValid) {
     assert((io.reqIdx - io.head) < (io.branchFlushIdx - io.head))
   }
@@ -197,6 +215,12 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val storeCommitStart =
     headStoreReady && memState === memIdle && !io.trapValid &&
       !io.branchFlush
+
+  val fastStart = io.fastValid && io.fastEntry.load && fastAligned &&
+    memState === memIdle && !storeCommitStart && lqEmpty &&
+    !io.trapValid && !io.branchFlush &&
+    !(io.reqValid && io.reqEntry.load) &&
+    !(io.reqValid && io.reqEntry.store && !aligned)
 
   val respDone    = io.dmem.resp.fire
   val qHead       = lqEntries(lqHead)
@@ -252,11 +276,13 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     sync.valid := true.B
   }
 
-  val respBytes = Wire(Vec(4, UInt(8.W)))
+  val respFwdData = Mux(fastDup, fwdData, memFwdData)
+  val respFwdMask = Mux(fastDup, fwdMask, memFwdMask)
+  val respBytes   = Wire(Vec(4, UInt(8.W)))
   for (bi <- 0 until 4) {
     respBytes(bi) := Mux(
-      memFwdMask(bi),
-      memFwdData(8 * bi + 7, 8 * bi),
+      respFwdMask(bi),
+      respFwdData(8 * bi + 7, 8 * bi),
       io.dmem.resp.bits.rdata(8 * bi + 7, 8 * bi),
     )
   }
@@ -296,13 +322,17 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   // The SQ head remains stable through request backpressure and response.
   val storeReq = storeCommitStart || memState === memStoReq
   val loadReq  = idleQueuedLoadReq || idleDirectLoadReq ||
-    memState === memLoadReq
+    memState === memLoadReq || fastStart
   io.dmem.req.valid      := storeReq || loadReq
   io.dmem.req.bits.write := storeReq
   io.dmem.req.bits.addr  := Mux(
     storeReq,
     io.headStore.targetAddr,
-    Mux(memState === memLoadReq, reqAddrReg, directLoadAddr),
+    Mux(
+      memState === memLoadReq,
+      reqAddrReg,
+      Mux(fastStart, fastWord, directLoadAddr),
+    ),
   )
   io.dmem.req.bits.wdata := Mux(storeReq, io.headStore.result, 0.U)
   io.dmem.req.bits.wstrb := Mux(storeReq, io.headStore.stStrb, 0.U)
@@ -336,6 +366,8 @@ class Lsu(implicit p: HamshotParameter) extends Module {
         nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
       }.elsewhen(idleDirectLoadReq) {
         nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
+      }.elsewhen(fastStart) {
+        nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
       }
     }.elsewhen(memState === memLoadReq) {
       when(io.dmem.req.ready) {
@@ -364,6 +396,20 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     memFwdData := fwdData
     memFwdMask := fwdMask
   }
+  when(fastStart) {
+    memIdx     := io.fastIdx
+    memPd      := io.fastEntry.pd
+    memEffAddr := fastEffAddr
+    memFunct3  := io.fastEntry.funct3
+    reqAddrReg := fastWord
+    memFwdData := 0.U
+    memFwdMask := 0.U
+  }
+  when(fastDup) {
+    memFwdData := fwdData
+    memFwdMask := fwdMask
+  }
+  fastDup  := fastStart
   memState := nextMemState
   when(io.trapValid) {
     memKilled := false.B
