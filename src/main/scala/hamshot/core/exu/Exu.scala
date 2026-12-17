@@ -533,14 +533,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
     bypassV                       := false.B
     for (q <- mulPending) q.valid := false.B
   }.otherwise {
-    bypassV := loadBypassFire
-    when(loadBypassFire) {
-      bypassIdx  := bypassIdxNext
-      bypassPd   := bypassPdNext
-      bypassRaw  := io.lsuBypassData
-      bypassEff  := io.lsuBypassEff
-      bypassFunc := io.lsuBypassFunc
-    }
+    bypassV    := loadBypassFire
+    bypassIdx  := bypassIdxNext
+    bypassPd   := bypassPdNext
+    bypassRaw  := io.lsuBypassData
+    bypassEff  := io.lsuBypassEff
+    bypassFunc := io.lsuBypassFunc
     for (r <- 0 until 2) {
       val killed = flushNow &&
         youngerThan(mulNext(r).bits.idx, flushIdxNow)
