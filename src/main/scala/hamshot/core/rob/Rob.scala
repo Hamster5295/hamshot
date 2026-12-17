@@ -9,6 +9,7 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val alloc           = Input(Vec(2, Valid(new DispatchEntry)))
   val firstSerial     = Input(Bool())
   val comp            = Input(Vec(3, new Completion))
+  val lsuComp         = Input(new Completion)
   val trapValid       = Input(Bool())
   val trapPc          = Input(UInt(32.W))
   val branchFlush     = Input(Bool())
@@ -223,8 +224,14 @@ class Rob(implicit p: HamshotParameter) extends Module {
         iq.io.wake(i + 2).bits  := io.wbBypass(i).bits.addr
       }
     } else {
-      iq.io.wake(4).valid := io.wbBypass(2).valid
-      iq.io.wake(4).bits  := io.wbBypass(2).bits.addr
+      // Wake on the raw load response, one cycle before its registered WB
+      // completion. The dependent instruction reads the result through the
+      // load writeback bypass when it reaches RR.
+      val rawLoadWake = io.lsuComp.valid && !io.lsuComp.exc &&
+        io.lsuComp.pd.orR
+      iq.io.wake(4).valid := rawLoadWake || io.wbBypass(2).valid
+      iq.io.wake(4).bits  :=
+        Mux(rawLoadWake, io.lsuComp.pd, io.wbBypass(2).bits.addr)
     }
     Mux(c.valid, UIntToOH(c.idx, Depth), 0.U)
   }.reduce(_ | _)
