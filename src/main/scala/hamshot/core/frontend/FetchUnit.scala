@@ -168,8 +168,21 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     h
   }
 
-  // Halfword stream extraction: up to two instructions per cycle.
-  val h0 = effHalf(0)
+  // Halfword stream extraction: up to two instructions per cycle. For h0,
+  // an empty buffer consumes the incoming response whenever it is current,
+  // so the length decision need not wait on the full halfword-count adder.
+  val h0         = Wire(new Halfword)
+  val h0FromResp = hwCount === 0.U && respAppend
+  h0.data := Mux(
+    hwCount =/= 0.U,
+    bufHalf(0).data,
+    Mux(respAppend, respHalf(respBase), 0.U(16.W)),
+  )
+  h0.fault := Mux(
+    hwCount =/= 0.U,
+    bufHalf(0).fault,
+    h0FromResp && io.imem.resp.bits.fault,
+  )
   val h1 = effHalf(1)
   val h2 = effHalf(2)
   val h3 = effHalf(3)
@@ -286,10 +299,12 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val flush      = io.redirect.valid || predRedirect
   val redirectPc =
     Mux(io.redirect.valid, io.redirect.bits.pc, predRedirectTarget)
-  val redirectAligned = Cat(redirectPc(31, 3), 0.U(3.W))
-  val redirectSkip    = Cat(0.U(1.W), redirectPc(2, 1))
-  val metaHasSpace    = metaCount < 4.U || respFire
-  val reqSpace        =
+  val redirectAligned     = Cat(redirectPc(31, 3), 0.U(3.W))
+  val redirectAlignedNext =
+    Cat((redirectPc(31, 3) + 1.U)(28, 0), 0.U(3.W))
+  val redirectSkip = Cat(0.U(1.W), redirectPc(2, 1))
+  val metaHasSpace = metaCount < 4.U || respFire
+  val reqSpace     =
     Mux(flush, metaHasSpace, metaHasSpace && projectedHalfwords <= 16.U)
   val reqAddr     = Mux(flush, redirectAligned, nextReqAddr)
   val reqSkip     = Mux(flush, redirectSkip, nextReqSkip)
@@ -337,10 +352,11 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  val flushReqFire     = metaHasSpace && io.imem.req.ready
   val redirectNextAddr =
-    Mux(reqFire, (redirectAligned + 8.U)(31, 0), redirectAligned)
-  val redirectNextSkip    = Mux(reqFire, 0.U(3.W), redirectSkip)
-  val redirectOutstanding = Mux(reqFire, 1.U(3.W), 0.U(3.W))
+    Mux(flushReqFire, redirectAlignedNext, redirectAligned)
+  val redirectNextSkip    = Mux(flushReqFire, 0.U(3.W), redirectSkip)
+  val redirectOutstanding = Mux(flushReqFire, 1.U(3.W), 0.U(3.W))
 
   when(io.redirect.valid) {
     hwHead          := 0.U
