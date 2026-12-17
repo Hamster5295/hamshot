@@ -95,7 +95,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val issValid1 = active(1).valid
   val issIdx0   = active(0).bits.idx
   val issIdx1   = active(1).bits.idx
-  val issPd0    = active(0).bits.pd
+  val tok0      = active(0).bits
+  val tok1      = active(1).bits
+  val issPd0    = tok0.pd
   val issPd1    = active(1).bits.pd
   for (i <- 0 until 2) io.executing(i) := active(i).bits
   io.active                            := active.map(_.valid)
@@ -216,16 +218,16 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val (result1, nextPc1, ctrl1) =
     executeSlot(e1, alu1.io.result, branchTaken1)
 
-  val fast0Valid = stageValid0 && isFast(e0.info.opClass)
-  val fast1Valid = stageValid1 && isFast(e1.info.opClass)
-  val s0Load     = stageValid0 && e0.info.opClass === OpClass.load
-  val s0Store    = stageValid0 && e0.info.opClass === OpClass.store
-  val s0Mdu      = stageValid0 && e0.info.opClass === OpClass.mdu
-  val s0MduFast  = s0Mdu && e0.info.funct3(2) === 0.U
-  val s0MduSlow  = s0Mdu && e0.info.funct3(2) === 1.U
-  val s0Fp       = stageValid0 && e0.info.opClass === OpClass.fp
-  val s1Load     = stageValid1 && e1.info.opClass === OpClass.load
-  val s1Store    = stageValid1 && e1.info.opClass === OpClass.store
+  val fast0Valid = stageValid0 && tok0.fast
+  val fast1Valid = stageValid1 && tok1.fast
+  val s0Load     = stageValid0 && tok0.load
+  val s0Store    = stageValid0 && tok0.store
+  val s0Mdu      = stageValid0 && (tok0.mul || tok0.div)
+  val s0MduFast  = stageValid0 && tok0.mul
+  val s0MduSlow  = stageValid0 && tok0.div
+  val s0Fp       = stageValid0 && tok0.fp
+  val s1Load     = stageValid1 && tok1.load
+  val s1Store    = stageValid1 && tok1.store
   val lsuOnSlot1 = s1Load || s1Store
 
   val ctrlTarget0 = controlTarget(e0)
