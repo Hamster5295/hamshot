@@ -25,6 +25,7 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val executing       = Input(Vec(2, new IssueToken))
   val active          = Input(Vec(2, Bool()))
   val wbBypass        = Input(Vec(3, Valid(new RegWrite)))
+  val executeBypass   = Input(Vec(2, Valid(new RegWrite)))
   val operands        = Output(Vec(2, new ExecuteEntry))
   val csrSource       = Output(UInt(32.W))
   val serialPd        = Output(UInt(p.PhysWidth.W))
@@ -148,16 +149,28 @@ class Rob(implicit p: HamshotParameter) extends Module {
       prf.io.readAddr(port) := token.src(j)
     }
     def bypassed(src: UInt, data: UInt): UInt = {
+      val hitE0 = io.executeBypass(0).valid &&
+        io.executeBypass(0).bits.addr === src
+      val hitE1 = io.executeBypass(1).valid &&
+        io.executeBypass(1).bits.addr === src
       val hitW0 = io.wbBypass(0).valid && io.wbBypass(0).bits.addr === src
       val hitW1 = io.wbBypass(1).valid && io.wbBypass(1).bits.addr === src
       val hitL  = io.wbBypass(2).valid && io.wbBypass(2).bits.addr === src
       Mux(
-        hitL,
-        io.wbBypass(2).bits.data,
+        hitE0,
+        io.executeBypass(0).bits.data,
         Mux(
-          hitW0,
-          io.wbBypass(0).bits.data,
-          Mux(hitW1, io.wbBypass(1).bits.data, data),
+          hitE1,
+          io.executeBypass(1).bits.data,
+          Mux(
+            hitL,
+            io.wbBypass(2).bits.data,
+            Mux(
+              hitW0,
+              io.wbBypass(0).bits.data,
+              Mux(hitW1, io.wbBypass(1).bits.data, data),
+            ),
+          ),
         ),
       )
     }

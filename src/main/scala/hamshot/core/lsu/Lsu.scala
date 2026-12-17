@@ -196,8 +196,9 @@ class Lsu(implicit p: HamshotParameter) extends Module {
 
   val idleQueuedLoadReq = memState === memIdle && !storeCommitStart &&
     !lqEmpty && !io.trapValid && !io.branchFlush
+  val reqOlder          = !io.branchFlush || age(io.reqIdx) <= branchAge
   val idleDirectLoadReq = memState === memIdle && !storeCommitStart &&
-    lqEmpty && !io.trapValid && !io.branchFlush && loadMissStart
+    lqEmpty && !io.trapValid && reqOlder && loadMissStart
   val directLoadAddr =
     Mux(idleQueuedLoadReq, Cat(qHead.eff(31, 2), 0.U(2.W)), wordAddr)
 
@@ -357,8 +358,10 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     lqTail  := 0.U
     lqCount := 0.U
   }.elsewhen(io.branchFlush) {
-    lqTail  := (lqHead + lqSurvivors)(lqPtrW - 1, 0)
-    lqCount := lqSurvivors
+    val base = (lqHead + lqSurvivors)(lqPtrW - 1, 0)
+    lqTail  := (base + lqPush.asUInt)(lqPtrW - 1, 0)
+    lqCount := lqSurvivors + lqPush.asUInt
+    when(lqPush)(lqEntries(base) := lqPushEntry)
   }.otherwise {
     when(lqPush) {
       lqEntries(lqTail) := lqPushEntry
