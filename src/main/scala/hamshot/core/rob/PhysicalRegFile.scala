@@ -93,19 +93,20 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
   }
   // The draining hold guarantees at most one pending queue entry whenever
   // executed operands or a serialized CSR actually consume read data.
-  val bypass = Wire(Vec(3, Valid(new RegWrite)))
-  bypass(0) := queue(0)
-  bypass(1) := io.fwd(0)
-  bypass(2) := io.fwd(1)
   for (i <- io.readAddr.indices) {
-    val a   = io.readAddr(i)
-    val hit = VecInit((0 until 3).map(k =>
-      bypass(k).valid && bypass(k).bits.addr === a,
-    )).asUInt
-    io.readData(i) := Mux(
-      a === 0.U,
-      0.U,
-      Mux(hit.orR, Mux1H(hit, bypass.map(_.bits.data)), values(i)),
+    val a          = io.readAddr(i)
+    val hitQ       = queue(0).valid && queue(0).bits.addr === a
+    val hitF0      = io.fwd(0).valid && io.fwd(0).bits.addr === a
+    val hitF1      = io.fwd(1).valid && io.fwd(1).bits.addr === a
+    val bypassData = Mux(
+      hitF0,
+      io.fwd(0).bits.data,
+      Mux(
+        hitF1,
+        io.fwd(1).bits.data,
+        Mux(hitQ, queue(0).bits.data, values(i)),
+      ),
     )
+    io.readData(i) := Mux(a === 0.U, 0.U, bypassData)
   }
 }
