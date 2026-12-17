@@ -55,7 +55,7 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
   }
 
   val remaining = candValid & ~firstOh & ~secondOh
-  val prefix    = Wire(Vec(nCand + 1, UInt(4.W)))
+  val prefix    = Wire(Vec(nCand + 1, UInt(3.W)))
   prefix(0) := 0.U
   for (k <- 0 until nCand) {
     prefix(k + 1) := prefix(k) + remaining(k)
@@ -64,7 +64,7 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
   val next = Wire(Vec(qDepth, Valid(new RegWrite)))
   for (r <- 0 until qDepth) {
     val oh = VecInit((0 until nCand).map(k =>
-      remaining(k) && prefix(k) === r.U,
+      if (k >= r + 2) remaining(k) && prefix(k) === r.U else false.B,
     )).asUInt
     next(r).valid := oh.orR
     next(r).bits  := Mux1H(oh, cand.map(_.bits))
