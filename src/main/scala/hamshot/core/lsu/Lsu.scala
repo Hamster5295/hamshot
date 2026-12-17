@@ -345,8 +345,12 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     lqTail  := 0.U
     lqCount := 0.U
   }.otherwise {
-    when(lqPush) {
+    // The tail slot is free whenever the queue is not full; writing it
+    // unconditionally keeps the RAM enable off the forwarding/AGU path.
+    when(!lqFull) {
       lqEntries.write(lqTail, lqPushEntry)
+    }
+    when(lqPush) {
       lqTail := (lqTail + 1.U)(1, 0)
     }
     when(lqPop) {
