@@ -10,17 +10,11 @@ class RegWrite(implicit p: HamshotParameter) extends Bundle {
 }
 
 class PhysicalRegFileIO(implicit p: HamshotParameter) extends Bundle {
-  val readAddr  = Input(Vec(if (p.ExtF) 5 else 4, UInt(p.PhysWidth.W)))
-  val readBank  = Input(Vec(readAddr.size, Bool()))
-  val readData  = Output(Vec(readAddr.size, UInt(32.W)))
-  val write     = Input(Vec(3, Valid(new RegWrite)))
-  val fwd       = Input(Vec(3, Valid(new RegWrite)))
-  val draining  = Output(Bool())
-  val bankQuery =
-    Input(Vec(if (p.ExtF) 6 else 4, UInt(p.PhysWidth.W)))
-  val bankData     = Output(Vec(bankQuery.size, Bool()))
-  val csrQueryAddr = Input(UInt(p.PhysWidth.W))
-  val csrBank      = Output(Bool())
+  val readAddr = Input(Vec(if (p.ExtF) 6 else 5, UInt(p.PhysWidth.W)))
+  val readData = Output(Vec(readAddr.size, UInt(32.W)))
+  val write    = Input(Vec(3, Valid(new RegWrite)))
+  val fwd      = Input(Vec(2, Valid(new RegWrite)))
+  val draining = Output(Bool())
 }
 
 /** Two single-write banks with a small pending-write queue. Up to two pending
@@ -77,44 +71,32 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
   }
   queue := next
 
-  val ports                         = Seq(port0, port1)
-  val latest                        = Reg(UInt(p.PhysCount.W))
-  def writeMask(w: Valid[RegWrite]) =
-    Mux(w.valid, UIntToOH(w.bits.addr, p.PhysCount), 0.U)
-  latest := (latest & ~writeMask(port0)) | writeMask(port1)
-  def nextBank(tag: UInt): Bool = {
-    val p1 = port1.valid && port1.bits.addr === tag
-    val p0 = port0.valid && port0.bits.addr === tag
-    Mux(p1, true.B, Mux(p0, false.B, latest(tag)))
-  }
-  io.bankData := io.bankQuery.map(nextBank)
-  // The CSR source is read only after all older instructions retired; pending
-  // writes are still covered by the queue bypass, so the registered live table
-  // alone selects its bank without feeding writeback back into the read path.
-  io.csrBank := latest(io.csrQueryAddr)
+  val ports  = Seq(port0, port1)
   val values = if (p.Fpga) {
-    // Each write port owns a 1W distributed RAM; the bank bit is precomputed
-    // into the issue token so reads do not look up the live value table.
+    // Each write port owns a 1W distributed RAM. A one-bit live value table
+    // selects the bank without resetting or copying the wide arrays.
     val banks = ports.map { w =>
       val mem = Mem(p.PhysCount, UInt(32.W))
       when(w.valid)(mem.write(w.bits.addr, w.bits.data))
       mem
     }
-    io.readAddr.zip(io.readBank).map { case (a, b) =>
-      Mux(b, banks(1).read(a), banks(0).read(a))
-    }
+    val latest                        = Reg(UInt(p.PhysCount.W))
+    def writeMask(w: Valid[RegWrite]) =
+      Mux(w.valid, UIntToOH(w.bits.addr, p.PhysCount), 0.U)
+    latest := (latest & ~writeMask(port0)) | writeMask(port1)
+    io.readAddr.map(a => Mux(latest(a), banks(1).read(a), banks(0).read(a)))
   } else {
     // A single array avoids duplicating storage in standard-cell synthesis.
     val mem = Mem(p.PhysCount, UInt(32.W))
     ports.foreach(w => when(w.valid)(mem.write(w.bits.addr, w.bits.data)))
     io.readAddr.map(a => mem.read(a))
   }
-  val bypass = Wire(Vec(qDepth + 3, Valid(new RegWrite)))
+  val bypass = Wire(Vec(qDepth + 2, Valid(new RegWrite)))
   for (i <- 0 until qDepth) bypass(i)     := queue(i)
-  for (i <- 0 until 3) bypass(qDepth + i) := io.fwd(i)
+  for (i <- 0 until 2) bypass(qDepth + i) := io.fwd(i)
   for (i <- io.readAddr.indices) {
     val a   = io.readAddr(i)
-    val hit = VecInit((0 until (qDepth + 3)).map(k =>
+    val hit = VecInit((0 until (qDepth + 2)).map(k =>
       bypass(k).valid && bypass(k).bits.addr === a,
     )).asUInt
     io.readData(i) := Mux(

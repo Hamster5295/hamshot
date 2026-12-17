@@ -6,21 +6,22 @@ import hamshot.HamshotParameter
 import hamshot.isa.OpClass
 
 class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
-  val alloc     = Input(Vec(2, Valid(new DispatchEntry)))
-  val token     = Input(Vec(2, new IssueToken))
-  val dest      = Input(Vec(2, UInt(p.PhysWidth.W)))
-  val wake      = Input(Vec(4, Valid(UInt(p.PhysWidth.W))))
-  val head      = Input(UInt(RobConfig.IdxWidth.W))
-  val flush     = Input(Valid(UInt(RobConfig.IdxWidth.W)))
-  val trap      = Input(Bool())
-  val hold      = Input(Bool())
-  val slowReady = Input(Bool())
-  val loadReady = Input(Bool())
-  val mulReady  = Input(Bool())
-  val issue     = Output(Vec(2, Valid(new IssueToken)))
-  val space     = Output(UInt(2.W))
-  val waiting   = Output(Bool())
-  val ready     = Output(Bool())
+  val alloc      = Input(Vec(2, Valid(new DispatchEntry)))
+  val token      = Input(Vec(2, new IssueToken))
+  val dest       = Input(Vec(2, UInt(p.PhysWidth.W)))
+  val wake       = Input(Vec(4, Valid(UInt(p.PhysWidth.W))))
+  val head       = Input(UInt(RobConfig.IdxWidth.W))
+  val flush      = Input(Valid(UInt(RobConfig.IdxWidth.W)))
+  val flushEarly = Input(Bool())
+  val trap       = Input(Bool())
+  val hold       = Input(Bool())
+  val slowReady  = Input(Bool())
+  val loadReady  = Input(Bool())
+  val mulReady   = Input(Bool())
+  val issue      = Output(Vec(2, Valid(new IssueToken)))
+  val space      = Output(UInt(2.W))
+  val waiting    = Output(Bool())
+  val ready      = Output(Bool())
 }
 
 /** Compact scheduler: only physical tags and scheduling classes are searched.
@@ -108,8 +109,9 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
   val noCtrl = (first & ctrl).orR
   val second = oldest(eligible.asUInt & ~first & ~special &
     ~Mux(noMem, mem, 0.U) & ~Mux(noCtrl, ctrl, 0.U))
-  val advance = !io.hold && !io.trap && !io.flush.valid
-  val remove  =
+  val advance =
+    !io.hold && !io.trap && !io.flush.valid && !io.flushEarly
+  val remove =
     Mux(io.flush.valid, killed.asUInt, Mux(advance, first | second, 0.U))
   val remaining = valid & ~remove
   for (i <- 0 until n) {

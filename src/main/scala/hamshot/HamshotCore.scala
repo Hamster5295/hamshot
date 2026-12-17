@@ -91,6 +91,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val fenceiExec       = WireDefault(false.B)
 
   val branchFlushQ         = RegInit(false.B)
+  val branchFlushIdxQ      = RegInit(0.U(RobConfig.IdxWidth.W))
   val branchFlushTargetQ   = RegInit(0.U(32.W))
   val branchFlushPcQ       = RegInit(0.U(32.W))
   val branchFlushTakenQ    = RegInit(false.B)
@@ -101,6 +102,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val branchFlushKindQ = RegInit(0.U(2.W))
   when(branchFlush && !trapValid) {
     branchFlushQ         := true.B
+    branchFlushIdxQ      := branchFlushIdx
     branchFlushTargetQ   := branchFlushTarget
     branchFlushPcQ       := exu.io.branchFlushPc
     branchFlushTakenQ    := exu.io.branchFlushTaken
@@ -385,7 +387,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   frontend.io.trapPc            := csr.io.trapPc
   frontend.io.branchFlush       := branchFlushQ
   frontend.io.branchFlushTarget := branchFlushTargetQ
-  frontend.io.branchFlushEarly  := branchFlush && !trapValid
   frontend.io.mretExec          := mretExec
   frontend.io.mretPc            := csr.io.mretPc
   frontend.io.fenceiExec        := fenceiExec
@@ -405,8 +406,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.draining              := robUnit.io.draining
   robUnit.io.executing         := exu.io.executing
   robUnit.io.active            := exu.io.active
-  robUnit.io.execBank          := exu.io.execBank
-  exu.io.nextBank              := robUnit.io.nextBank
   robUnit.io.hold              := exu.io.hold
   robUnit.io.slowReady         := exu.io.slowReady
   robUnit.io.loadReady         := !lsu.io.loadFull
@@ -427,15 +426,16 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     frontend.io.disp1 && !branchFlush && !trapValid
   robUnit.io.alloc(1).valid :=
     frontend.io.disp2 && !branchFlush && !trapValid
-  robUnit.io.alloc(0).bits  := frontend.io.allocEntry0
-  robUnit.io.alloc(1).bits  := frontend.io.allocEntry1
-  robUnit.io.firstSerial    := frontend.io.firstSerial
-  robUnit.io.comp           := comp
-  robUnit.io.trapValid      := trapValid
-  robUnit.io.trapPc         := csr.io.trapPc
-  robUnit.io.branchFlush    := branchFlush
-  robUnit.io.branchFlushIdx := branchFlushIdx
-  robUnit.io.storeRetire    := storeRetire
+  robUnit.io.alloc(0).bits    := frontend.io.allocEntry0
+  robUnit.io.alloc(1).bits    := frontend.io.allocEntry1
+  robUnit.io.firstSerial      := frontend.io.firstSerial
+  robUnit.io.comp             := comp
+  robUnit.io.trapValid        := trapValid
+  robUnit.io.trapPc           := csr.io.trapPc
+  robUnit.io.branchFlush      := branchFlushQ
+  robUnit.io.branchFlushIdx   := branchFlushIdxQ
+  robUnit.io.branchFlushEarly := branchFlush && !trapValid
+  robUnit.io.storeRetire      := storeRetire
 
   // Dispatch reserves SQ entries in program order, even for out-of-order fills.
   io.dmem <> lsu.io.dmem
@@ -445,12 +445,12 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       a.valid && !a.bits.exc && a.bits.info.opClass === OpClass.store
   }
   lsu.io.tail           := tail
-  lsu.io.branchFlushIdx := branchFlushIdx
+  lsu.io.branchFlushIdx := branchFlushIdxQ
   lsu.io.head           := head
   lsu.io.reqValid       := exu.io.lsuReqValid
   lsu.io.reqIdx         := exu.io.lsuReqIdx
   lsu.io.reqEntry       := exu.io.lsuReqEntry
   lsu.io.trapValid      := trapValid
-  lsu.io.branchFlush    := branchFlush
+  lsu.io.branchFlush    := branchFlushQ
 
 }

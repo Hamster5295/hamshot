@@ -6,42 +6,41 @@ import hamshot.HamshotParameter
 import hamshot.isa.OpClass
 
 class RobIO(implicit p: HamshotParameter) extends Bundle {
-  val alloc           = Input(Vec(2, Valid(new DispatchEntry)))
-  val firstSerial     = Input(Bool())
-  val comp            = Input(Vec(3, new Completion))
-  val trapValid       = Input(Bool())
-  val trapPc          = Input(UInt(32.W))
-  val branchFlush     = Input(Bool())
-  val branchFlushIdx  = Input(UInt(RobConfig.IdxWidth.W))
-  val storeRetire     = Input(Bool())
-  val hold            = Input(Bool())
-  val slowReady       = Input(Bool())
-  val loadReady       = Input(Bool())
-  val mulReady        = Input(Bool())
-  val mulBypass       = Input(Vec(3, Valid(new RegWrite)))
-  val issue           = Output(Vec(2, Valid(new IssueToken)))
-  val issueSpace      = Output(UInt(2.W))
-  val waiting         = Output(Bool())
-  val ready           = Output(Bool())
-  val executing       = Input(Vec(2, new IssueToken))
-  val execBank        = Input(Vec(2, Vec(if (p.ExtF) 3 else 2, Bool())))
-  val nextBank        = Output(Vec(2, Vec(if (p.ExtF) 3 else 2, Bool())))
-  val active          = Input(Vec(2, Bool()))
-  val operands        = Output(Vec(2, new ExecuteEntry))
-  val draining        = Output(Bool())
-  val csrSource       = Output(UInt(32.W))
-  val headPd          = Output(UInt(p.PhysWidth.W))
-  val retire          = Output(Vec(2, new RetireEntry))
-  val head            = Output(UInt(RobConfig.IdxWidth.W))
-  val tail            = Output(UInt(RobConfig.IdxWidth.W))
-  val count           = Output(UInt(RobConfig.CountWidth.W))
-  val archPc          = Output(UInt(32.W))
-  val serializeActive = Output(Bool())
-  val intRegs         = Output(Vec(32, UInt(32.W)))
-  val fpRegs          = Output(Vec(32, UInt(32.W)))
-  val canCommit0      = Output(Bool())
-  val canCommit1      = Output(Bool())
-  val commitCount     = Output(UInt(2.W))
+  val alloc            = Input(Vec(2, Valid(new DispatchEntry)))
+  val firstSerial      = Input(Bool())
+  val comp             = Input(Vec(3, new Completion))
+  val trapValid        = Input(Bool())
+  val trapPc           = Input(UInt(32.W))
+  val branchFlush      = Input(Bool())
+  val branchFlushEarly = Input(Bool())
+  val branchFlushIdx   = Input(UInt(RobConfig.IdxWidth.W))
+  val storeRetire      = Input(Bool())
+  val hold             = Input(Bool())
+  val slowReady        = Input(Bool())
+  val loadReady        = Input(Bool())
+  val mulReady         = Input(Bool())
+  val mulBypass        = Input(Vec(2, Valid(new RegWrite)))
+  val issue            = Output(Vec(2, Valid(new IssueToken)))
+  val issueSpace       = Output(UInt(2.W))
+  val waiting          = Output(Bool())
+  val ready            = Output(Bool())
+  val executing        = Input(Vec(2, new IssueToken))
+  val active           = Input(Vec(2, Bool()))
+  val operands         = Output(Vec(2, new ExecuteEntry))
+  val draining         = Output(Bool())
+  val csrSource        = Output(UInt(32.W))
+  val headPd           = Output(UInt(p.PhysWidth.W))
+  val retire           = Output(Vec(2, new RetireEntry))
+  val head             = Output(UInt(RobConfig.IdxWidth.W))
+  val tail             = Output(UInt(RobConfig.IdxWidth.W))
+  val count            = Output(UInt(RobConfig.CountWidth.W))
+  val archPc           = Output(UInt(32.W))
+  val serializeActive  = Output(Bool())
+  val intRegs          = Output(Vec(32, UInt(32.W)))
+  val fpRegs           = Output(Vec(32, UInt(32.W)))
+  val canCommit0       = Output(Bool())
+  val canCommit1       = Output(Bool())
+  val commitCount      = Output(UInt(2.W))
 }
 
 /** The two dispatch slots always occupy consecutive ROB addresses. Splitting
@@ -83,26 +82,14 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val iq     = Module(new IssueQueue)
   val prf    = Module(new PhysicalRegFile)
   prf.io.fwd := io.mulBypass
-  val head      = RegInit(0.U(IdxWidth.W))
-  val tail      = RegInit(0.U(IdxWidth.W))
-  val count     = RegInit(0.U(CountWidth.W))
-  val archPc    = RegInit(p.ResetValue.U(32.W))
-  val done      = RegInit(0.U(Depth.W))
-  val serial    = RegInit(false.B)
-  val serialId  = Reg(UInt(IdxWidth.W))
-  val serialSrc = Reg(UInt(p.PhysWidth.W))
-  val nSrc      = if (p.ExtF) 3 else 2
-  val bankQuery = Wire(Vec(2 * nSrc, UInt(p.PhysWidth.W)))
-  for (i <- 0 until 2) {
-    for (j <- 0 until nSrc) {
-      bankQuery(i * nSrc + j) :=
-        Mux(io.hold, io.executing(i).src(j), iq.io.issue(i).bits.src(j))
-      io.nextBank(i)(j) := prf.io.bankData(i * nSrc + j)
-    }
-  }
-  prf.io.bankQuery    := bankQuery
-  prf.io.csrQueryAddr := serialSrc
-  val csrBank         = prf.io.csrBank
+  val head            = RegInit(0.U(IdxWidth.W))
+  val tail            = RegInit(0.U(IdxWidth.W))
+  val count           = RegInit(0.U(CountWidth.W))
+  val archPc          = RegInit(p.ResetValue.U(32.W))
+  val done            = RegInit(0.U(Depth.W))
+  val serial          = RegInit(false.B)
+  val serialId        = Reg(UInt(IdxWidth.W))
+  val serialSrc       = Reg(UInt(p.PhysWidth.W))
   val undoTail        = Reg(UInt(IdxWidth.W))
   val undoCount       = RegInit(0.U(CountWidth.W))
   val recovering      = undoCount.orR
@@ -129,6 +116,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   iq.io.dest           := rename.io.record.map(_.pd)
   iq.io.head           := head
   iq.io.flush.valid    := io.branchFlush
+  iq.io.flushEarly     := io.branchFlushEarly
   iq.io.flush.bits     := io.branchFlushIdx
   iq.io.trap           := io.trapValid
   iq.io.hold           := io.hold
@@ -147,26 +135,12 @@ class Rob(implicit p: HamshotParameter) extends Module {
   io.serializeActive   := serial || recovering
 
   // PRF addresses are registered in the execute tokens. CSR is serialized and
-  // can reuse port zero after all earlier producers have retired.
+  // has a dedicated read port.
   val first   = payload.read(head)
   val csrHead = serial && serialId === head
-  val csrPort = if (p.ExtF) 4 else 0
-  io.csrSource := prf.io.readData(csrPort)
-  io.headPd    := mapping.read(head).pd
-  // CSR is serialized at the head, so no younger instruction is active and
-  // its source can share the slot-0 read port (or the F-extension src3 port).
-  val readBank = Wire(Vec(if (p.ExtF) 5 else 4, Bool()))
-  for (i <- 0 until 2) {
-    for (j <- 0 until 2) readBank(2 * i + j) := io.execBank(i)(j)
-  }
-  if (p.ExtF) {
-    prf.io.readAddr(4) := Mux(csrHead, serialSrc, io.executing(0).src(2))
-    readBank(4)        := Mux(csrHead, csrBank, io.execBank(0)(2))
-  } else {
-    prf.io.readAddr(0) := Mux(csrHead, serialSrc, io.executing(0).src(0))
-    readBank(0)        := Mux(csrHead, csrBank, io.execBank(0)(0))
-  }
-  prf.io.readBank := readBank
+  prf.io.readAddr(if (p.ExtF) 5 else 4) := serialSrc
+  io.csrSource                          := prf.io.readData(if (p.ExtF) 5 else 4)
+  io.headPd                             := mapping.read(head).pd
   for (i <- 0 until 2) {
     val token = io.executing(i)
     val data  = payload.read(token.idx)
@@ -174,15 +148,14 @@ class Rob(implicit p: HamshotParameter) extends Module {
     e.waiveAs[DispatchEntry](_.src1Val, _.src2Val, _.src3Val) :<= data
     for (j <- 0 until 2) {
       val port = 2 * i + j
-      if (port != csrPort) {
-        prf.io.readAddr(port) := token.src(j)
-      }
+      prf.io.readAddr(port) := token.src(j)
     }
     e.src1Val := prf.io.readData(2 * i)
     e.src2Val := prf.io.readData(2 * i + 1)
     e.src3Val := 0.U
     if (p.ExtF && i == 0) {
-      e.src3Val := prf.io.readData(4)
+      prf.io.readAddr(4) := token.src(2)
+      e.src3Val          := prf.io.readData(4)
     }
   }
 
@@ -268,7 +241,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     rename.io.retire(i).valid := (if (i == 0) io.canCommit0 else io.canCommit1)
     rename.io.retire(i).bits  := update
   }
-  for (i <- 0 until 4) {
+  for (i <- 0 until 3) {
     rename.io.undo(i).valid := undoCount > i.U
     rename.io.undo(i).bits  := mapping.read(undoTail - (i + 1).U)
   }
@@ -296,7 +269,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     (io.canCommit1 && head + 1.U === serialId)) {
     serial := false.B
   }
-  val undoStep = Mux(undoCount > 4.U, 4.U, undoCount)
+  val undoStep = Mux(undoCount > 3.U, 3.U, undoCount)
   when(recovering) {
     undoCount := undoCount - undoStep
     undoTail  := undoTail - undoStep

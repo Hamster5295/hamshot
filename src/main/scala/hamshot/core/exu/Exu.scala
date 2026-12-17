@@ -17,8 +17,6 @@ import hamshot.utils.CoreUtils.branchTaken
 class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val issue     = Input(Vec(2, Valid(new IssueToken)))
   val executing = Output(Vec(2, new IssueToken))
-  val execBank  = Output(Vec(2, Vec(if (p.ExtF) 3 else 2, Bool())))
-  val nextBank  = Input(Vec(2, Vec(if (p.ExtF) 3 else 2, Bool())))
   val active    = Output(Vec(2, Bool()))
   val operands  = Input(Vec(2, new ExecuteEntry))
   val hold      = Output(Bool())
@@ -41,7 +39,7 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val comp      = Output(Vec(2, new Completion))
   val mulComp   = Output(Valid(new Completion))
   val mulReady  = Output(Bool())
-  val mulBypass = Output(Vec(3, Valid(new RegWrite)))
+  val mulBypass = Output(Vec(2, Valid(new RegWrite)))
 
   val branchFlush       = Output(Bool())
   val branchFlushIdx    = Output(UInt(RobConfig.IdxWidth.W))
@@ -104,16 +102,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val fpuPd    = RegInit(0.U(p.PhysWidth.W))
 
   val mulPending = RegInit(
-    VecInit(Seq.fill(3)(0.U.asTypeOf(Valid(new MulResult)))),
+    VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new MulResult)))),
   )
 
   val active =
     RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
-  val nSrc       = if (p.ExtF) 3 else 2
-  val activeBank = RegInit(
-    VecInit(Seq.fill(2)(VecInit(Seq.fill(nSrc)(false.B)))),
-  )
-  io.execBank := activeBank
   val issValid0 = active(0).valid
   val issValid1 = active(1).valid
   val issIdx0   = active(0).bits.idx
@@ -425,48 +418,35 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.mulComp.bits.pd     := mulHead.bits.pd
   io.mulComp.bits.result := mulHead.bits.result
 
-  val oldAfterPop = Wire(Vec(3, Valid(new MulResult)))
-  for (r <- 0 until 3) {
-    if (r < 2) {
-      oldAfterPop(r).valid :=
-        Mux(mulComplete, mulPending(r + 1).valid, mulPending(r).valid)
-      oldAfterPop(r).bits :=
-        Mux(mulComplete, mulPending(r + 1).bits, mulPending(r).bits)
-    } else {
-      oldAfterPop(r).valid := Mux(mulComplete, false.B, mulPending(r).valid)
-      oldAfterPop(r).bits  := mulPending(r).bits
-    }
-  }
-  val mulSrc = Wire(Vec(4, Valid(new MulResult)))
-  for (i <- 0 until 3) mulSrc(i) := oldAfterPop(i)
-  mulSrc(3)                      := captured
-  val mulRank = Wire(Vec(4, UInt(3.W)))
-  for (k <- 0 until 4) {
-    mulRank(k) :=
-      (if (k == 0) 0.U
-       else PopCount(VecInit((0 until k).map(i => mulSrc(i).valid)).asUInt))
-  }
-  val mulNext = Wire(Vec(3, Valid(new MulResult)))
-  for (r <- 0 until 3) {
-    val oh = VecInit((0 until 4).map(k =>
-      mulSrc(k).valid && mulRank(k) === r.U,
-    )).asUInt
-    mulNext(r).valid := oh.orR
-    mulNext(r).bits  := Mux1H(oh, mulSrc.map(_.bits))
-  }
+  val oldAfterPop = Wire(Vec(2, Valid(new MulResult)))
+  oldAfterPop(0).valid :=
+    Mux(mulComplete, mulPending(1).valid, mulPending(0).valid)
+  oldAfterPop(0).bits :=
+    Mux(mulComplete, mulPending(1).bits, mulPending(0).bits)
+  oldAfterPop(1).valid := Mux(mulComplete, false.B, mulPending(1).valid)
+  oldAfterPop(1).bits  := mulPending(1).bits
   if (p.Sim) {
     assert(
-      PopCount(VecInit(mulSrc.map(_.valid)).asUInt) <= 3.U,
+      PopCount(VecInit(oldAfterPop.map(_.valid) :+ captured.valid).asUInt) <=
+        2.U,
       "MUL result queue overflow",
     )
   }
+  val mulNext = Wire(Vec(2, Valid(new MulResult)))
+  mulNext(0).valid := oldAfterPop(0).valid || captured.valid
+  mulNext(0).bits  :=
+    Mux(oldAfterPop(0).valid, oldAfterPop(0).bits, captured.bits)
+  mulNext(1).valid :=
+    oldAfterPop(0).valid && (oldAfterPop(1).valid || captured.valid)
+  mulNext(1).bits :=
+    Mux(oldAfterPop(1).valid, oldAfterPop(1).bits, captured.bits)
 
   val activeMul = active(0).valid && tok0.mul
   io.mulReady :=
     (PopCount(
       VecInit(mulPending.map(_.valid)).asUInt,
-    ) +& activeMul) < 3.U
-  for (i <- 0 until 3) {
+    ) +& activeMul) < 2.U
+  for (i <- 0 until 2) {
     io.mulBypass(i).valid := mulPending(i).valid && mulPending(i).bits.pd.orR
     io.mulBypass(i).bits.addr := mulPending(i).bits.pd
     io.mulBypass(i).bits.data := mulPending(i).bits.result
@@ -508,12 +488,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   when(io.trapValid || branchFlush) {
     for (a <- active) a.valid := false.B
-  }.elsewhen(!stageHold) {
-    active     := io.issue
-    activeBank := io.nextBank
-  }.otherwise {
-    activeBank := io.nextBank
-  }
+  }.elsewhen(!stageHold)(active := io.issue)
 
   io.comp              := comp
   io.branchFlush       := branchFlush
@@ -541,7 +516,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     fpuState                      := fpuIdle
     for (q <- mulPending) q.valid := false.B
   }.otherwise {
-    for (r <- 0 until 3) {
+    for (r <- 0 until 2) {
       val killed = flushNow &&
         youngerThan(mulNext(r).bits.idx, flushIdxNow)
       mulPending(r).valid := mulNext(r).valid && !killed

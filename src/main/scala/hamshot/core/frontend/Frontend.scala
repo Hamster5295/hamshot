@@ -28,7 +28,6 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val trapPc            = Input(UInt(32.W))
   val branchFlush       = Input(Bool())
   val branchFlushTarget = Input(UInt(32.W))
-  val branchFlushEarly  = Input(Bool())
   val mretExec          = Input(Bool())
   val mretPc            = Input(UInt(32.W))
   val fenceiExec        = Input(Bool())
@@ -123,7 +122,6 @@ class Frontend(implicit p: HamshotParameter) extends Module {
 
   val redirectValid = io.trapValid || io.branchFlush ||
     io.mretExec || io.fenceiExec
-  val redirectKill = redirectValid || io.branchFlushEarly
   val robSpace     = RobConfig.Depth.U - io.count
   val dispatchBase =
     out0Valid && !io.serializeActive && !redirectValid && !io.irqValid
@@ -135,23 +133,13 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     io.issueSpace >= 2.U && (!store1 || io.storeSpace > store0.asUInt)
   val allocCount = Cat(0.U(1.W), disp1.asUInt) + Cat(0.U(1.W), disp2.asUInt)
 
-  // Fetch-side consumption ignores the early backend flush pulse. The slots
-  // are cleared by redirectKill regardless, and keeping branchFlushEarly out
-  // of the fetch-unit handshake keeps the execute-to-fetch redirect path short.
-  val dispatchBaseFetch =
-    out0Valid && !io.serializeActive && !redirectValid && !io.irqValid
-  val disp1Fetch = dispatchBaseFetch && robSpace >= 1.U &&
-    io.issueSpace >= 1.U && (!store0 || io.storeSpace >= 1.U)
-  val disp2Fetch = disp1Fetch && !firstSerial && secondEligible &&
-    robSpace >= 2.U && io.issueSpace >= 2.U &&
-    (!store1 || io.storeSpace > store0.asUInt)
-  val consume0Fetch        = disp1Fetch
-  val consume1Fetch        = disp2Fetch
-  val slot1RemainsFetch    = out1Valid && !consume1Fetch
-  val stageEmptyAfterFetch =
-    !out0Valid || (consume0Fetch && (!out1Valid || consume1Fetch))
-  val takeFetch   = !redirectValid && stageEmptyAfterFetch
-  val shiftFetch  = !redirectValid && consume0Fetch && slot1RemainsFetch
+  val consume0        = disp1
+  val consume1        = disp2
+  val slot1Remains    = out1Valid && !consume1
+  val stageEmptyAfter =
+    !out0Valid || (consume0 && (!out1Valid || consume1))
+  val takeFetch   = !redirectValid && stageEmptyAfter
+  val shiftFetch  = !redirectValid && consume0 && slot1Remains
   val fetchReady0 = takeFetch || shiftFetch
   val fetchReady1 = takeFetch
 
@@ -191,7 +179,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
 
   val nextSlot0 = WireDefault(0.U.asTypeOf(new FrontendSlot))
   val nextSlot1 = WireDefault(0.U.asTypeOf(new FrontendSlot))
-  when(redirectKill) {
+  when(redirectValid) {
     // Flush all buffered frontend instructions.
   }.elsewhen(out0Valid && !disp1) {
     nextSlot0 := slot0
@@ -264,7 +252,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   io.allocEntry0     := entry0
   io.allocEntry1     := entry1
   io.allocCount      := allocCount
-  io.stallFetchEmpty := !out0Valid && !io.trapValid && !redirectKill
+  io.stallFetchEmpty := !out0Valid && !io.trapValid && !redirectValid
   io.stallRobFull    :=
-    out0Valid && robSpace === 0.U && !io.trapValid && !redirectKill
+    out0Valid && robSpace === 0.U && !io.trapValid && !redirectValid
 }
