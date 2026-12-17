@@ -168,7 +168,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(0).pd     := csrPendingPd
     comp(0).result := csrPendingResult
     comp(0).nextPc := csrPendingNextPc
-    comp(0).wake   := true.B
     when(csrPendingExc) {
       comp(0).exc   := true.B
       comp(0).cause := TrapCause.IllegalInstruction.U
@@ -198,7 +197,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(0).idx    := head
     comp(0).pd     := 0.U
     comp(0).nextPc := csr.io.mretPc
-    comp(0).wake   := false.B
     mretExec       := true.B
   }
   when(sysNopNow) {
@@ -206,7 +204,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(0).idx    := head
     comp(0).pd     := 0.U
     comp(0).nextPc := headEntry.pc + headEntry.len
-    comp(0).wake   := false.B
     when(headEntry.info.systemOp === SystemOp.fencei) {
       fenceiExec := true.B
     }
@@ -407,16 +404,24 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   bpuRecover.bits.rasPtr   := branchFlushRasPtrQ
   frontend.io.bpuRecover   := bpuRecover
   // --- EXU module wiring ---
-  exu.io.issue                 := robUnit.io.issue
-  exu.io.operands              := robUnit.io.operands
-  exu.io.draining              := robUnit.io.draining
-  robUnit.io.executing         := exu.io.executing
-  robUnit.io.active            := exu.io.active
-  robUnit.io.hold              := exu.io.hold
-  robUnit.io.slowReady         := exu.io.slowReady
-  robUnit.io.loadReady         := !lsu.io.loadFull
-  robUnit.io.mulBypass         := exu.io.mulBypass
-  robUnit.io.mulWake           := exu.io.mulWake
+  exu.io.issue         := robUnit.io.issue
+  exu.io.operands      := robUnit.io.operands
+  exu.io.draining      := robUnit.io.draining
+  robUnit.io.executing := exu.io.executing
+  robUnit.io.active    := exu.io.active
+  robUnit.io.hold      := exu.io.hold
+  robUnit.io.slowReady := exu.io.slowReady
+  robUnit.io.loadReady := !lsu.io.loadFull
+  robUnit.io.mulBypass := exu.io.mulBypass
+  robUnit.io.mulWake   := exu.io.mulWake
+  val directWake = WireDefault(0.U.asTypeOf(Valid(UInt(p.PhysWidth.W))))
+  directWake.valid := exu.io.asyncResp || csrDeliver
+  directWake.bits  := Mux(
+    exu.io.asyncResp,
+    exu.io.comp(0).pd,
+    csrPendingPd,
+  )
+  robUnit.io.directWake        := directWake
   exu.io.csrFrm                := csr.io.frm
   exu.io.trapValid             := trapValid
   exu.io.robHead               := robUnit.io.head

@@ -20,6 +20,7 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val loadReady        = Input(Bool())
   val mulBypass        = Input(Vec(2, Valid(new RegWrite)))
   val mulWake          = Input(Valid(UInt(p.PhysWidth.W)))
+  val directWake       = Input(Valid(UInt(p.PhysWidth.W)))
   val issue            = Output(Vec(2, Valid(new IssueToken)))
   val issueSpace       = Output(UInt(2.W))
   val waiting          = Output(Bool())
@@ -171,9 +172,14 @@ class Rob(implicit p: HamshotParameter) extends Module {
       val e     = io.executing(i)
       val early = io.active(i) && !io.hold &&
         !e.load && !e.store && !e.mul && !e.div && !e.fp && e.pd.orR
-      val direct = c.wake && w.valid
+      val direct = if (i == 0) {
+        io.directWake.valid && io.directWake.bits.orR
+      } else false.B
       iq.io.wake(i).valid := early || direct
-      iq.io.wake(i).bits  := Mux(early, e.pd, pd)
+      iq.io.wake(i).bits  :=
+        (if (i == 0) {
+           Mux(early, e.pd, Mux(direct, io.directWake.bits, pd))
+         } else Mux(early, e.pd, pd))
     } else {
       iq.io.wake(i).valid := w.valid
       iq.io.wake(i).bits  := pd
