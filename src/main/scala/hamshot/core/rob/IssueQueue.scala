@@ -104,7 +104,7 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     val priorCtrl  = (older(i) & ctrl).orR
     val priorStore = (older(i) & store).orR
     eligible(i) := operandsReady(i) &&
-      (!s.load || (io.loadReady && !priorStore && !priorCtrl)) &&
+      (!s.load || (io.loadReady && !priorStore)) &&
       (!s.slow || (!priorCtrl && io.slowReady))
     killed(i) := (s.token.idx - io.head) > (io.flush.bits - io.head)
   }

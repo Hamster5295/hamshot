@@ -170,10 +170,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
   def isCtrlClass(op: OpClass.Type): Bool =
     op === OpClass.branch || op === OpClass.jal || op === OpClass.jalr
 
-  def youngerThan(idx: UInt, ref: UInt): Bool = {
-    val d = idx - ref
-    d =/= 0.U && (idx - io.robHead) > (ref - io.robHead)
-  }
+  // Multiply results and branches occupy distinct ROB entries, so equality
+  // does not need to be excluded here.
+  def youngerThan(idx: UInt, ref: UInt): Bool =
+    (idx - io.robHead) > (ref - io.robHead)
 
   def extractLoad(merged: UInt, eff: UInt, funct3: UInt): UInt = {
     val shifted = merged >> Cat(eff(1, 0), 0.U(3.W))
