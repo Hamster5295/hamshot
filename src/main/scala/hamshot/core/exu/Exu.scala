@@ -81,11 +81,13 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mduRsp   = 1.U(1.W)
   val mduState = RegInit(mduIdle)
   val mduIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
+  val mduPd    = RegInit(0.U(p.PhysWidth.W))
 
   val fpuIdle  = 0.U(1.W)
   val fpuBusy  = 1.U(1.W)
   val fpuState = RegInit(fpuIdle)
   val fpuIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
+  val fpuPd    = RegInit(0.U(p.PhysWidth.W))
 
   val active =
     RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
@@ -93,6 +95,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val issValid1 = active(1).valid
   val issIdx0   = active(0).bits.idx
   val issIdx1   = active(1).bits.idx
+  val issPd0    = active(0).bits.pd
+  val issPd1    = active(1).bits.pd
   for (i <- 0 until 2) io.executing(i) := active(i).bits
   io.active                            := active.map(_.valid)
   val bpuUpdate = WireDefault(0.U.asTypeOf(Valid(new BpuUpdate)))
@@ -253,23 +257,25 @@ class Exu(implicit p: HamshotParameter) extends Module {
   }
   val fpuReqFire = fpStart && fpuReqReady
 
-  def lsuReq(e: ExecuteEntry): LsuReq = {
+  def lsuReq(e: ExecuteEntry, pd: UInt): LsuReq = {
     val out = WireDefault(0.U.asTypeOf(new LsuReq))
     out.src1Val := e.src1Val
     out.src2Val := e.src2Val
     out.imm     := e.info.imm
     out.funct3  := e.info.funct3
     out.opClass := e.info.opClass
+    out.pd      := pd
     out
   }
 
   io.lsuReqValid := s0Load || s0Store || lsuOnSlot1
   io.lsuReqIdx   := Mux(lsuOnSlot1, issIdx1, issIdx0)
-  io.lsuReqEntry := Mux(lsuOnSlot1, lsuReq(e1), lsuReq(e0))
+  io.lsuReqEntry := Mux(lsuOnSlot1, lsuReq(e1, issPd1), lsuReq(e0, issPd0))
 
   when(fast0Valid) {
     comp(0).valid  := true.B
     comp(0).idx    := issIdx0
+    comp(0).pd     := issPd0
     comp(0).result := result0
     comp(0).nextPc := nextPc0
     comp(0).taken  := ctrl0
@@ -287,6 +293,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   when(fast1Valid) {
     comp(1).valid  := true.B
     comp(1).idx    := issIdx1
+    comp(1).pd     := issPd1
     comp(1).result := result1
     comp(1).nextPc := nextPc1
     comp(1).taken  := ctrl1
@@ -306,12 +313,14 @@ class Exu(implicit p: HamshotParameter) extends Module {
   when(s0Load && io.lsuBypassHit) {
     comp(0).valid  := true.B
     comp(0).idx    := issIdx0
+    comp(0).pd     := issPd0
     comp(0).result := io.lsuBypassData
     comp(0).nextPc := e0.pc + e0.len
   }
   when(s1Load && io.lsuBypassHit) {
     comp(1).valid  := true.B
     comp(1).idx    := issIdx1
+    comp(1).pd     := issPd1
     comp(1).result := io.lsuBypassData
     comp(1).nextPc := e1.pc + e1.len
   }
@@ -319,24 +328,26 @@ class Exu(implicit p: HamshotParameter) extends Module {
   // Synchronous LSU completions (store execute start or misaligned traps)
   // use the issuing slot's result port, avoiding a collision with the
   // asynchronous load-response completion port.
-  def applySyncComp(port: Int, idx: UInt): Unit = {
+  def applySyncComp(port: Int, idx: UInt, pd: UInt): Unit = {
     comp(port).valid := true.B
     comp(port).idx   := idx
+    comp(port).pd    := pd
     comp(port).exc   := io.lsuSync.exc
     comp(port).cause := io.lsuSync.cause
     comp(port).tval  := io.lsuSync.tval
   }
   when(io.lsuSync.valid) {
     when(lsuOnSlot1) {
-      applySyncComp(1, issIdx1)
+      applySyncComp(1, issIdx1, issPd1)
     }.otherwise {
-      applySyncComp(0, issIdx0)
+      applySyncComp(0, issIdx0, issPd0)
     }
   }
 
   when(s0MduFast) {
     comp(0).valid  := true.B
     comp(0).idx    := issIdx0
+    comp(0).pd     := issPd0
     comp(0).result := mdu.io.mulFastResult
     comp(0).nextPc := e0.pc + e0.len
   }
@@ -344,6 +355,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   when(asyncResp) {
     comp(0).valid  := true.B
     comp(0).idx    := Mux(mduRespTake, mduIdx, fpuIdx)
+    comp(0).pd     := Mux(mduRespTake, mduPd, fpuPd)
     comp(0).result := Mux(mduRespTake, mdu.io.resp.bits.result, fpuRespResult)
     comp(0).fflags := Mux(fpuRespTake, fpuRespFflags, 0.U)
   }
@@ -417,6 +429,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
       when(mduReqFire) {
         mduState := mduRsp
         mduIdx   := issIdx0
+        mduPd    := issPd0
       }
     }.elsewhen(mduState === mduRsp) {
       when(mduRespTake) {
@@ -428,6 +441,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
       when(fpuReqFire) {
         fpuState := fpuBusy
         fpuIdx   := issIdx0
+        fpuPd    := issPd0
       }
     }.elsewhen(fpuState === fpuBusy) {
       when(fpuRespTake) {

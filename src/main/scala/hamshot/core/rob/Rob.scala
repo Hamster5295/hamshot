@@ -26,6 +26,7 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val operands        = Output(Vec(2, new ExecuteEntry))
   val draining        = Output(Bool())
   val csrSource       = Output(UInt(32.W))
+  val headPd          = Output(UInt(p.PhysWidth.W))
   val retire          = Output(Vec(2, new RetireEntry))
   val head            = Output(UInt(RobConfig.IdxWidth.W))
   val tail            = Output(UInt(RobConfig.IdxWidth.W))
@@ -133,6 +134,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val csrHead = serial && serialId === head
   prf.io.readAddr(if (p.ExtF) 5 else 4) := serialSrc
   io.csrSource                          := prf.io.readData(if (p.ExtF) 5 else 4)
+  io.headPd                             := mapping.read(head).pd
   for (i <- 0 until 2) {
     val token = io.executing(i)
     val data  = payload.read(token.idx)
@@ -156,19 +158,14 @@ class Rob(implicit p: HamshotParameter) extends Module {
   // (fully forwarded load, CSR, DIV or FP) uses these lanes in a cycle.
   val delayed  = Wire(Vec(2, Valid(UInt(p.PhysWidth.W))))
   val complete = io.comp.zipWithIndex.map { case (c, i) =>
-    val pd = mapping.read(c.idx).pd
+    val pd = c.pd
     val w  = prf.io.write(i)
     w.valid     := c.valid && !c.exc && pd.orR
     w.bits.addr := pd
     w.bits.data := c.result
     if (i < 2) {
-      val id    = io.executing(i).idx
-      val code  = io.operands(i).info
-      val fixed = code.opClass =/= OpClass.load &&
-        code.opClass =/= OpClass.fp &&
-        !(code.opClass === OpClass.mdu && code.funct3(2))
-      val fast   = io.active(i) && !io.hold && fixed
-      val fastPd = mapping.read(id).pd
+      val fast   = io.active(i) && !io.hold && io.executing(i).fixed
+      val fastPd = io.executing(i).pd
       iq.io.wake(i).valid := fast && fastPd.orR
       iq.io.wake(i).bits  := fastPd
       delayed(i).valid    := w.valid && !fast

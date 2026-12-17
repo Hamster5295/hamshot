@@ -14,9 +14,10 @@ object RobConfig {
 }
 
 /** Single-cycle completion. Only taken control transfers supply a next PC. */
-class Completion extends Bundle {
+class Completion(implicit p: HamshotParameter) extends Bundle {
   val valid  = Bool()
   val idx    = UInt(RobConfig.IdxWidth.W)
+  val pd     = UInt(p.PhysWidth.W)
   val result = UInt(32.W)
   val nextPc = UInt(32.W)
   val exc    = Bool()
@@ -52,8 +53,10 @@ class RenameRecord(implicit p: HamshotParameter) extends Bundle {
 
 /** Physical source addresses follow the selected instruction into execute. */
 class IssueToken(implicit p: HamshotParameter) extends Bundle {
-  val idx = UInt(RobConfig.IdxWidth.W)
-  val src = Vec(if (p.ExtF) 3 else 2, UInt(p.PhysWidth.W))
+  val idx   = UInt(RobConfig.IdxWidth.W)
+  val pd    = UInt(p.PhysWidth.W)
+  val src   = Vec(if (p.ExtF) 3 else 2, UInt(p.PhysWidth.W))
+  val fixed = Bool()
 }
 
 class RetireEntry(implicit p: HamshotParameter) extends DispatchEntry {

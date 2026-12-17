@@ -79,6 +79,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val csrPending       = RegInit(false.B)
   val csrPendingIdx    = RegInit(0.U(RobConfig.IdxWidth.W))
   val csrPendingResult = RegInit(0.U(32.W))
+  val csrPendingPd     = RegInit(0.U(p.PhysWidth.W))
   val csrPendingNextPc = RegInit(0.U(32.W))
   val csrPendingExc    = RegInit(false.B)
   val csrPendingTval   = RegInit(0.U(32.W))
@@ -140,6 +141,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   when(csrDeliver) {
     comp(0).valid  := true.B
     comp(0).idx    := csrPendingIdx
+    comp(0).pd     := csrPendingPd
     comp(0).result := csrPendingResult
     comp(0).nextPc := csrPendingNextPc
     when(csrPendingExc) {
@@ -157,6 +159,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     csrPending       := true.B
     csrPendingIdx    := head
     csrPendingResult := csrOld
+    csrPendingPd     := robUnit.io.headPd
     csrPendingNextPc := headEntry.pc + headEntry.len
     csrPendingExc    := !csrLegal
     csrPendingTval   := headEntry.targetAddr

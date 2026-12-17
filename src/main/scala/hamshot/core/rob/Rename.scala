@@ -40,7 +40,11 @@ class Rename(implicit p: HamshotParameter) extends Module {
     rec.pd  := Mux(writes, OHToUInt(grant(i)), 0.U)
     rec.old := Mux(writes, lookup(dst), 0.U)
     val t = io.token(i)
-    t.idx    := io.tail + i.U
+    t.idx   := io.tail + i.U
+    t.pd    := rec.pd
+    t.fixed := d.opClass =/= hamshot.isa.OpClass.load &&
+      d.opClass =/= hamshot.isa.OpClass.fp &&
+      !(d.opClass === hamshot.isa.OpClass.mdu && d.funct3(2))
     t.src(0) :=
       Mux(d.useRs1 || d.useFpRs1, lookup(arch(d.rs1, d.useFpRs1)), 0.U)
     t.src(1) :=

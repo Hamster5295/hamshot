@@ -18,12 +18,13 @@ class LsuSync extends Bundle {
 }
 
 /** Narrow execution snapshot handed from the issue stage to the LSU. */
-class LsuReq extends Bundle {
+class LsuReq(implicit p: HamshotParameter) extends Bundle {
   val src1Val = UInt(32.W)
   val src2Val = UInt(32.W)
   val imm     = UInt(32.W)
   val funct3  = UInt(3.W)
   val opClass = OpClass()
+  val pd      = UInt(p.PhysWidth.W)
 }
 
 class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
@@ -32,6 +33,7 @@ class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
   val fwdData = UInt(32.W)
   val fwdMask = UInt(4.W)
   val funct3  = UInt(3.W)
+  val pd      = UInt(p.PhysWidth.W)
 }
 
 class LsuIO(implicit p: HamshotParameter) extends Bundle {
@@ -84,6 +86,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   val memIdx     = RegInit(0.U(RobConfig.IdxWidth.W))
   val memEffAddr = RegInit(0.U(32.W))
   val memFunct3  = RegInit(0.U(3.W))
+  val memPd      = RegInit(0.U(p.PhysWidth.W))
   val reqAddrReg = RegInit(0.U(32.W))
   val memFwdData = RegInit(0.U(32.W))
   val memFwdMask = RegInit(0.U(4.W))
@@ -201,6 +204,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   lqPushEntry.fwdData := fwdData
   lqPushEntry.fwdMask := fwdMask
   lqPushEntry.funct3  := e0.funct3
+  lqPushEntry.pd      := e0.pd
 
   val comp = WireDefault(0.U.asTypeOf(new Completion))
   val sync = WireDefault(0.U.asTypeOf(new LsuSync))
@@ -236,6 +240,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
   when(loadRespTake) {
     comp.valid := true.B
     comp.idx   := memIdx
+    comp.pd    := memPd
     when(io.dmem.resp.bits.fault) {
       comp.exc   := true.B
       comp.cause := TrapCause.LoadAccessFault.U
@@ -296,6 +301,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
         nextMemState := Mux(io.dmem.req.ready, memStoRsp, memStoReq)
       }.elsewhen(!lqEmpty) {
         memIdx       := qHead.idx
+        memPd        := qHead.pd
         memEffAddr   := qHead.eff
         memFunct3    := qHead.funct3
         reqAddrReg   := Cat(qHead.eff(31, 2), 0.U(2.W))
@@ -304,6 +310,7 @@ class Lsu(implicit p: HamshotParameter) extends Module {
         nextMemState := Mux(io.dmem.req.ready, memLoadRsp, memLoadReq)
       }.elsewhen(loadMissStart) {
         memIdx       := io.reqIdx
+        memPd        := e0.pd
         memEffAddr   := effAddr
         memFunct3    := e0.funct3
         reqAddrReg   := wordAddr
