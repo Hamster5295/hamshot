@@ -196,6 +196,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(0).valid  := true.B
     comp(0).taken  := true.B
     comp(0).idx    := head
+    comp(0).pd     := 0.U
     comp(0).nextPc := csr.io.mretPc
     comp(0).wake   := false.B
     mretExec       := true.B
@@ -203,6 +204,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   when(sysNopNow) {
     comp(0).valid  := true.B
     comp(0).idx    := head
+    comp(0).pd     := 0.U
     comp(0).nextPc := headEntry.pc + headEntry.len
     comp(0).wake   := false.B
     when(headEntry.info.systemOp === SystemOp.fencei) {
