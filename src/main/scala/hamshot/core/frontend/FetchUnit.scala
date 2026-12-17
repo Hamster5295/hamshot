@@ -297,8 +297,32 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     io.bpuPrediction(0).target,
     io.bpuPrediction(1).target,
   )
+  val predRedirectPlus2 = Mux(
+    predRedirect0,
+    io.bpuPrediction(0).targetPlus2,
+    io.bpuPrediction(1).targetPlus2,
+  )
+  val predRedirectPlus4 = Mux(
+    predRedirect0,
+    io.bpuPrediction(0).targetPlus4,
+    io.bpuPrediction(1).targetPlus4,
+  )
   val popBytes = Mux(pop1, firstLen + secondLen, Mux(pop0, firstLen, 0.U(4.W)))
-  val popHalf  = popBytes >> 1
+  // Sequential PC candidates can be computed without the TAGE result: when
+  // slot 0 is predicted taken the redirect branch overrides them anyway.
+  val out1SeqValid = outValid0 && !faultFirst && haveSecond
+  val pop1Seq = pop0 && out1SeqValid && io.out(1).ready && !io.redirect.valid
+  val popBytesSeq = Mux(
+    pop1Seq,
+    firstLen + secondLen,
+    Mux(pop0, firstLen, 0.U(4.W)),
+  )
+  val popHalf         = popBytesSeq >> 1
+  val seqPc           = (streamPc + popBytesSeq)(31, 0)
+  val seqPcPlus2      = (seqPc + 2.U)(31, 0)
+  val seqPcPlus4      = (seqPc + 4.U)(31, 0)
+  val redirectPcPlus2 = (io.redirect.bits.pc + 2.U)(31, 0)
+  val redirectPcPlus4 = (io.redirect.bits.pc + 4.U)(31, 0)
 
   val flush      = io.redirect.valid || predRedirect
   val redirectPc =
@@ -362,12 +386,25 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val redirectNextSkip    = Mux(flushReqFire, 0.U(3.W), redirectSkip)
   val redirectOutstanding = Mux(flushReqFire, 1.U(3.W), 0.U(3.W))
 
-  val nextStreamPc = WireDefault(streamPc + popBytes)
+  val nextStreamPc = Mux(
+    io.redirect.valid,
+    io.redirect.bits.pc,
+    Mux(predRedirect, predRedirectTarget, seqPc),
+  )
+  val nextStreamPcPlus2 = Mux(
+    io.redirect.valid,
+    redirectPcPlus2,
+    Mux(predRedirect, predRedirectPlus2, seqPcPlus2),
+  )
+  val nextStreamPcPlus4 = Mux(
+    io.redirect.valid,
+    redirectPcPlus4,
+    Mux(predRedirect, predRedirectPlus4, seqPcPlus4),
+  )
   when(io.redirect.valid) {
     hwHead          := 0.U
     hwTail          := 0.U
     hwCount         := 0.U
-    nextStreamPc    := io.redirect.bits.pc
     nextReqAddr     := redirectNextAddr
     nextReqSkip     := redirectNextSkip
     liveOutstanding := redirectOutstanding
@@ -376,7 +413,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     hwHead          := 0.U
     hwTail          := 0.U
     hwCount         := 0.U
-    nextStreamPc    := predRedirectTarget
     nextReqAddr     := redirectNextAddr
     nextReqSkip     := redirectNextSkip
     liveOutstanding := redirectOutstanding
@@ -391,6 +427,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     }
   }
   streamPc      := nextStreamPc
-  streamPcPlus2 := (nextStreamPc + 2.U)(31, 0)
-  streamPcPlus4 := (nextStreamPc + 4.U)(31, 0)
+  streamPcPlus2 := nextStreamPcPlus2
+  streamPcPlus4 := nextStreamPcPlus4
 }
