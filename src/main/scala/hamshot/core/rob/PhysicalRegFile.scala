@@ -29,7 +29,7 @@ class PhysicalRegFileIO(implicit p: HamshotParameter) extends Bundle {
   * write data visible even when more than two producers finish together. */
 class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
   val io     = IO(new PhysicalRegFileIO)
-  val qDepth = 3
+  val qDepth = 2
   val queue  = RegInit(
     VecInit(Seq.fill(qDepth)(0.U.asTypeOf(Valid(new RegWrite)))),
   )
@@ -48,7 +48,7 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
   port0.bits  := Mux1H(firstOh, cand.map(_.bits))
   port1.valid := secondOh.orR
   port1.bits  := Mux1H(secondOh, cand.map(_.bits))
-  io.draining := PopCount(VecInit(queue.map(_.valid)).asUInt) >= 3.U
+  io.draining := PopCount(VecInit(queue.map(_.valid)).asUInt) >= 2.U
   if (p.Sim) {
     assert(
       PopCount(VecInit(queue.map(_.valid)).asUInt) <= qDepth.U,
