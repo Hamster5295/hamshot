@@ -126,7 +126,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val redirectKill = redirectValid || io.branchFlushEarly
   val robSpace     = RobConfig.Depth.U - io.count
   val dispatchBase =
-    out0Valid && !io.serializeActive && !redirectKill && !io.irqValid
+    out0Valid && !io.serializeActive && !redirectValid && !io.irqValid
   val store0 = di0.opClass === OpClass.store && !firstExc
   val store1 = di1.opClass === OpClass.store
   val disp1  = dispatchBase && robSpace >= 1.U && io.issueSpace >= 1.U &&

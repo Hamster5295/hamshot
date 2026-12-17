@@ -423,8 +423,10 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.lsuBypassHit          := lsu.io.bypassHit
   exu.io.lsuBypassData         := lsu.io.bypassData
   // --- ROB module wiring ---
-  robUnit.io.alloc(0).valid := frontend.io.disp1
-  robUnit.io.alloc(1).valid := frontend.io.disp2
+  robUnit.io.alloc(0).valid :=
+    frontend.io.disp1 && !branchFlush && !trapValid
+  robUnit.io.alloc(1).valid :=
+    frontend.io.disp2 && !branchFlush && !trapValid
   robUnit.io.alloc(0).bits  := frontend.io.allocEntry0
   robUnit.io.alloc(1).bits  := frontend.io.allocEntry1
   robUnit.io.firstSerial    := frontend.io.firstSerial
