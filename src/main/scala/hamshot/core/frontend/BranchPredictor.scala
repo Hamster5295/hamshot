@@ -348,15 +348,24 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     io.rasCheckpoint(1) := rasPtr2
     rasPtr := Mux(io.recover.valid, io.recover.bits.rasPtr, rasPtr2)
 
-    // BTB tags/targets are updated when a control-flow instruction resolves.
+    // BTB tags/targets are updated one cycle after a control-flow instruction
+    // resolves, keeping the resolve/target path off the RAM write port.
+    val btbUpdValid  = RegInit(false.B)
+    val btbUpdPc     = RegInit(0.U(32.W))
+    val btbUpdTarget = RegInit(0.U(32.W))
+    btbUpdValid := io.update.valid && io.update.bits.isIndirect
     when(io.update.valid && io.update.bits.isIndirect) {
-      val writeIdx  = btbIndex(io.update.bits.pc)
+      btbUpdPc     := io.update.bits.pc
+      btbUpdTarget := io.update.bits.target
+    }
+    when(btbUpdValid) {
+      val writeIdx  = btbIndex(btbUpdPc)
       val writeData = Wire(new BtbEntry)
-      writeData.tag               := btbTag(io.update.bits.pc)
-      writeData.target            := io.update.bits.target
-      writeData.targetPlus2       := pcPlus2(io.update.bits.target)
-      writeData.targetPlus4       := pcPlus4(io.update.bits.target)
-      writeData.targetAlignedNext := alignedNext(io.update.bits.target)
+      writeData.tag               := btbTag(btbUpdPc)
+      writeData.target            := btbUpdTarget
+      writeData.targetPlus2       := pcPlus2(btbUpdTarget)
+      writeData.targetPlus4       := pcPlus4(btbUpdTarget)
+      writeData.targetAlignedNext := alignedNext(btbUpdTarget)
       btb.write(writeIdx, writeData)
       btbValid(writeIdx) := true.B
     }
