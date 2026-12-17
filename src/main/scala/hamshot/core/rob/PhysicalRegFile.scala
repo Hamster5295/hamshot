@@ -91,12 +91,15 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
     ports.foreach(w => when(w.valid)(mem.write(w.bits.addr, w.bits.data)))
     io.readAddr.map(a => mem.read(a))
   }
-  val bypass = Wire(Vec(qDepth + 2, Valid(new RegWrite)))
-  for (i <- 0 until qDepth) bypass(i)     := queue(i)
-  for (i <- 0 until 2) bypass(qDepth + i) := io.fwd(i)
+  // The draining hold guarantees at most one pending queue entry whenever
+  // executed operands or a serialized CSR actually consume read data.
+  val bypass = Wire(Vec(3, Valid(new RegWrite)))
+  bypass(0) := queue(0)
+  bypass(1) := io.fwd(0)
+  bypass(2) := io.fwd(1)
   for (i <- io.readAddr.indices) {
     val a   = io.readAddr(i)
-    val hit = VecInit((0 until (qDepth + 2)).map(k =>
+    val hit = VecInit((0 until 3).map(k =>
       bypass(k).valid && bypass(k).bits.addr === a,
     )).asUInt
     io.readData(i) := Mux(

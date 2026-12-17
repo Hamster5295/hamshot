@@ -155,7 +155,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val csrExecNow =
     serialAtHead && !csrPending && headEntry.info.opClass === OpClass.csr &&
-      !asyncResp
+      !asyncResp && !robUnit.io.draining
   val sysExecNow =
     serialAtHead && headEntry.info.opClass === OpClass.system && !asyncResp
   val mretNow   = sysExecNow && headEntry.info.systemOp === SystemOp.mret
