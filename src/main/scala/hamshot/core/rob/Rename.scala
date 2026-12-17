@@ -27,6 +27,9 @@ class Rename(implicit p: HamshotParameter) extends Module {
     Seq(PriorityEncoderOH(free), Reverse(PriorityEncoderOH(Reverse(free))))
 
   def arch(addr: UInt, fp: Bool) = if (p.ExtF) Cat(fp, addr) else addr
+  val ratWrValid                 = Wire(Vec(4, Bool()))
+  val ratWrAddr                  = Wire(Vec(4, UInt(p.ArchWidth.W)))
+  val ratWrData                  = Wire(Vec(4, UInt(p.PhysWidth.W)))
   for (i <- 0 until 2) {
     val a      = io.alloc(i)
     val d      = a.bits.info
@@ -52,14 +55,24 @@ class Rename(implicit p: HamshotParameter) extends Module {
     t.src(1) :=
       Mux(d.useRs2 || d.useFpRs2, lookup(arch(d.rs2, d.useFpRs2)), 0.U)
     if (p.ExtF) t.src(2) := Mux(d.useFpRs3, lookup(arch(d.rs3, true.B)), 0.U)
-    when(!io.recovering && rec.rd.orR)(rat(rec.rd) := rec.pd)
+    val u = io.undo(i)
+    ratWrValid(i) := Mux(
+      io.recovering,
+      u.valid && u.bits.rd.orR,
+      rec.rd.orR,
+    )
+    ratWrAddr(i) := Mux(io.recovering, u.bits.rd, rec.rd)
+    ratWrData(i) := Mux(io.recovering, u.bits.old, rec.pd)
   }
   // Undo port 0 is the youngest; later ports are older and win WAW.
-  for (i <- 0 until 4) {
+  for (i <- 2 until 4) {
     val u = io.undo(i)
-    when(io.recovering && u.valid && u.bits.rd.orR) {
-      rat(u.bits.rd) := u.bits.old
-    }
+    ratWrValid(i) := io.recovering && u.valid && u.bits.rd.orR
+    ratWrAddr(i)  := u.bits.rd
+    ratWrData(i)  := u.bits.old
+  }
+  for (i <- 0 until 4) {
+    when(ratWrValid(i))(rat(ratWrAddr(i)) := ratWrData(i))
   }
   val retired = (0 until 2).map { i =>
     val r = io.retire(i)
