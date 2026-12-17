@@ -150,10 +150,31 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     def rasBankIdx(idx: UInt): UInt =
       if (rasParam.IndexWidth == 1) 0.U
       else idx(rasParam.IndexWidth - 1, 1)
-    val rasTop = Mux(
+    // Writes are staged one cycle so fetch-side classification does not sit
+    // on the distributed-RAM write-enable path. A matching staged write is
+    // forwarded to the read port.
+    val rasBankW      = math.max(1, rasParam.IndexWidth - 1)
+    val rasEvenWrEn   = RegInit(false.B)
+    val rasEvenWrIdx  = Reg(UInt(rasBankW.W))
+    val rasEvenWrData = Reg(UInt(32.W))
+    val rasOddWrEn    = RegInit(false.B)
+    val rasOddWrIdx   = Reg(UInt(rasBankW.W))
+    val rasOddWrData  = Reg(UInt(32.W))
+    val rasTopEvenIdx = rasBankIdx(rasTopIdx)
+    val rasEvenRd     = rasEven.read(rasTopEvenIdx)
+    val rasOddRd      = rasOdd.read(rasBankIdx(rasTopIdx))
+    val rasTop        = Mux(
       rasTopIdx(0),
-      rasOdd.read(rasBankIdx(rasTopIdx)),
-      rasEven.read(rasBankIdx(rasTopIdx)),
+      Mux(
+        rasOddWrEn && rasOddWrIdx === rasBankIdx(rasTopIdx),
+        rasOddWrData,
+        rasOddRd,
+      ),
+      Mux(
+        rasEvenWrEn && rasTopEvenIdx === rasBankIdx(rasTopIdx),
+        rasEvenWrData,
+        rasEvenRd,
+      ),
     )
 
     def btbIndex(pc: UInt): UInt = pc(btbParam.IndexWidth, 1)
@@ -325,11 +346,22 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       io.rasUpdate(0).bits.retAddr,
       io.rasUpdate(1).bits.retAddr,
     )
+    // Stage the RAM write; actual memory update happens on the next edge.
+    rasEvenWrEn := push0Even || push1Even
     when(push0Even || push1Even) {
-      rasEven.write(rasEvenIdx, rasEvenData)
+      rasEvenWrIdx  := rasEvenIdx
+      rasEvenWrData := rasEvenData
     }
+    rasOddWrEn := push0Odd || push1Odd
     when(push0Odd || push1Odd) {
-      rasOdd.write(rasOddIdx, rasOddData)
+      rasOddWrIdx  := rasOddIdx
+      rasOddWrData := rasOddData
+    }
+    when(rasEvenWrEn) {
+      rasEven.write(rasEvenWrIdx, rasEvenWrData)
+    }
+    when(rasOddWrEn) {
+      rasOdd.write(rasOddWrIdx, rasOddWrData)
     }
     io.rasCheckpoint(0) := rasPtr1
     io.rasCheckpoint(1) := rasPtr2
