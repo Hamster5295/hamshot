@@ -393,7 +393,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(0).fflags := Mux(fpuRespTake, fpuRespFflags, 0.U)
   }
 
-  val loadBypassFire = (s0Load || s1Load) && io.lsuBypassHit && !io.trapValid
+  val loadBypassFire = io.lsuBypassHit && !io.trapValid
   val bypassIdxNext  = Mux(lsuOnSlot1, issIdx1, issIdx0)
   val bypassPdNext   = Mux(lsuOnSlot1, issPd1, issPd0)
   val bypassResult   = extractLoad(bypassRaw, bypassEff, bypassFunc)
