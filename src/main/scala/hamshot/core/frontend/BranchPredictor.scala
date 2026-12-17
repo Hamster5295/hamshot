@@ -54,9 +54,8 @@ class BpuRecover(implicit p: HamshotParameter) extends Bundle {
 }
 
 class BtbEntry(implicit p: HamshotParameter) extends Bundle {
-  private val tagW = if (p.Fpga) 8 else p.Branch.TargetBuf.TagWidth
-  val tag          = UInt(tagW.W)
-  val target       = UInt(32.W)
+  val tag    = UInt(p.Branch.TargetBuf.TagWidth.W)
+  val target = UInt(32.W)
 }
 
 class TageEntry(val tagW: Int, val ctrW: Int) extends Bundle {
@@ -136,9 +135,8 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     )
     // Base counters are stored XORed with the reset value so zero-initialized
     // LUTRAM decodes to weak-not-taken from cycle 0.
-    val baseBht    = Mem(gshareParam.Depth, UInt(gshareParam.RecordWidth.W))
-    val enableTage = !p.Fpga
-    val ghr        = RegInit(0.U(gshareParam.GhrWidth.W))
+    val baseBht = Mem(gshareParam.Depth, UInt(gshareParam.RecordWidth.W))
+    val ghr     = RegInit(0.U(gshareParam.GhrWidth.W))
 
     // Even/odd banking gives each RAS bank a single write port so synthesis can
     // map the stack to distributed RAM; two consecutive pushes hit opposite banks.
@@ -152,37 +150,14 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     def rasBankIdx(idx: UInt): UInt =
       if (rasParam.IndexWidth == 1) 0.U
       else idx(rasParam.IndexWidth - 1, 1)
-    // Writes are staged one cycle so fetch-side classification does not sit
-    // on the distributed-RAM write-enable path. A matching staged write is
-    // forwarded to the read port.
-    val rasBankW      = math.max(1, rasParam.IndexWidth - 1)
-    val rasEvenWrEn   = RegInit(false.B)
-    val rasEvenWrIdx  = Reg(UInt(rasBankW.W))
-    val rasEvenWrData = Reg(UInt(32.W))
-    val rasOddWrEn    = RegInit(false.B)
-    val rasOddWrIdx   = Reg(UInt(rasBankW.W))
-    val rasOddWrData  = Reg(UInt(32.W))
-    val rasTopEvenIdx = rasBankIdx(rasTopIdx)
-    val rasEvenRd     = rasEven.read(rasTopEvenIdx)
-    val rasOddRd      = rasOdd.read(rasBankIdx(rasTopIdx))
-    val rasTop        = Mux(
+    val rasTop = Mux(
       rasTopIdx(0),
-      Mux(
-        rasOddWrEn && rasOddWrIdx === rasBankIdx(rasTopIdx),
-        rasOddWrData,
-        rasOddRd,
-      ),
-      Mux(
-        rasEvenWrEn && rasTopEvenIdx === rasBankIdx(rasTopIdx),
-        rasEvenWrData,
-        rasEvenRd,
-      ),
+      rasOdd.read(rasBankIdx(rasTopIdx)),
+      rasEven.read(rasBankIdx(rasTopIdx)),
     )
 
     def btbIndex(pc: UInt): UInt = pc(btbParam.IndexWidth, 1)
-    def btbTag(pc: UInt):   UInt =
-      if (p.Fpga) pc(btbParam.IndexWidth + 8, btbParam.IndexWidth + 1)
-      else pc(31, btbParam.IndexWidth + 1)
+    def btbTag(pc:   UInt): UInt = pc(31, btbParam.IndexWidth + 1)
 
     // Two tagged TAGE tables over a bimodal
     // base. History lengths are 24 and 32 bits; the 32-bit GHR is folded with
@@ -280,27 +255,23 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       val baseVal  = baseBht.read(baseIdx) ^ initCnt
       val basePred = baseVal(gshareParam.RecordWidth - 1)
 
-      val dirPred = if (enableTage) {
-        val idx0    = tageIndex(pc, ghr, tageHist(0))
-        val idx1    = tageIndex(pc, ghr, tageHist(1))
-        val tg0     = tageTagOf(pc, ghr, tageHist(0))
-        val tg1     = tageTagOf(pc, ghr, tageHist(1))
-        val qEntry0 = tageMem(0).read(idx0)
-        val qEntry1 = tageMem(1).read(idx1)
-        val m0      = qEntry0.valid && qEntry0.tag === tg0
-        val m1      = qEntry1.valid && qEntry1.tag === tg1
+      val idx0    = tageIndex(pc, ghr, tageHist(0))
+      val idx1    = tageIndex(pc, ghr, tageHist(1))
+      val tg0     = tageTagOf(pc, ghr, tageHist(0))
+      val tg1     = tageTagOf(pc, ghr, tageHist(1))
+      val qEntry0 = tageMem(0).read(idx0)
+      val qEntry1 = tageMem(1).read(idx1)
+      val m0      = qEntry0.valid && qEntry0.tag === tg0
+      val m1      = qEntry1.valid && qEntry1.tag === tg1
+      val dirPred = Mux(
+        m1,
+        qEntry1.ctr(tageCw - 1),
         Mux(
-          m1,
-          qEntry1.ctr(tageCw - 1),
-          Mux(
-            m0,
-            qEntry0.ctr(tageCw - 1),
-            basePred,
-          ),
-        )
-      } else {
-        basePred
-      }
+          m0,
+          qEntry0.ctr(tageCw - 1),
+          basePred,
+        ),
+      )
 
       val btbTarget = Mux(hit, btEntry.target, pc)
       io.prediction(i).taken := Mux(
@@ -313,8 +284,7 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
         directTarget,
         Mux(returnOk, rasTop, btbTarget),
       )
-      io.prediction(i).bhtIndex :=
-        (if (enableTage) histHash(pc) ^ ghr else 0.U)
+      io.prediction(i).bhtIndex := histHash(pc) ^ ghr
     }
 
     // Return-address stack update from early fetch classification.
@@ -355,22 +325,11 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       io.rasUpdate(0).bits.retAddr,
       io.rasUpdate(1).bits.retAddr,
     )
-    // Stage the RAM write; actual memory update happens on the next edge.
-    rasEvenWrEn := push0Even || push1Even
     when(push0Even || push1Even) {
-      rasEvenWrIdx  := rasEvenIdx
-      rasEvenWrData := rasEvenData
+      rasEven.write(rasEvenIdx, rasEvenData)
     }
-    rasOddWrEn := push0Odd || push1Odd
     when(push0Odd || push1Odd) {
-      rasOddWrIdx  := rasOddIdx
-      rasOddWrData := rasOddData
-    }
-    when(rasEvenWrEn) {
-      rasEven.write(rasEvenWrIdx, rasEvenWrData)
-    }
-    when(rasOddWrEn) {
-      rasOdd.write(rasOddWrIdx, rasOddWrData)
+      rasOdd.write(rasOddIdx, rasOddData)
     }
     io.rasCheckpoint(0) := rasPtr1
     io.rasCheckpoint(1) := rasPtr2
@@ -402,11 +361,48 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     val hasQ   = qCount =/= 0.U
     // Train one cycle after arbitration. This breaks the path from commit
     // (including redirect suppression) through table read/modify/write.
-    val updValid   = RegNext(hasQ || c0V, false.B)
-    val updBits    = RegEnable(Mux(hasQ, q0, c0Bits), hasQ || c0V)
-    val updPc      = updBits.pc
-    val updTaken   = updBits.taken
-    val updBhtIdx  = updBits.bhtIndex
+    val updValid  = RegNext(hasQ || c0V, false.B)
+    val updBits   = RegEnable(Mux(hasQ, q0, c0Bits), hasQ || c0V)
+    val updPc     = updBits.pc
+    val updTaken  = updBits.taken
+    val updBhtIdx = updBits.bhtIndex
+    val updGhr    = histHash(updPc) ^ updBhtIdx
+
+    val nq0    = WireDefault(0.U.asTypeOf(new BpuBhtUpdate))
+    val nq1    = WireDefault(0.U.asTypeOf(new BpuBhtUpdate))
+    val nCount = WireDefault(0.U(2.W))
+    switch(qCount) {
+      is(0.U) {
+        when(c1V) {
+          nq0    := c1Bits
+          nCount := 1.U
+        }
+      }
+      is(1.U) {
+        when(c0V) {
+          nq0 := c0Bits
+          when(c1V) {
+            nq1    := c1Bits
+            nCount := 2.U
+          }.otherwise {
+            nCount := 1.U
+          }
+        }
+      }
+      is(2.U) {
+        nq0 := q1
+        when(c0V) {
+          nq1    := c0Bits
+          nCount := 2.U
+        }.otherwise {
+          nCount := 1.U
+        }
+      }
+    }
+    qCount := nCount
+    q0     := nq0
+    q1     := nq1
+
     val updBaseIdx = updPc(baseBits + 1, 2) ^
       Cat(updPc(1), 0.U((baseBits - 1).W))
     val updBaseOld = baseBht.read(updBaseIdx) ^ initCnt
@@ -417,144 +413,102 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       )
     }
 
-    if (enableTage) {
-      val updGhr = histHash(updPc) ^ updBhtIdx
+    val uIdx0   = tageIndex(updPc, updGhr, tageHist(0))
+    val uIdx1   = tageIndex(updPc, updGhr, tageHist(1))
+    val uTg0    = tageTagOf(updPc, updGhr, tageHist(0))
+    val uTg1    = tageTagOf(updPc, updGhr, tageHist(1))
+    val uEntry0 = tageMem(0).read(uIdx0)
+    val uEntry1 = tageMem(1).read(uIdx1)
+    val uTag0   = uEntry0.tag
+    val uTag1   = uEntry1.tag
+    val uCtr0   = uEntry0.ctr
+    val uCtr1   = uEntry1.ctr
+    val uUse0   = uEntry0.use
+    val uUse1   = uEntry1.use
+    val uValid0 = uEntry0.valid
+    val uValid1 = uEntry1.valid
+    val uMatch0 = uValid0 && uTag0 === uTg0
+    val uMatch1 = uValid1 && uTag1 === uTg1
+    val prov1   = uMatch1
+    val prov0   = uMatch0 && !uMatch1
+    val provAny = uMatch0 || uMatch1
+    val baseMsb = updBaseOld(gshareParam.RecordWidth - 1)
+    val updPred = Mux(
+      prov1,
+      uCtr1(tageCw - 1),
+      Mux(prov0, uCtr0(tageCw - 1), baseMsb),
+    )
+    val wrong = updPred =/= updTaken
 
-      val nq0    = WireDefault(0.U.asTypeOf(new BpuBhtUpdate))
-      val nq1    = WireDefault(0.U.asTypeOf(new BpuBhtUpdate))
-      val nCount = WireDefault(0.U(2.W))
-      switch(qCount) {
-        is(0.U) {
-          when(c1V) {
-            nq0    := c1Bits
-            nCount := 1.U
-          }
-        }
-        is(1.U) {
-          when(c0V) {
-            nq0 := c0Bits
-            when(c1V) {
-              nq1    := c1Bits
-              nCount := 2.U
-            }.otherwise {
-              nCount := 1.U
-            }
-          }
-        }
-        is(2.U) {
-          nq0 := q1
-          when(c0V) {
-            nq1    := c0Bits
-            nCount := 2.U
-          }.otherwise {
-            nCount := 1.U
-          }
-        }
-      }
-      qCount := nCount
-      q0     := nq0
-      q1     := nq1
+    val tageMaxCtr  = ((BigInt(1) << tageCw) - 1).U(tageCw.W)
+    val tageInitCtr = (BigInt(1) << (tageCw - 1)).U(tageCw.W)
+    val avail0      = !uValid0 || uUse0 === 0.U
+    val avail1      = !uValid1 || uUse1 === 0.U
+    val allocCtr    = Mux(updTaken, tageInitCtr, tageInitCtr - 1.U)
+    val alloc0      = wrong && !provAny && avail0
+    val alloc1      = wrong && !prov1 &&
+      (prov0 || (!provAny && !avail0)) && avail1
 
-      val uIdx0   = tageIndex(updPc, updGhr, tageHist(0))
-      val uIdx1   = tageIndex(updPc, updGhr, tageHist(1))
-      val uTg0    = tageTagOf(updPc, updGhr, tageHist(0))
-      val uTg1    = tageTagOf(updPc, updGhr, tageHist(1))
-      val uEntry0 = tageMem(0).read(uIdx0)
-      val uEntry1 = tageMem(1).read(uIdx1)
-      val uTag0   = uEntry0.tag
-      val uTag1   = uEntry1.tag
-      val uCtr0   = uEntry0.ctr
-      val uCtr1   = uEntry1.ctr
-      val uUse0   = uEntry0.use
-      val uUse1   = uEntry1.use
-      val uValid0 = uEntry0.valid
-      val uValid1 = uEntry1.valid
-      val uMatch0 = uValid0 && uTag0 === uTg0
-      val uMatch1 = uValid1 && uTag1 === uTg1
-      val prov1   = uMatch1
-      val prov0   = uMatch0 && !uMatch1
-      val provAny = uMatch0 || uMatch1
-      val baseMsb = updBaseOld(gshareParam.RecordWidth - 1)
-      val updPred = Mux(
-        prov1,
-        uCtr1(tageCw - 1),
-        Mux(prov0, uCtr0(tageCw - 1), baseMsb),
-      )
-      val wrong = updPred =/= updTaken
+    val wr0 = prov0 || alloc0
+    val wr1 = prov1 || alloc1
 
-      val tageMaxCtr  = ((BigInt(1) << tageCw) - 1).U(tageCw.W)
-      val tageInitCtr = (BigInt(1) << (tageCw - 1)).U(tageCw.W)
-      val avail0      = !uValid0 || uUse0 === 0.U
-      val avail1      = !uValid1 || uUse1 === 0.U
-      val allocCtr    = Mux(updTaken, tageInitCtr, tageInitCtr - 1.U)
-      val alloc0      = wrong && !provAny && avail0
-      val alloc1      = wrong && !prov1 &&
-        (prov0 || (!provAny && !avail0)) && avail1
-
-      val wr0 = prov0 || alloc0
-      val wr1 = prov1 || alloc1
-
-      val wEntry0 = Wire(new TageEntry(tageTagW, tageCw))
-      wEntry0.valid := true.B
-      wEntry0.tag   := Mux(alloc0, uTg0, uTag0)
-      wEntry0.ctr   := Mux(
-        alloc0,
-        allocCtr,
-        satCounter(uCtr0, updTaken, tageMaxCtr),
-      )
-      wEntry0.use := Mux(alloc0, 0.U(2.W), satUseful(uUse0, wrong))
-      when(updValid && wr0) {
-        tageMem(0).write(uIdx0, wEntry0)
-      }
-
-      val wEntry1 = Wire(new TageEntry(tageTagW, tageCw))
-      wEntry1.valid := true.B
-      wEntry1.tag   := Mux(alloc1, uTg1, uTag1)
-      wEntry1.ctr   := Mux(
-        alloc1,
-        allocCtr,
-        satCounter(uCtr1, updTaken, tageMaxCtr),
-      )
-      wEntry1.use := Mux(alloc1, 0.U(2.W), satUseful(uUse1, wrong))
-      when(updValid && wr1) {
-        tageMem(1).write(uIdx1, wEntry1)
-      }
-
+    val wEntry0 = Wire(new TageEntry(tageTagW, tageCw))
+    wEntry0.valid := true.B
+    wEntry0.tag   := Mux(alloc0, uTg0, uTag0)
+    wEntry0.ctr   := Mux(
+      alloc0,
+      allocCtr,
+      satCounter(uCtr0, updTaken, tageMaxCtr),
+    )
+    wEntry0.use := Mux(alloc0, 0.U(2.W), satUseful(uUse0, wrong))
+    when(updValid && wr0) {
+      tageMem(0).write(uIdx0, wEntry0)
     }
 
-    if (enableTage) {
-      val fetch0Valid =
-        io.fetchUpdate(0).valid && io.fetchUpdate(0).bits.isBranch
-      val fetch1Valid =
-        io.fetchUpdate(1).valid && io.fetchUpdate(1).bits.isBranch
-      val ghrAfter0 = Mux(
-        fetch0Valid,
-        Cat(ghr, io.fetchUpdate(0).bits.taken.asUInt)(
-          gshareParam.GhrWidth - 1,
-          0,
-        ),
-        ghr,
-      )
-      val ghrAfter1 = Mux(
-        fetch1Valid,
-        Cat(ghrAfter0, io.fetchUpdate(1).bits.taken.asUInt)(
-          gshareParam.GhrWidth - 1,
-          0,
-        ),
-        ghrAfter0,
-      )
-      val ghrBeforeRecover =
-        histHash(io.recover.bits.pc) ^ io.recover.bits.bhtIndex
-      val ghrRecovered = Mux(
-        io.recover.bits.isBranch,
-        Cat(ghrBeforeRecover, io.recover.bits.taken.asUInt)(
-          gshareParam.GhrWidth - 1,
-          0,
-        ),
-        ghrBeforeRecover,
-      )
-      ghr := Mux(io.recover.valid, ghrRecovered, ghrAfter1)
+    val wEntry1 = Wire(new TageEntry(tageTagW, tageCw))
+    wEntry1.valid := true.B
+    wEntry1.tag   := Mux(alloc1, uTg1, uTag1)
+    wEntry1.ctr   := Mux(
+      alloc1,
+      allocCtr,
+      satCounter(uCtr1, updTaken, tageMaxCtr),
+    )
+    wEntry1.use := Mux(alloc1, 0.U(2.W), satUseful(uUse1, wrong))
+    when(updValid && wr1) {
+      tageMem(1).write(uIdx1, wEntry1)
     }
+
+    val fetch0Valid =
+      io.fetchUpdate(0).valid && io.fetchUpdate(0).bits.isBranch
+    val fetch1Valid =
+      io.fetchUpdate(1).valid && io.fetchUpdate(1).bits.isBranch
+    val ghrAfter0 = Mux(
+      fetch0Valid,
+      Cat(ghr, io.fetchUpdate(0).bits.taken.asUInt)(
+        gshareParam.GhrWidth - 1,
+        0,
+      ),
+      ghr,
+    )
+    val ghrAfter1 = Mux(
+      fetch1Valid,
+      Cat(ghrAfter0, io.fetchUpdate(1).bits.taken.asUInt)(
+        gshareParam.GhrWidth - 1,
+        0,
+      ),
+      ghrAfter0,
+    )
+    val ghrBeforeRecover =
+      histHash(io.recover.bits.pc) ^ io.recover.bits.bhtIndex
+    val ghrRecovered = Mux(
+      io.recover.bits.isBranch,
+      Cat(ghrBeforeRecover, io.recover.bits.taken.asUInt)(
+        gshareParam.GhrWidth - 1,
+        0,
+      ),
+      ghrBeforeRecover,
+    )
+    ghr := Mux(io.recover.valid, ghrRecovered, ghrAfter1)
   } else {
     for (i <- 0 until 2) {
       io.prediction(i).taken    := false.B

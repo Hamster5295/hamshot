@@ -9,8 +9,7 @@ class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
   val alloc     = Input(Vec(2, Valid(new DispatchEntry)))
   val token     = Input(Vec(2, new IssueToken))
   val dest      = Input(Vec(2, UInt(p.PhysWidth.W)))
-  val wake      = Input(Vec(5, Valid(UInt(p.PhysWidth.W))))
-  val reclaim   = Input(UInt(p.PhysCount.W))
+  val wake      = Input(Vec(4, Valid(UInt(p.PhysWidth.W))))
   val head      = Input(UInt(RobConfig.IdxWidth.W))
   val flush     = Input(Valid(UInt(RobConfig.IdxWidth.W)))
   val trap      = Input(Bool())
@@ -50,7 +49,7 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
   val wakes = io.wake.map(w =>
     Mux(w.valid, UIntToOH(w.bits, p.PhysCount), 0.U),
   ).reduce(_ | _)
-  busy := (busy & ~wakes & ~io.reclaim) | newBusy
+  busy := (busy & ~wakes) | newBusy
   def hit(src: UInt) =
     io.wake.map(w => w.valid && w.bits === src).reduce(_ || _)
   val free   = ~valid
@@ -67,7 +66,7 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     s.store   := op === OpClass.store
     s.load    := op === OpClass.load
     s.special := op === OpClass.mdu || op === OpClass.fp
-    s.slow    := op === OpClass.fp || op === OpClass.mdu
+    s.slow    := op === OpClass.fp || (op === OpClass.mdu && d.funct3(2))
     val enqueue = a.valid && !a.bits.exc && op =/= OpClass.system &&
       op =/= OpClass.csr
     val waits = VecInit(s.token.src.map { src =>
@@ -104,7 +103,7 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
   )).asUInt
   val first  = oldest(eligible.asUInt)
   val noMem  = (first & (ctrl | mem)).orR
-  val noCtrl = noMem
+  val noCtrl = (first & ctrl).orR
   val second = oldest(eligible.asUInt & ~first & ~special &
     ~Mux(noMem, mem, 0.U) & ~Mux(noCtrl, ctrl, 0.U))
   val advance = !io.hold && !io.trap && !io.flush.valid

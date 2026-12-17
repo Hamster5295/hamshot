@@ -9,7 +9,6 @@ import hamshot.core.lsu.LsuSync
 import hamshot.core.rob.Completion
 import hamshot.core.rob.ExecuteEntry
 import hamshot.core.rob.IssueToken
-import hamshot.core.rob.RegWrite
 import hamshot.core.rob.RobConfig
 import hamshot.isa.OpClass
 import hamshot.utils.CoreUtils.branchTaken
@@ -19,27 +18,25 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val executing = Output(Vec(2, new IssueToken))
   val active    = Output(Vec(2, Bool()))
   val operands  = Input(Vec(2, new ExecuteEntry))
-  val wbBypass  = Output(Vec(3, Valid(new RegWrite)))
-  val exBypass  = Output(Vec(2, Valid(new RegWrite)))
   val hold      = Output(Bool())
   val slowReady = Output(Bool())
   val stallMdu  = Output(Bool())
+  val draining  = Input(Bool())
 
   val csrFrm    = Input(UInt(3.W))
   val trapValid = Input(Bool())
 
+  val lsuLateValid          = Input(Bool())
   val lsuStoreRespHandshake = Input(Bool())
   val lsuLoadFull           = Input(Bool())
   val lsuSync               = Input(new LsuSync)
   val lsuBypassHit          = Input(Bool())
   val lsuBypassData         = Input(UInt(32.W))
-  val lsuComp               = Input(new Completion)
 
-  val comp = Output(Vec(3, new Completion))
+  val comp = Output(Vec(2, new Completion))
 
   val branchFlush       = Output(Bool())
   val branchFlushIdx    = Output(UInt(RobConfig.IdxWidth.W))
-  val branchFlushSeq    = Output(UInt((RobConfig.IdxWidth + 1).W))
   val branchFlushTarget = Output(UInt(32.W))
   val bpuUpdate         = Output(Valid(new BpuUpdate))
 
@@ -63,12 +60,10 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /**
-  * Issue tokens first enter RR, where Rob reads the PRF and decoded payload.
-  * Operand values are registered before the ALU/LSU stage. EX results and
-  * asynchronous load/slow results enter a two-entry WB register; only WB
-  * drives ROB completion and the PRF. A fixed-latency producer wakes consumers
-  * while it leaves RR, and its EX result is forwarded into the next RR read.
-  * Load/SQ forwarding and exceptions never enter the issue-select cone.
+  * Registered issue tokens address the PRF and payload in parallel. Execute
+  * holds the pair atomically under load backpressure and while a long-latency
+  * result borrows port zero. A redirect cancels the next pair, not the
+  * current pair: a younger same-pair operation can only be a speculative ALU.
   */
 class Exu(implicit p: HamshotParameter) extends Module {
   val io = IO(new ExuIO)
@@ -86,36 +81,26 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mduRsp   = 1.U(1.W)
   val mduState = RegInit(mduIdle)
   val mduIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
-  val mduPd    = RegInit(0.U(p.PhysWidth.W))
 
   val fpuIdle  = 0.U(1.W)
   val fpuBusy  = 1.U(1.W)
   val fpuState = RegInit(fpuIdle)
   val fpuIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
-  val fpuPd    = RegInit(0.U(p.PhysWidth.W))
 
-  // Registered RR token, registered EX operand snapshot, registered WB.
-  val rr = RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
-  val ex = RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new ExecuteEntry)))))
-  val exIdxReg = RegInit(VecInit(Seq.fill(2)(0.U(RobConfig.IdxWidth.W))))
-  val exSeqReg =
-    RegInit(VecInit(Seq.fill(2)(0.U((RobConfig.IdxWidth + 1).W))))
-  val exPdReg    = RegInit(VecInit(Seq.fill(2)(0.U(p.PhysWidth.W))))
-  val exLoadReg  = RegInit(VecInit(Seq.fill(2)(false.B)))
-  val exStoreReg = RegInit(VecInit(Seq.fill(2)(false.B)))
-  val wb    = RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new Completion)))))
-  val lsuWb = RegInit(0.U.asTypeOf(Valid(new Completion)))
-
-  for (i <- 0 until 2) io.executing(i) := rr(i).bits
-  io.active                            := rr.map(_.valid)
+  val active =
+    RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
+  val issValid0 = active(0).valid
+  val issValid1 = active(1).valid
+  val issIdx0   = active(0).bits.idx
+  val issIdx1   = active(1).bits.idx
+  for (i <- 0 until 2) io.executing(i) := active(i).bits
+  io.active                            := active.map(_.valid)
   val bpuUpdate = WireDefault(0.U.asTypeOf(Valid(new BpuUpdate)))
-  val compNext  =
-    WireDefault(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new Completion)))))
 
-  val branchFlush    = WireDefault(false.B)
-  val branchFlushIdx = WireDefault(0.U(RobConfig.IdxWidth.W))
-  val branchFlushSeq =
-    WireDefault(0.U((RobConfig.IdxWidth + 1).W))
+  val comp = WireDefault(0.U.asTypeOf(Vec(2, new Completion)))
+
+  val branchFlush       = WireDefault(false.B)
+  val branchFlushIdx    = WireDefault(0.U(RobConfig.IdxWidth.W))
   val branchFlushTarget = WireDefault(0.U(32.W))
   val branchFlushType   = WireDefault(0.U(2.W))
   val branchFlushPc     = WireDefault(0.U(32.W))
@@ -196,34 +181,19 @@ class Exu(implicit p: HamshotParameter) extends Module {
       bpuUpdate.bits.retAddr    := e.pc + e.len
     }
 
-  val e0 = ex(0).bits
-  val e1 = ex(1).bits
-  def exIdx(i: Int): UInt = exIdxReg(i)
-  def exPd(i:  Int): UInt = exPdReg(i)
-  val mduRespTake = mduState === mduRsp && mdu.io.resp.valid
-  val fpuRespTake = fpuState === fpuBusy && fpuRespValid
-  val asyncResp = mduRespTake || fpuRespTake
-  val stage0IsLoad = ex(0).valid && exLoadReg(0)
-  val stage1IsLoad = ex(1).valid && exLoadReg(1)
+  val e0               = io.operands(0)
+  val e1               = io.operands(1)
+  val drain            = io.draining && io.lsuLateValid
+  val mduRespTake      = mduState === mduRsp && mdu.io.resp.valid && !drain
+  val fpuRespTake      = fpuState === fpuBusy && fpuRespValid && !drain
+  val asyncResp        = mduRespTake || fpuRespTake
+  val stage0IsLoad     = issValid0 && e0.info.opClass === OpClass.load
+  val stage1IsLoad     = issValid1 && e1.info.opClass === OpClass.load
   val stageLoadBlocked = (stage0IsLoad || stage1IsLoad) && io.lsuLoadFull
-  // A result arriving from outside the execute lanes uses the WB register
-  // while EX stays frozen, so writeback never needs a third write port.
-  val responseHold = asyncResp
-  val stageHold    = stageLoadBlocked || responseHold
-  val execEnable   = !stageHold
-  val stageValid0  = ex(0).valid && execEnable
-  val stageValid1  = ex(1).valid && execEnable
-  // Memory lanes decode their own hold condition directly so the LSU request
-  // path does not pass through the combined stage-hold cone.
-  def memLoadValid(i: Int): Bool = {
-    val e = if (i == 0) e0 else e1
-    ex(i).valid && e.info.opClass === OpClass.load && !responseHold &&
-    !io.lsuLoadFull
-  }
-  def memStoreValid(i: Int): Bool = {
-    val e = if (i == 0) e0 else e1
-    ex(i).valid && e.info.opClass === OpClass.store && !responseHold
-  }
+  val stageHold        = stageLoadBlocked || asyncResp || drain
+  val execEnable       = !stageHold
+  val stageValid0      = issValid0 && execEnable
+  val stageValid1      = issValid1 && execEnable
 
   val branchTaken0 =
     branchTaken(e0.info.funct3, alu0.io.equal, alu0.io.lt, alu0.io.ltu)
@@ -244,12 +214,14 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   val fast0Valid = stageValid0 && isFast(e0.info.opClass)
   val fast1Valid = stageValid1 && isFast(e1.info.opClass)
-  val s0Load     = memLoadValid(0)
-  val s0Store    = memStoreValid(0)
+  val s0Load     = stageValid0 && e0.info.opClass === OpClass.load
+  val s0Store    = stageValid0 && e0.info.opClass === OpClass.store
   val s0Mdu      = stageValid0 && e0.info.opClass === OpClass.mdu
+  val s0MduFast  = s0Mdu && e0.info.funct3(2) === 0.U
+  val s0MduSlow  = s0Mdu && e0.info.funct3(2) === 1.U
   val s0Fp       = stageValid0 && e0.info.opClass === OpClass.fp
-  val s1Load     = memLoadValid(1)
-  val s1Store    = memStoreValid(1)
+  val s1Load     = stageValid1 && e1.info.opClass === OpClass.load
+  val s1Store    = stageValid1 && e1.info.opClass === OpClass.store
   val lsuOnSlot1 = s1Load || s1Store
 
   val ctrlTarget0 = controlTarget(e0)
@@ -259,7 +231,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mispredict1 = fast1Valid && isCtrlClass(e1.info.opClass) &&
     (ctrl1 =/= e1.predTaken || (ctrl1 && ctrlTarget1 =/= e1.targetAddr))
 
-  val mduReqFire = s0Mdu && mduState === mduIdle && mdu.io.req.ready
+  val mduReqFire = s0MduSlow && mduState === mduIdle && mdu.io.req.ready
 
   val fpRmResolved = Mux(e0.info.rm === 7.U, io.csrFrm, e0.info.rm)
   val fpStart      =
@@ -272,7 +244,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     fp.io.req.bits.src2 := e0.src2Val
     fp.io.req.bits.src3 := e0.src3Val
     fp.io.req.bits.rm   := fpRmResolved
-    fp.io.resp.ready    := fpuState === fpuBusy
+    fp.io.resp.ready    := fpuState === fpuBusy && !drain
     fp.io.flush         := io.trapValid
     fpuReqReady         := fp.io.req.ready
     fpuRespValid        := fp.io.resp.valid
@@ -281,80 +253,113 @@ class Exu(implicit p: HamshotParameter) extends Module {
   }
   val fpuReqFire = fpStart && fpuReqReady
 
-  def lsuReq(e: ExecuteEntry, load: Bool, store: Bool): LsuReq = {
+  def lsuReq(e: ExecuteEntry): LsuReq = {
     val out = WireDefault(0.U.asTypeOf(new LsuReq))
     out.src1Val := e.src1Val
     out.src2Val := e.src2Val
     out.imm     := e.info.imm
     out.funct3  := e.info.funct3
-    out.isLoad  := load
-    out.isStore := store
-    out.pd      := 0.U
+    out.opClass := e.info.opClass
     out
   }
 
   io.lsuReqValid := s0Load || s0Store || lsuOnSlot1
-  io.lsuReqIdx   := Mux(lsuOnSlot1, exIdx(1), exIdx(0))
-  io.lsuReqEntry := Mux(
-    lsuOnSlot1,
-    lsuReq(e1, exLoadReg(1), exStoreReg(1)),
-    lsuReq(e0, exLoadReg(0), exStoreReg(0)),
-  )
-  io.lsuReqEntry.pd := Mux(lsuOnSlot1, exPd(1), exPd(0))
+  io.lsuReqIdx   := Mux(lsuOnSlot1, issIdx1, issIdx0)
+  io.lsuReqEntry := Mux(lsuOnSlot1, lsuReq(e1), lsuReq(e0))
 
-  for (i <- 0 until 2) {
-    val fastBypass = if (i == 0) fast0Valid else fast1Valid
-    io.exBypass(i).valid     := fastBypass && exPd(i).orR
-    io.exBypass(i).bits.addr := exPd(i)
-    io.exBypass(i).bits.data := (if (i == 0) result0 else result1)
+  when(fast0Valid) {
+    comp(0).valid  := true.B
+    comp(0).idx    := issIdx0
+    comp(0).result := result0
+    comp(0).nextPc := nextPc0
+    comp(0).taken  := ctrl0
+    when(mispredict0) {
+      flushNow       := true.B
+      flushIdxNow    := issIdx0
+      flushTargetNow := nextPc0
+      flushPcNow     := e0.pc
+      flushTakenNow  := ctrl0
+      flushBhtNow    := e0.predBhtIndex
+      flushRasNow    := e0.predRasPtr
+    }
+    updatePredictor(e0, ctrl0, nextPc0)
+  }
+  when(fast1Valid) {
+    comp(1).valid  := true.B
+    comp(1).idx    := issIdx1
+    comp(1).result := result1
+    comp(1).nextPc := nextPc1
+    comp(1).taken  := ctrl1
+    when(mispredict1) {
+      flushNow       := true.B
+      flushIdxNow    := issIdx1
+      flushTargetNow := nextPc1
+      flushPcNow     := e1.pc
+      flushTakenNow  := ctrl1
+      flushBhtNow    := e1.predBhtIndex
+      flushRasNow    := e1.predRasPtr
+    }
+    updatePredictor(e1, ctrl1, nextPc1)
   }
 
-  // Lane completion snapshot before registering into WB.
-  def laneComp(i: Int): Valid[Completion] = {
-    val out    = WireDefault(0.U.asTypeOf(Valid(new Completion)))
-    val c      = out.bits
-    val idx    = exIdx(i)
-    val e      = if (i == 0) e0 else e1
-    val fast   = if (i == 0) fast0Valid else fast1Valid
-    val load   = if (i == 0) s0Load else s1Load
-    val store  = if (i == 0) s0Store else s1Store
-    val result = if (i == 0) result0 else result1
-    val nextPc = if (i == 0) nextPc0 else nextPc1
-    val ctrl   = if (i == 0) ctrl0 else ctrl1
-    c.idx := idx
-    c.pd  := exPd(i)
-    when(fast) {
-      out.valid := true.B
-      c.result  := result
-      c.nextPc  := nextPc
-      c.taken   := ctrl
-      if (i == 0) {
-        updatePredictor(e, ctrl, nextPc)
-      }
-    }
-    when(load && io.lsuBypassHit) {
-      out.valid := true.B
-      c.result  := io.lsuBypassData
-    }
-    val syncOwner = if (i == 1) lsuOnSlot1 else !lsuOnSlot1
-    when(io.lsuSync.valid && (load || store) && syncOwner) {
-      out.valid := true.B
-      c.exc     := io.lsuSync.exc
-      c.cause   := io.lsuSync.cause
-      c.tval    := io.lsuSync.tval
-    }
-    out
+  // Fully store-forwarded loads complete on their slot's normal result port.
+  when(s0Load && io.lsuBypassHit) {
+    comp(0).valid  := true.B
+    comp(0).idx    := issIdx0
+    comp(0).result := io.lsuBypassData
+    comp(0).nextPc := e0.pc + e0.len
   }
-  val lane0 = laneComp(0)
-  val lane1 = laneComp(1)
+  when(s1Load && io.lsuBypassHit) {
+    comp(1).valid  := true.B
+    comp(1).idx    := issIdx1
+    comp(1).result := io.lsuBypassData
+    comp(1).nextPc := e1.pc + e1.len
+  }
 
-  val slowComp = WireDefault(0.U.asTypeOf(new Completion))
-  slowComp.valid  := asyncResp
-  slowComp.idx    := Mux(mduRespTake, mduIdx, fpuIdx)
-  slowComp.pd     := Mux(mduRespTake, mduPd, fpuPd)
-  slowComp.result := Mux(mduRespTake, mdu.io.resp.bits.result, fpuRespResult)
-  slowComp.fflags := Mux(fpuRespTake, fpuRespFflags, 0.U)
+  // Synchronous LSU completions (store execute start or misaligned traps)
+  // use the issuing slot's result port, avoiding a collision with the
+  // asynchronous load-response completion port.
+  def applySyncComp(port: Int, idx: UInt): Unit = {
+    comp(port).valid := true.B
+    comp(port).idx   := idx
+    comp(port).exc   := io.lsuSync.exc
+    comp(port).cause := io.lsuSync.cause
+    comp(port).tval  := io.lsuSync.tval
+  }
+  when(io.lsuSync.valid) {
+    when(lsuOnSlot1) {
+      applySyncComp(1, issIdx1)
+    }.otherwise {
+      applySyncComp(0, issIdx0)
+    }
+  }
 
+  when(s0MduFast) {
+    comp(0).valid  := true.B
+    comp(0).idx    := issIdx0
+    comp(0).result := mdu.io.mulFastResult
+    comp(0).nextPc := e0.pc + e0.len
+  }
+
+  when(asyncResp) {
+    comp(0).valid  := true.B
+    comp(0).idx    := Mux(mduRespTake, mduIdx, fpuIdx)
+    comp(0).result := Mux(mduRespTake, mdu.io.resp.bits.result, fpuRespResult)
+    comp(0).fflags := Mux(fpuRespTake, fpuRespFflags, 0.U)
+  }
+
+  mdu.io.req.valid   := s0MduSlow && mduState === mduIdle
+  mdu.io.req.bits.op := e0.info.funct3
+  mdu.io.req.bits.a  := e0.src1Val
+  mdu.io.req.bits.b  := e0.src2Val
+  mdu.io.resp.ready  := mduState === mduRsp && !drain
+  mdu.io.flush       := io.trapValid
+
+  val slowStarting = issValid0 &&
+    ((e0.info.opClass === OpClass.mdu && e0.info.funct3(2)) ||
+      e0.info.opClass === OpClass.fp)
+  io.slowReady := mduState === mduIdle && fpuState === fpuIdle && !slowStarting
+  io.hold      := stageHold
   val flushTypeNow = Mux(
     mispredict1,
     Mux(
@@ -368,165 +373,29 @@ class Exu(implicit p: HamshotParameter) extends Module {
       Mux(e0.info.opClass === OpClass.jal, 1.U(2.W), 2.U(2.W)),
     ),
   )
-  when(mispredict0) {
-    flushNow       := true.B
-    flushIdxNow    := exIdx(0)
-    flushTargetNow := nextPc0
-    flushPcNow     := e0.pc
-    flushTakenNow  := ctrl0
-    flushBhtNow    := e0.predBhtIndex
-    flushRasNow    := e0.predRasPtr
-  }
-  when(mispredict1) {
-    flushNow       := true.B
-    flushIdxNow    := exIdx(1)
-    flushTargetNow := nextPc1
-    flushPcNow     := e1.pc
-    flushTakenNow  := ctrl1
-    flushBhtNow    := e1.predBhtIndex
-    flushRasNow    := e1.predRasPtr
-  }
-  val flushOutValid = RegInit(false.B)
-  val flushOutIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
-  val flushOutSeq   =
-    RegInit(0.U((RobConfig.IdxWidth + 1).W))
-  val flushOutTarget = RegInit(0.U(32.W))
-  val flushOutPc     = RegInit(0.U(32.W))
-  val flushOutTaken  = RegInit(false.B)
-  val flushOutBht    = RegInit(0.U(p.Branch.Gshare.GhrWidth.W))
-  val flushOutRas    = RegInit(0.U(p.Branch.RetAddrStack.PtrWidth.W))
-  val flushOutType   = RegInit(0.U(2.W))
-  flushOutValid := flushNow && !io.trapValid
   when(flushNow) {
-    flushOutIdx    := flushIdxNow
-    flushOutSeq    := Mux(mispredict1, exSeqReg(1), exSeqReg(0))
-    flushOutTarget := flushTargetNow
-    flushOutPc     := flushPcNow
-    flushOutTaken  := flushTakenNow
-    flushOutBht    := flushBhtNow
-    flushOutRas    := flushRasNow
-    flushOutType   := flushTypeNow
-  }
-  when(flushOutValid) {
     branchFlush       := true.B
-    branchFlushIdx    := flushOutIdx
-    branchFlushSeq    := flushOutSeq
-    branchFlushTarget := flushOutTarget
-    branchFlushPc     := flushOutPc
-    branchFlushTaken  := flushOutTaken
-    branchFlushBht    := flushOutBht
-    branchFlushRas    := flushOutRas
-    branchFlushType   := flushOutType
+    branchFlushIdx    := flushIdxNow
+    branchFlushTarget := flushTargetNow
+    branchFlushPc     := flushPcNow
+    branchFlushTaken  := flushTakenNow
+    branchFlushBht    := flushBhtNow
+    branchFlushRas    := flushRasNow
+    branchFlushType   := flushTypeNow
   }
 
-  // A branch redirect kills only a younger same-pair lane.
-  when(io.trapValid) {
-    // Flush everything in this cycle.
-  }.elsewhen(asyncResp) {
-    compNext(0).valid := true.B
-    compNext(0).bits  := slowComp
-  }.otherwise {
-    // Preserve a branch's own completion on the redirect edge; drop only a
-    // younger same-pair lane. Sequence numbers are half-window older/younger
-    // discriminators (difference msb clear means same or older).
-    val branchSeq = Mux(mispredict1, exSeqReg(1), exSeqReg(0))
-    val keep0     =
-      !flushNow || !(branchSeq - exSeqReg(0))(RobConfig.IdxWidth)
-    val keep1 =
-      !flushNow || !(branchSeq - exSeqReg(1))(RobConfig.IdxWidth)
-    compNext(0).valid := lane0.valid && keep0
-    compNext(0).bits  := lane0.bits
-    compNext(1).valid := lane1.valid && keep1
-    compNext(1).bits  := lane1.bits
-  }
+  when(io.trapValid || branchFlush) {
+    for (a <- active) a.valid := false.B
+  }.elsewhen(!stageHold)(active := io.issue)
 
-  mdu.io.req.valid   := s0Mdu && mduState === mduIdle
-  mdu.io.req.bits.op := e0.info.funct3
-  mdu.io.req.bits.a  := e0.src1Val
-  mdu.io.req.bits.b  := e0.src2Val
-  mdu.io.resp.ready  := mduState === mduRsp
-  mdu.io.flush       := io.trapValid
-
-  val slowStarting = ex(0).valid &&
-    (e0.info.opClass === OpClass.mdu || e0.info.opClass === OpClass.fp)
-  val slowInRr = (0 until 2).map(i => rr(i).valid && rr(i).bits.slow).reduce(
-    _ || _,
-  )
-  io.slowReady := mduState === mduIdle && fpuState === fpuIdle &&
-    !slowStarting && !slowInRr
-  io.hold := stageHold
-
-  // Pipeline registers.
-  val wbNext = Wire(Vec(2, Valid(new Completion)))
-  for (i <- 0 until 2) {
-    wbNext(i).valid := compNext(i).valid && !io.trapValid
-    wbNext(i).bits  := compNext(i).bits
-  }
-  wb          := wbNext
-  lsuWb.valid := io.lsuComp.valid && !io.trapValid
-  lsuWb.bits  := io.lsuComp
-  when(io.trapValid) {
-    for (i <- 0 until 2) { rr(i).valid := false.B; ex(i).valid := false.B }
-  }.elsewhen(flushNow) {
-    // Preserve older RR/issue instructions and kill younger ones. Sequence
-    // numbers discriminate age within the live ROB window without the head.
-    val branchSeq = Mux(mispredict1, exSeqReg(1), exSeqReg(0))
-    for (i <- 0 until 2) {
-      val rrDiff = branchSeq - rr(i).bits.seq
-      val older  = rr(i).valid && rrDiff =/= 0.U &&
-        !rrDiff(RobConfig.IdxWidth)
-      ex(i).valid := older
-      when(older) {
-        ex(i).bits    := io.operands(i)
-        exIdxReg(i)   := rr(i).bits.idx
-        exSeqReg(i)   := rr(i).bits.seq
-        exPdReg(i)    := rr(i).bits.pd
-        exLoadReg(i)  := io.operands(i).info.opClass === OpClass.load
-        exStoreReg(i) := io.operands(i).info.opClass === OpClass.store
-      }
-      val issueDiff  = branchSeq - io.issue(i).bits.seq
-      val issueOlder = io.issue(i).valid && issueDiff =/= 0.U &&
-        !issueDiff(RobConfig.IdxWidth)
-      rr(i).valid := issueOlder
-      rr(i).bits  := io.issue(i).bits
-    }
-  }.elsewhen(!stageHold) {
-    rr := io.issue
-    for (i <- 0 until 2) {
-      ex(i).valid := rr(i).valid
-      when(rr(i).valid) {
-        ex(i).bits    := io.operands(i)
-        exIdxReg(i)   := rr(i).bits.idx
-        exSeqReg(i)   := rr(i).bits.seq
-        exPdReg(i)    := rr(i).bits.pd
-        exLoadReg(i)  := io.operands(i).info.opClass === OpClass.load
-        exStoreReg(i) := io.operands(i).info.opClass === OpClass.store
-      }
-    }
-  }
-
-  for (i <- 0 until 2) {
-    io.comp(i)       := wb(i).bits
-    io.comp(i).valid := wb(i).valid
-  }
-  io.comp(2)       := lsuWb.bits
-  io.comp(2).valid := lsuWb.valid
-  for (i <- 0 until 2) {
-    io.wbBypass(i).valid := wb(i).valid && !wb(i).bits.exc && wb(i).bits.pd.orR
-    io.wbBypass(i).bits.addr := wb(i).bits.pd
-    io.wbBypass(i).bits.data := wb(i).bits.result
-  }
-  io.wbBypass(2).valid := lsuWb.valid && !lsuWb.bits.exc && lsuWb.bits.pd.orR
-  io.wbBypass(2).bits.addr := lsuWb.bits.pd
-  io.wbBypass(2).bits.data := lsuWb.bits.result
-  io.branchFlush           := branchFlush
-  io.branchFlushIdx        := branchFlushIdx
-  io.branchFlushSeq        := branchFlushSeq
-  io.branchFlushTarget     := branchFlushTarget
-  io.bpuUpdate             := bpuUpdate
-  io.asyncResp             := asyncResp
-  io.issueCount            := PopCount(io.issue.map(_.valid))
-  io.branchResolved        := (fast0Valid && isCtrlClass(e0.info.opClass)) ||
+  io.comp              := comp
+  io.branchFlush       := branchFlush
+  io.branchFlushIdx    := branchFlushIdx
+  io.branchFlushTarget := branchFlushTarget
+  io.bpuUpdate         := bpuUpdate
+  io.asyncResp         := asyncResp
+  io.issueCount        := PopCount(io.issue.map(_.valid))
+  io.branchResolved    := (fast0Valid && isCtrlClass(e0.info.opClass)) ||
     (fast1Valid && isCtrlClass(e1.info.opClass))
   io.stallMdu            := mduState =/= mduIdle
   io.issue0              := io.issue(0).valid
@@ -539,6 +408,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.branchFlushTaken    := branchFlushTaken
   io.branchFlushBhtIndex := branchFlushBht
   io.branchFlushRasPtr   := branchFlushRas
+
   when(io.trapValid) {
     mduState := mduIdle
     fpuState := fpuIdle
@@ -546,21 +416,23 @@ class Exu(implicit p: HamshotParameter) extends Module {
     when(mduState === mduIdle) {
       when(mduReqFire) {
         mduState := mduRsp
-        mduIdx   := exIdx(0)
-        mduPd    := exPd(0)
+        mduIdx   := issIdx0
       }
     }.elsewhen(mduState === mduRsp) {
-      when(mduRespTake)(mduState := mduIdle)
+      when(mduRespTake) {
+        mduState := mduIdle
+      }
     }
 
     when(fpuState === fpuIdle) {
       when(fpuReqFire) {
         fpuState := fpuBusy
-        fpuIdx   := exIdx(0)
-        fpuPd    := exPd(0)
+        fpuIdx   := issIdx0
       }
     }.elsewhen(fpuState === fpuBusy) {
-      when(fpuRespTake)(fpuState := fpuIdle)
+      when(fpuRespTake) {
+        fpuState := fpuIdle
+      }
     }
   }
 }

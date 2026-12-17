@@ -335,15 +335,14 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   io.readWrite := readWrite
 
   val nextMcycle = WireDefault(mcycle + 1.U)
-  // Register retire counts before the 64-bit counter mux; CSR reads are
-  // serialized so the one-cycle counter lag is not observable.
-  val instRetire     = RegNext(io.instRetire, 0.U(2.W))
+  // Precompute the possible retire increments so the 64-bit carry chain does
+  // not start from the late commit-count reduction.
   val minstretPlus1  = minstret + 1.U
   val minstretPlus2  = minstret + 2.U
   val minstretRetire = Mux(
-    instRetire(1),
+    io.instRetire(1),
     minstretPlus2,
-    Mux(instRetire(0), minstretPlus1, minstret),
+    Mux(io.instRetire(0), minstretPlus1, minstret),
   )
   val nextMinstret = WireDefault(minstretRetire)
 

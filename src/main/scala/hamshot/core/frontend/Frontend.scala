@@ -50,12 +50,6 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
 class FrontendSlot(implicit p: HamshotParameter) extends Bundle {
   val valid = Bool()
   val fetch = new FetchInst
-  val info  = new DecodeInfo
-}
-
-class FrontendRawSlot(implicit p: HamshotParameter) extends Bundle {
-  val valid = Bool()
-  val fetch = new FetchInst
 }
 
 /**
@@ -88,18 +82,6 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val fetchIn0 = fetchUnit.io.out(0).bits
   val fetchIn1 = fetchUnit.io.out(1).bits
 
-  // First register raw fetched instructions, then decode into the dispatch
-  // slots. This splits fetch extraction/RVC from decoder logic.
-  val rawSlots = RegInit(
-    VecInit(Seq.fill(2)(0.U.asTypeOf(new FrontendRawSlot))),
-  )
-  val raw0 = rawSlots(0)
-  val raw1 = rawSlots(1)
-  decoder0.io.inst := raw0.fetch.inst
-  decoder1.io.inst := raw1.fetch.inst
-  val rawInfo0 = decoder0.io.info
-  val rawInfo1 = decoder1.io.info
-
   val dispSlots = RegInit(
     VecInit(Seq.fill(2)(0.U.asTypeOf(new FrontendSlot))),
   )
@@ -107,8 +89,10 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val slot1 = dispSlots(1)
   val f0    = slot0.fetch
   val f1    = slot1.fetch
-  val di0   = slot0.info
-  val di1   = slot1.info
+  decoder0.io.inst := f0.inst
+  decoder1.io.inst := f1.inst
+  val di0 = decoder0.io.info
+  val di1 = decoder1.io.info
 
   def rawInst(f: FetchInst): UInt =
     Mux(f.len === 4.U, f.inst, Cat(0.U(16.W), f.raw))
@@ -149,30 +133,17 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     io.issueSpace >= 2.U && (!store1 || io.storeSpace > store0.asUInt)
   val allocCount = Cat(0.U(1.W), disp1.asUInt) + Cat(0.U(1.W), disp2.asUInt)
 
-  val consume0 = disp1
-  val consume1 = disp2
-
-  // Decoded slot stage accepts from the raw stage.
-  val decSlot1Remains = out1Valid && !consume1
-  val decEmptyAfter   =
+  val consume0        = disp1
+  val consume1        = disp2
+  val slot1Remains    = out1Valid && !consume1
+  val stageEmptyAfter =
     !out0Valid || (consume0 && (!out1Valid || consume1))
-  val decTake   = !redirectValid && decEmptyAfter
-  val decShift  = !redirectValid && consume0 && decSlot1Remains
-  val rawReady0 = decTake || decShift
-  val rawReady1 = decTake
-
-  // Raw slot stage accepts from the fetch unit.
-  val rawConsume0     = raw0.valid && rawReady0
-  val rawConsume1     = raw1.valid && rawReady1
-  val rawSlot1Remains = raw1.valid && !rawConsume1
-  val rawEmptyAfter   =
-    !raw0.valid || (rawConsume0 && (!raw1.valid || rawConsume1))
-  val takeFetch   = !redirectValid && rawEmptyAfter
-  val shiftFetch  = !redirectValid && rawConsume0 && rawSlot1Remains
+  val takeFetch   = !redirectValid && stageEmptyAfter
+  val shiftFetch  = !redirectValid && consume0 && slot1Remains
   val fetchReady0 = takeFetch || shiftFetch
   val fetchReady1 = takeFetch
 
-  val earlyRasNow = WireDefault(0.U.asTypeOf(Vec(2, Valid(new BpuRasUpdate))))
+  val earlyRas = WireDefault(0.U.asTypeOf(Vec(2, Valid(new BpuRasUpdate))))
   def rasCall(inst: UInt): Bool =
     (inst(6, 0) === "b1101111".U || inst(6, 0) === "b1100111".U) &&
       inst(11, 7) === 1.U
@@ -183,16 +154,15 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     !fetchIn0.fault && fetchIn0.legal
   val rasPop1 = rasPop0 && fetchReady1 && fetchUnit.io.out(1).valid &&
     !fetchIn1.fault && fetchIn1.legal
-  earlyRasNow(0).valid         := rasPop0
-  earlyRasNow(0).bits.isCall   := rasCall(fetchIn0.inst)
-  earlyRasNow(0).bits.isReturn := rasReturn(fetchIn0.inst)
-  earlyRasNow(0).bits.retAddr  := fetchIn0.pc + fetchIn0.len
-  earlyRasNow(1).valid         := rasPop1
-  earlyRasNow(1).bits.isCall   := rasCall(fetchIn1.inst)
-  earlyRasNow(1).bits.isReturn := rasReturn(fetchIn1.inst)
-  earlyRasNow(1).bits.retAddr  := fetchIn1.pc + fetchIn1.len
-  val earlyRasReg = RegNext(earlyRasNow, 0.U.asTypeOf(earlyRasNow))
-  bpu.io.rasUpdate := earlyRasReg
+  earlyRas(0).valid         := rasPop0
+  earlyRas(0).bits.isCall   := rasCall(fetchIn0.inst)
+  earlyRas(0).bits.isReturn := rasReturn(fetchIn0.inst)
+  earlyRas(0).bits.retAddr  := fetchIn0.pc + fetchIn0.len
+  earlyRas(1).valid         := rasPop1
+  earlyRas(1).bits.isCall   := rasCall(fetchIn1.inst)
+  earlyRas(1).bits.isReturn := rasReturn(fetchIn1.inst)
+  earlyRas(1).bits.retAddr  := fetchIn1.pc + fetchIn1.len
+  bpu.io.rasUpdate          := earlyRas
 
   fetchUnit.io.out(0).ready     := fetchReady0
   fetchUnit.io.out(1).ready     := fetchReady1
@@ -207,35 +177,6 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     ),
   )
 
-  val nextRaw0 = WireDefault(0.U.asTypeOf(new FrontendRawSlot))
-  val nextRaw1 = WireDefault(0.U.asTypeOf(new FrontendRawSlot))
-  when(redirectValid) {
-    // Flush all buffered frontend instructions.
-  }.elsewhen(raw0.valid && !rawConsume0) {
-    nextRaw0 := raw0
-    nextRaw1 := raw1
-  }.elsewhen(rawSlot1Remains) {
-    nextRaw0 := raw1
-    when(fetchReady0 && fetchUnit.io.out(0).valid) {
-      nextRaw1.valid            := true.B
-      nextRaw1.fetch            := fetchIn0
-      nextRaw1.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
-    }
-  }.elsewhen(takeFetch) {
-    when(fetchUnit.io.out(0).valid) {
-      nextRaw0.valid            := true.B
-      nextRaw0.fetch            := fetchIn0
-      nextRaw0.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
-    }
-    when(fetchUnit.io.out(1).valid) {
-      nextRaw1.valid            := true.B
-      nextRaw1.fetch            := fetchIn1
-      nextRaw1.fetch.predRasPtr := bpu.io.rasCheckpoint(1)
-    }
-  }
-  rawSlots(0) := nextRaw0
-  rawSlots(1) := nextRaw1
-
   val nextSlot0 = WireDefault(0.U.asTypeOf(new FrontendSlot))
   val nextSlot1 = WireDefault(0.U.asTypeOf(new FrontendSlot))
   when(redirectValid) {
@@ -243,23 +184,23 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   }.elsewhen(out0Valid && !consume0) {
     nextSlot0 := slot0
     nextSlot1 := slot1
-  }.elsewhen(decSlot1Remains) {
+  }.elsewhen(slot1Remains) {
     nextSlot0 := slot1
-    when(rawReady0 && raw0.valid) {
-      nextSlot1.valid := true.B
-      nextSlot1.fetch := raw0.fetch
-      nextSlot1.info  := rawInfo0
+    when(fetchReady0 && fetchUnit.io.out(0).valid) {
+      nextSlot1.valid            := true.B
+      nextSlot1.fetch            := fetchIn0
+      nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
     }
-  }.elsewhen(decTake) {
-    when(raw0.valid) {
-      nextSlot0.valid := true.B
-      nextSlot0.fetch := raw0.fetch
-      nextSlot0.info  := rawInfo0
+  }.elsewhen(takeFetch) {
+    when(fetchUnit.io.out(0).valid) {
+      nextSlot0.valid            := true.B
+      nextSlot0.fetch            := fetchIn0
+      nextSlot0.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
     }
-    when(raw1.valid) {
-      nextSlot1.valid := true.B
-      nextSlot1.fetch := raw1.fetch
-      nextSlot1.info  := rawInfo1
+    when(fetchUnit.io.out(1).valid) {
+      nextSlot1.valid            := true.B
+      nextSlot1.fetch            := fetchIn1
+      nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(1)
     }
   }
   dispSlots(0) := nextSlot0

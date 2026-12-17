@@ -93,8 +93,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
 
   val liveOutstanding = RegInit(0.U(3.W))
   val streamPc        = RegInit(p.ResetValue.U(32.W))
-  val streamPcPlus2   = RegInit((p.ResetValue + 2).U(32.W))
-  val streamPcPlus4   = RegInit((p.ResetValue + 4).U(32.W))
   val nextReqAddr     = RegInit((p.ResetValue & ~BigInt(7)).U(32.W))
   val nextReqSkip     =
     RegInit(((p.ResetValue >> 1) & BigInt(3)).U(3.W))
@@ -102,6 +100,10 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
 
   val rvc0 = Module(new RvcExpander)
   val rvc1 = Module(new RvcExpander)
+
+  def isCtrlInst(inst: UInt): Bool =
+    inst(6, 0) === "b1100011".U || inst(6, 0) === "b1101111".U ||
+      inst(6, 0) === "b1100111".U
 
   // Fetch packet request pipeline. Each outstanding response can add up to
   // four halfwords; widen the arithmetic explicitly so the projected occupancy
@@ -128,6 +130,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     4.U(5.W) - Cat(0.U(2.W), metaSkip),
     0.U(5.W),
   )
+  val hwCountEff = hwCount + addCount
 
   // Read the four buffered halfwords starting at hwHead. A 4-entry bank only
   // needs a 4:1 row mux, shared by all four output slots.
@@ -143,17 +146,39 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     bufHalf(i) := bankData((headBank + i.U)(1, 0))
   }
 
+  // Effective halfword stream: buffered halfwords followed immediately by the
+  // appended response packet, so extraction does not wait a cycle for the
+  // response register write when the buffer has a partial instruction.
+  val respBase = (metaSkip(1, 0) - hwCount(1, 0))(1, 0)
+  def effHalf(i: Int): Halfword = {
+    val h        = Wire(new Halfword)
+    val inBuf    = i.U < hwCount
+    val inResp   = !inBuf && i.U(5.W) < hwCountEff
+    val respElem = respHalf((respBase + i.U(2.W))(1, 0))
+    h.data := Mux(
+      inBuf,
+      bufHalf(i).data,
+      Mux(inResp, respElem, 0.U(16.W)),
+    )
+    h.fault := Mux(
+      inBuf,
+      bufHalf(i).fault,
+      inResp && io.imem.resp.bits.fault,
+    )
+    h
+  }
+
   // Halfword stream extraction: up to two instructions per cycle.
-  val h0 = bufHalf(0)
-  val h1 = bufHalf(1)
-  val h2 = bufHalf(2)
-  val h3 = bufHalf(3)
+  val h0 = effHalf(0)
+  val h1 = effHalf(1)
+  val h2 = effHalf(2)
+  val h3 = effHalf(3)
 
   rvc0.io.inst := h0.data
 
   val first32    = h0.data(1, 0) === "b11".U
   val firstNeed  = Mux(first32, 2.U(3.W), 1.U(3.W))
-  val haveFirst  = hwCount >= firstNeed
+  val haveFirst  = hwCountEff >= firstNeed
   val faultFirst = Mux(first32, h0.fault || h1.fault, h0.fault)
 
   val secondData = Mux(first32, h2.data, h1.data)
@@ -161,7 +186,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val second32      = secondData(1, 0) === "b11".U
   val secondHalfIdx = Mux(first32, 2.U(3.W), 1.U(3.W))
   val secondNeed    = Mux(second32, 2.U(3.W), 1.U(3.W))
-  val haveSecond    = hwCount >= (secondHalfIdx + secondNeed)
+  val haveSecond    = hwCountEff >= (secondHalfIdx + secondNeed)
   val faultSecond   = Mux(
     second32,
     Mux(first32, h2.fault || h3.fault, h1.fault || h2.fault),
@@ -171,9 +196,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val firstLen  = Mux(first32, 4.U(4.W), 2.U(4.W))
   val secondLen = Mux(second32, 4.U(4.W), 2.U(4.W))
 
-  val secondPc = Mux(first32, streamPcPlus4, streamPcPlus2)
   io.bpuQuery(0).pc := streamPc
-  io.bpuQuery(1).pc := secondPc
+  io.bpuQuery(1).pc := streamPc + firstLen
 
   val out0 = WireDefault(0.U.asTypeOf(new FetchInst))
   out0.pc := streamPc
@@ -195,7 +219,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   io.bpuQuery(0).inst := out0.inst
 
   val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
-  out1.pc := secondPc
+  out1.pc := streamPc + firstLen
   when(!faultSecond) {
     out1.raw := secondData
     when(second32) {
@@ -217,14 +241,13 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   io.out(1).bits      := out1
   io.bpuQuery(1).inst := out1.inst
 
-  val predRedirectReg = RegInit(0.U.asTypeOf(Valid(UInt(32.W))))
-  val predFlush       = predRedirectReg.valid
-  val outValid0       = !io.redirect.valid && !predFlush && haveFirst
-  // The predictor only reports taken for control-flow instructions.
-  val pred0Taken = outValid0 && !faultFirst && io.bpuPrediction(0).taken
+  val outValid0  = !io.redirect.valid && haveFirst
+  val firstCtrl  = outValid0 && !faultFirst && isCtrlInst(out0.inst)
+  val pred0Taken = firstCtrl && io.bpuPrediction(0).taken
   val outValid1  = outValid0 && !faultFirst && haveSecond && !pred0Taken
 
-  val pred1Taken = outValid1 && !faultSecond && io.bpuPrediction(1).taken
+  val secondCtrl = outValid1 && !faultSecond && isCtrlInst(out1.inst)
+  val pred1Taken = secondCtrl && io.bpuPrediction(1).taken
 
   io.out(0).valid := outValid0
   io.out(1).valid := outValid1
@@ -237,10 +260,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   out1.predTarget   := io.bpuPrediction(1).target
   out1.predBhtIndex := io.bpuPrediction(1).bhtIndex
 
-  val pop0 = io.out(0).valid && io.out(0).ready && !io.redirect.valid &&
-    !predFlush
-  val pop1 = pop0 && io.out(1).valid && io.out(1).ready && !io.redirect.valid &&
-    !predFlush
+  val pop0 = io.out(0).valid && io.out(0).ready && !io.redirect.valid
+  val pop1 = pop0 && io.out(1).valid && io.out(1).ready && !io.redirect.valid
 
   val isBranch0 = out0.inst(6, 0) === "b1100011".U
   val isBranch1 = out1.inst(6, 0) === "b1100011".U
@@ -259,16 +280,12 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     io.bpuPrediction(0).target,
     io.bpuPrediction(1).target,
   )
-  // Register predicted redirects so the BPU lookup/instruction extraction is
-  // not in the fetch-request/next-address path.
-  predRedirectReg.valid := predRedirect && !io.redirect.valid
-  predRedirectReg.bits  := predRedirectTarget
   val popBytes = Mux(pop1, firstLen + secondLen, Mux(pop0, firstLen, 0.U(4.W)))
   val popHalf  = popBytes >> 1
 
-  val flush      = io.redirect.valid || predFlush
+  val flush      = io.redirect.valid || predRedirect
   val redirectPc =
-    Mux(io.redirect.valid, io.redirect.bits.pc, predRedirectReg.bits)
+    Mux(io.redirect.valid, io.redirect.bits.pc, predRedirectTarget)
   val redirectAligned = Cat(redirectPc(31, 3), 0.U(3.W))
   val redirectSkip    = Cat(0.U(1.W), redirectPc(2, 1))
   val metaHasSpace    = metaCount < 4.U || respFire
@@ -325,13 +342,20 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val redirectNextSkip    = Mux(reqFire, 0.U(3.W), redirectSkip)
   val redirectOutstanding = Mux(reqFire, 1.U(3.W), 0.U(3.W))
 
-  when(flush) {
+  when(io.redirect.valid) {
     hwHead          := 0.U
     hwTail          := 0.U
     hwCount         := 0.U
-    streamPc        := redirectPc
-    streamPcPlus2   := redirectPc + 2.U
-    streamPcPlus4   := redirectPc + 4.U
+    streamPc        := io.redirect.bits.pc
+    nextReqAddr     := redirectNextAddr
+    nextReqSkip     := redirectNextSkip
+    liveOutstanding := redirectOutstanding
+    haltFetch       := false.B
+  }.elsewhen(predRedirect) {
+    hwHead          := 0.U
+    hwTail          := 0.U
+    hwCount         := 0.U
+    streamPc        := predRedirectTarget
     nextReqAddr     := redirectNextAddr
     nextReqSkip     := redirectNextSkip
     liveOutstanding := redirectOutstanding
@@ -341,8 +365,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     hwTail          := (hwTail + addCount)(3, 0)
     hwCount         := nextHwCount
     streamPc        := streamPc + popBytes
-    streamPcPlus2   := streamPcPlus2 + popBytes
-    streamPcPlus4   := streamPcPlus4 + popBytes
     liveOutstanding := liveOutstanding + reqFire.asUInt - respCurrent.asUInt
     when(respAppend && io.imem.resp.bits.fault) {
       haltFetch := true.B

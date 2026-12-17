@@ -9,12 +9,10 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val alloc           = Input(Vec(2, Valid(new DispatchEntry)))
   val firstSerial     = Input(Bool())
   val comp            = Input(Vec(3, new Completion))
-  val lsuComp         = Input(new Completion)
   val trapValid       = Input(Bool())
   val trapPc          = Input(UInt(32.W))
   val branchFlush     = Input(Bool())
   val branchFlushIdx  = Input(UInt(RobConfig.IdxWidth.W))
-  val branchFlushSeq  = Input(UInt((RobConfig.IdxWidth + 1).W))
   val storeRetire     = Input(Bool())
   val hold            = Input(Bool())
   val slowReady       = Input(Bool())
@@ -25,11 +23,9 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val ready           = Output(Bool())
   val executing       = Input(Vec(2, new IssueToken))
   val active          = Input(Vec(2, Bool()))
-  val wbBypass        = Input(Vec(3, Valid(new RegWrite)))
-  val executeBypass   = Input(Vec(2, Valid(new RegWrite)))
   val operands        = Output(Vec(2, new ExecuteEntry))
+  val draining        = Output(Bool())
   val csrSource       = Output(UInt(32.W))
-  val serialPd        = Output(UInt(p.PhysWidth.W))
   val retire          = Output(Vec(2, new RetireEntry))
   val head            = Output(UInt(RobConfig.IdxWidth.W))
   val tail            = Output(UInt(RobConfig.IdxWidth.W))
@@ -83,14 +79,12 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val prf             = Module(new PhysicalRegFile)
   val head            = RegInit(0.U(IdxWidth.W))
   val tail            = RegInit(0.U(IdxWidth.W))
-  val tailSeq         = RegInit(0.U((IdxWidth + 1).W))
   val count           = RegInit(0.U(CountWidth.W))
   val archPc          = RegInit(p.ResetValue.U(32.W))
   val done            = RegInit(0.U(Depth.W))
   val serial          = RegInit(false.B)
   val serialId        = Reg(UInt(IdxWidth.W))
   val serialSrc       = Reg(UInt(p.PhysWidth.W))
-  val serialPd        = Reg(UInt(p.PhysWidth.W))
   val undoTail        = Reg(UInt(IdxWidth.W))
   val undoCount       = RegInit(0.U(CountWidth.W))
   val recovering      = undoCount.orR
@@ -112,9 +106,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
 
   rename.io.alloc      := io.alloc
   rename.io.tail       := tail
-  rename.io.tailSeq    := tailSeq
   rename.io.recovering := recovering
-  iq.io.reclaim        := rename.io.reclaim
   iq.io.alloc          := io.alloc
   iq.io.token          := rename.io.token
   iq.io.dest           := rename.io.record.map(_.pd)
@@ -129,19 +121,18 @@ class Rob(implicit p: HamshotParameter) extends Module {
   io.issueSpace        := iq.io.space
   io.waiting           := iq.io.waiting
   io.ready             := iq.io.ready
+  io.draining          := prf.io.draining
   io.head              := head
   io.tail              := tail
   io.count             := count
   io.archPc            := archPc
   io.serializeActive   := serial || recovering
-  io.serialPd          := serialPd
 
   // PRF addresses are registered in the execute tokens. CSR is serialized and
   // can reuse port zero after all earlier producers have retired.
   val first   = payload.read(head)
-  val csrPort = prf.io.readAddr.size - 1
-  prf.io.readAddr(csrPort) := serialSrc
-  io.csrSource             := prf.io.readData(csrPort)
+  val csrHead = serial && serialId === head
+  io.csrSource := prf.io.readData(0)
   for (i <- 0 until 2) {
     val token = io.executing(i)
     val data  = payload.read(token.idx)
@@ -149,92 +140,50 @@ class Rob(implicit p: HamshotParameter) extends Module {
     e.waiveAs[DispatchEntry](_.src1Val, _.src2Val, _.src3Val) :<= data
     for (j <- 0 until 2) {
       val port = 2 * i + j
-      prf.io.readAddr(port) := token.src(j)
+      prf.io.readAddr(port) :=
+        (if (port == 0) Mux(csrHead, serialSrc, token.src(j)) else token.src(j))
     }
-    def bypassed(src: UInt, data: UInt): UInt = {
-      val hitE0 = io.executeBypass(0).valid &&
-        io.executeBypass(0).bits.addr === src
-      val hitE1 = io.executeBypass(1).valid &&
-        io.executeBypass(1).bits.addr === src
-      val hitW0 = io.wbBypass(0).valid && io.wbBypass(0).bits.addr === src
-      val hitW1 = io.wbBypass(1).valid && io.wbBypass(1).bits.addr === src
-      val hitL  = io.wbBypass(2).valid && io.wbBypass(2).bits.addr === src
-      Mux(
-        hitE0,
-        io.executeBypass(0).bits.data,
-        Mux(
-          hitE1,
-          io.executeBypass(1).bits.data,
-          Mux(
-            hitL,
-            io.wbBypass(2).bits.data,
-            Mux(
-              hitW0,
-              io.wbBypass(0).bits.data,
-              Mux(hitW1, io.wbBypass(1).bits.data, data),
-            ),
-          ),
-        ),
-      )
-    }
-    e.src1Val := bypassed(token.src(0), prf.io.readData(2 * i))
-    e.src2Val := bypassed(token.src(1), prf.io.readData(2 * i + 1))
+    e.src1Val := prf.io.readData(2 * i)
+    e.src2Val := prf.io.readData(2 * i + 1)
     e.src3Val := 0.U
     if (p.ExtF && i == 0) {
       prf.io.readAddr(4) := token.src(2)
-      e.src3Val          := bypassed(token.src(2), prf.io.readData(4))
+      e.src3Val          := prf.io.readData(4)
     }
   }
 
-  // Wakeup uses only registered instruction tags. Fixed-latency instructions
-  // wake their consumers while leaving RR; all WB completions also publish
-  // their destination tag. The latter covers loads, divides and trapping
-  // instructions without placing ALU/SQ data on the select path.
-  // Serial CSR/system completions are delivered on the comp port one cycle
-  // before any consumer can exist; register their wakeup so the comp mux is
-  // off the IQ wakeup/select path.
-  val ext0WakeValid = RegInit(false.B)
-  val ext0WakePd    = Reg(UInt(p.PhysWidth.W))
-  val comp0Write    = io.comp(0).valid && !io.comp(0).exc && io.comp(0).pd.orR
-  val ext0WakeNow   = comp0Write && !io.wbBypass(0).valid
-  ext0WakeValid := ext0WakeNow
-  when(ext0WakeNow)(ext0WakePd := io.comp(0).pd)
+  // Fixed-latency instructions wake by registered issue ID, independent of
+  // SQ hits, alignment and the slow-result arbiter. At most one other producer
+  // (fully forwarded load, CSR, DIV or FP) uses these lanes in a cycle.
+  val delayed  = Wire(Vec(2, Valid(UInt(p.PhysWidth.W))))
   val complete = io.comp.zipWithIndex.map { case (c, i) =>
-    val pd = c.pd
+    val pd = mapping.read(c.idx).pd
     val w  = prf.io.write(i)
     w.valid     := c.valid && !c.exc && pd.orR
     w.bits.addr := pd
     w.bits.data := c.result
     if (i < 2) {
-      val fast = io.active(i) && !io.hold && io.executing(i).fixed &&
-        io.executing(i).pd.orR
-      iq.io.wake(i).valid := fast
-      iq.io.wake(i).bits  := io.executing(i).pd
-      // Wake from the execute writeback token rather than the top-level comp
-      // bus so serial CSR/system completions do not sit on the wakeup path.
-      if (i == 0) {
-        iq.io.wake(2).valid := io.wbBypass(0).valid || ext0WakeValid
-        iq.io.wake(2).bits  := Mux(
-          io.wbBypass(0).valid,
-          io.wbBypass(0).bits.addr,
-          ext0WakePd,
-        )
-      } else {
-        iq.io.wake(i + 2).valid := io.wbBypass(i).valid
-        iq.io.wake(i + 2).bits  := io.wbBypass(i).bits.addr
-      }
+      val id    = io.executing(i).idx
+      val code  = io.operands(i).info
+      val fixed = code.opClass =/= OpClass.load &&
+        code.opClass =/= OpClass.fp &&
+        !(code.opClass === OpClass.mdu && code.funct3(2))
+      val fast   = io.active(i) && !io.hold && fixed
+      val fastPd = mapping.read(id).pd
+      iq.io.wake(i).valid := fast && fastPd.orR
+      iq.io.wake(i).bits  := fastPd
+      delayed(i).valid    := w.valid && !fast
+      delayed(i).bits     := pd
     } else {
-      // Wake on the raw load response, one cycle before its registered WB
-      // completion. The dependent instruction reads the result through the
-      // load writeback bypass when it reaches RR.
-      val rawLoadWake = io.lsuComp.valid && !io.lsuComp.exc &&
-        io.lsuComp.pd.orR
-      iq.io.wake(4).valid := rawLoadWake || io.wbBypass(2).valid
-      iq.io.wake(4).bits  :=
-        Mux(rawLoadWake, io.lsuComp.pd, io.wbBypass(2).bits.addr)
+      iq.io.wake(i).valid := w.valid
+      iq.io.wake(i).bits  := pd
     }
     Mux(c.valid, UIntToOH(c.idx, Depth), 0.U)
   }.reduce(_ | _)
+  val late = Mux(delayed(0).valid, delayed(0), delayed(1))
+  iq.io.wake(3).valid := RegNext(late.valid, false.B)
+  iq.io.wake(3).bits  := RegNext(late.bits)
+  if (p.Sim) assert(!(delayed(0).valid && delayed(1).valid))
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
   }.reduce(_ | _)
@@ -309,14 +258,12 @@ class Rob(implicit p: HamshotParameter) extends Module {
     head   := head + io.commitCount
     archPc := Mux(io.canCommit1, nextPc(h1, head + 1.U), nextPc(h, head))
   }
-  count   := count + allocCount - io.commitCount
-  tail    := tail + allocCount
-  tailSeq := tailSeq + allocCount
+  count := count + allocCount - io.commitCount
+  tail  := tail + allocCount
   when(io.alloc(0).valid && io.firstSerial) {
     serial    := true.B
     serialId  := tail
     serialSrc := rename.io.token(0).src(0)
-    serialPd  := rename.io.token(0).pd
   }.elsewhen((io.canCommit0 && head === serialId) ||
     (io.canCommit1 && head + 1.U === serialId)) {
     serial := false.B
@@ -333,13 +280,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
     when(!recovering)(undoTail := tail)
     undoCount := remaining + count - Mux(io.trapValid, 0.U, survivors)
     tail      := Mux(io.trapValid, head, branchTail)
-    tailSeq   := Mux(
-      io.trapValid,
-      Cat(0.U(1.W), head),
-      io.branchFlushSeq + 1.U,
-    )
-    count                                   := Mux(io.trapValid, 0.U, survivors)
-    when(io.trapValid)(archPc                                   := io.trapPc)
+    count     := Mux(io.trapValid, 0.U, survivors)
+    when(io.trapValid)(archPc  := io.trapPc)
     when(io.trapValid || (serialId - head) > branchDist)(serial := false.B)
   }
   io.intRegs := 0.U.asTypeOf(io.intRegs)
