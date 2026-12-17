@@ -40,7 +40,6 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
 
   val comp      = Output(Vec(2, new Completion))
   val mulComp   = Output(Valid(new Completion))
-  val mulDone   = Output(Valid(UInt(RobConfig.IdxWidth.W)))
   val mulReady  = Output(Bool())
   val mulBypass = Output(Vec(3, Valid(new RegWrite)))
 
@@ -400,9 +399,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     is(3.U)(mulCalcRes := mulCalcHiUU)
   }
   val captureMul = s0MduFast && !io.trapValid
-  io.mulDone.valid := captureMul
-  io.mulDone.bits  := issIdx0
-  val captured = Wire(Valid(new MulResult))
+  val captured   = Wire(Valid(new MulResult))
   captured.valid       := captureMul
   captured.bits.idx    := issIdx0
   captured.bits.pd     := issPd0

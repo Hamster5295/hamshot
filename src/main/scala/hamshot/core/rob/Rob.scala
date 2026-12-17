@@ -9,7 +9,6 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val alloc           = Input(Vec(2, Valid(new DispatchEntry)))
   val firstSerial     = Input(Bool())
   val comp            = Input(Vec(3, new Completion))
-  val mulDone         = Input(Valid(UInt(RobConfig.IdxWidth.W)))
   val trapValid       = Input(Bool())
   val trapPc          = Input(UInt(32.W))
   val branchFlush     = Input(Bool())
@@ -218,9 +217,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
   }.reduce(_ | _)
-  val mulDoneMask =
-    Mux(io.mulDone.valid, UIntToOH(io.mulDone.bits, Depth), 0.U)
-  done := (done | complete | mulDoneMask) & ~allocated
+  done := (done | complete) & ~allocated
   // At most one control instruction executes per pair. Untaken instructions
   // (including non-branches) retire at pc+len; no next-PC completion crossbar.
   val jump0 = io.comp(0).valid && io.comp(0).taken
@@ -267,11 +264,13 @@ class Rob(implicit p: HamshotParameter) extends Module {
     e.result := excTval(idx)
     e.taken  := taken(idx)
     e.fflags := (if (p.ExtF) flags.get.read(idx) else 0.U)
-    val update = mapping.read(Mux(recovering, undoTail - (i + 1).U, idx))
-    rename.io.undo(i).valid   := undoCount > i.U
-    rename.io.undo(i).bits    := update
+    val update = mapping.read(idx)
     rename.io.retire(i).valid := (if (i == 0) io.canCommit0 else io.canCommit1)
     rename.io.retire(i).bits  := update
+  }
+  for (i <- 0 until 4) {
+    rename.io.undo(i).valid := undoCount > i.U
+    rename.io.undo(i).bits  := mapping.read(undoTail - (i + 1).U)
   }
   val Seq(h, h1) = io.retire.toSeq
   io.canCommit0 := h.valid && h.done && !h.exc && !io.trapValid &&
@@ -297,19 +296,18 @@ class Rob(implicit p: HamshotParameter) extends Module {
     (io.canCommit1 && head + 1.U === serialId)) {
     serial := false.B
   }
+  val undoStep = Mux(undoCount > 4.U, 4.U, undoCount)
   when(recovering) {
-    val step = Mux(undoCount > 1.U, 2.U, 1.U)
-    undoCount := undoCount - step
-    undoTail  := undoTail - step
+    undoCount := undoCount - undoStep
+    undoTail  := undoTail - undoStep
   }
   when(io.trapValid || io.branchFlush) {
     // A second older redirect during rollback extends the active undo range.
-    val remaining =
-      Mux(recovering, undoCount - Mux(undoCount > 1.U, 2.U, 1.U), 0.U)
+    val remaining = Mux(recovering, undoCount - undoStep, 0.U)
     when(!recovering)(undoTail := tail)
     undoCount := remaining + count - Mux(io.trapValid, 0.U, survivors)
-    tail      := Mux(io.trapValid, head, branchTail)
-    count     := Mux(io.trapValid, 0.U, survivors)
+    tail := Mux(io.trapValid, head, branchTail)
+    count := Mux(io.trapValid, 0.U, survivors)
     when(io.trapValid)(archPc  := io.trapPc)
     when(io.trapValid || (serialId - head) > branchDist)(serial := false.B)
   }
@@ -323,13 +321,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
     val regs = RegInit(VecInit(Seq.fill(32)(0.U(32.W))))
     val fp   = RegInit(VecInit(Seq.fill(32)(0.U(32.W))))
     for (i <- 0 until 2) {
-      val e          = io.retire(i)
-      val retireIdx  = head + i.U
-      val compResult = WireDefault(results(retireIdx))
-      for (c <- io.comp) {
-        when(c.valid && c.idx === retireIdx)(compResult := c.result)
-      }
-      val value = Mux(e.exc, results(retireIdx), compResult)
+      val e     = io.retire(i)
+      val value = results(head + i.U)
       when(!e.exc)(e.result := value)
       when(rename.io.retire(i).valid) {
         when(e.info.writeRd && e.info.rd.orR)(regs(e.info.rd) := value)
