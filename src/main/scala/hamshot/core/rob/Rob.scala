@@ -92,7 +92,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val serialId  = Reg(UInt(IdxWidth.W))
   val serialSrc = Reg(UInt(p.PhysWidth.W))
   val nSrc      = if (p.ExtF) 3 else 2
-  val bankQuery = Wire(Vec(2 * nSrc + 1, UInt(p.PhysWidth.W)))
+  val bankQuery = Wire(Vec(2 * nSrc, UInt(p.PhysWidth.W)))
   for (i <- 0 until 2) {
     for (j <- 0 until nSrc) {
       bankQuery(i * nSrc + j) :=
@@ -100,9 +100,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
       io.nextBank(i)(j) := prf.io.bankData(i * nSrc + j)
     }
   }
-  bankQuery(2 * nSrc) := serialSrc
   prf.io.bankQuery    := bankQuery
-  val csrBank         = prf.io.bankData(2 * nSrc)
+  prf.io.csrQueryAddr := serialSrc
+  val csrBank         = prf.io.csrBank
   val undoTail        = Reg(UInt(IdxWidth.W))
   val undoCount       = RegInit(0.U(CountWidth.W))
   val recovering      = undoCount.orR

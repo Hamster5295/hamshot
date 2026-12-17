@@ -17,8 +17,10 @@ class PhysicalRegFileIO(implicit p: HamshotParameter) extends Bundle {
   val fwd       = Input(Vec(3, Valid(new RegWrite)))
   val draining  = Output(Bool())
   val bankQuery =
-    Input(Vec(if (p.ExtF) 7 else 5, UInt(p.PhysWidth.W)))
-  val bankData = Output(Vec(bankQuery.size, Bool()))
+    Input(Vec(if (p.ExtF) 6 else 4, UInt(p.PhysWidth.W)))
+  val bankData     = Output(Vec(bankQuery.size, Bool()))
+  val csrQueryAddr = Input(UInt(p.PhysWidth.W))
+  val csrBank      = Output(Bool())
 }
 
 /** Two single-write banks with a small pending-write queue. Up to two pending
@@ -86,6 +88,10 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
     Mux(p1, true.B, Mux(p0, false.B, latest(tag)))
   }
   io.bankData := io.bankQuery.map(nextBank)
+  // The CSR source is read only after all older instructions retired; pending
+  // writes are still covered by the queue bypass, so the registered live table
+  // alone selects its bank without feeding writeback back into the read path.
+  io.csrBank := latest(io.csrQueryAddr)
   val values = if (p.Fpga) {
     // Each write port owns a 1W distributed RAM; the bank bit is precomputed
     // into the issue token so reads do not look up the live value table.
