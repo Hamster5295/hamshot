@@ -100,7 +100,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val exIdxReg = RegInit(VecInit(Seq.fill(2)(0.U(RobConfig.IdxWidth.W))))
   val exSeqReg =
     RegInit(VecInit(Seq.fill(2)(0.U((RobConfig.IdxWidth + 1).W))))
-  val exPdReg = RegInit(VecInit(Seq.fill(2)(0.U(p.PhysWidth.W))))
+  val exPdReg    = RegInit(VecInit(Seq.fill(2)(0.U(p.PhysWidth.W))))
+  val exLoadReg  = RegInit(VecInit(Seq.fill(2)(false.B)))
+  val exStoreReg = RegInit(VecInit(Seq.fill(2)(false.B)))
   val wb    = RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new Completion)))))
   val lsuWb = RegInit(0.U.asTypeOf(Valid(new Completion)))
 
@@ -201,8 +203,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mduRespTake = mduState === mduRsp && mdu.io.resp.valid
   val fpuRespTake = fpuState === fpuBusy && fpuRespValid
   val asyncResp = mduRespTake || fpuRespTake
-  val stage0IsLoad = ex(0).valid && e0.info.opClass === OpClass.load
-  val stage1IsLoad = ex(1).valid && e1.info.opClass === OpClass.load
+  val stage0IsLoad = ex(0).valid && exLoadReg(0)
+  val stage1IsLoad = ex(1).valid && exLoadReg(1)
   val stageLoadBlocked = (stage0IsLoad || stage1IsLoad) && io.lsuLoadFull
   // A result arriving from outside the execute lanes uses the WB register
   // while EX stays frozen, so writeback never needs a third write port.
@@ -279,20 +281,25 @@ class Exu(implicit p: HamshotParameter) extends Module {
   }
   val fpuReqFire = fpStart && fpuReqReady
 
-  def lsuReq(e: ExecuteEntry): LsuReq = {
+  def lsuReq(e: ExecuteEntry, load: Bool, store: Bool): LsuReq = {
     val out = WireDefault(0.U.asTypeOf(new LsuReq))
     out.src1Val := e.src1Val
     out.src2Val := e.src2Val
     out.imm     := e.info.imm
     out.funct3  := e.info.funct3
-    out.opClass := e.info.opClass
+    out.isLoad  := load
+    out.isStore := store
     out.pd      := 0.U
     out
   }
 
-  io.lsuReqValid    := s0Load || s0Store || lsuOnSlot1
-  io.lsuReqIdx      := Mux(lsuOnSlot1, exIdx(1), exIdx(0))
-  io.lsuReqEntry    := Mux(lsuOnSlot1, lsuReq(e1), lsuReq(e0))
+  io.lsuReqValid := s0Load || s0Store || lsuOnSlot1
+  io.lsuReqIdx   := Mux(lsuOnSlot1, exIdx(1), exIdx(0))
+  io.lsuReqEntry := Mux(
+    lsuOnSlot1,
+    lsuReq(e1, exLoadReg(1), exStoreReg(1)),
+    lsuReq(e0, exLoadReg(0), exStoreReg(0)),
+  )
   io.lsuReqEntry.pd := Mux(lsuOnSlot1, exPd(1), exPd(0))
 
   for (i <- 0 until 2) {
@@ -470,10 +477,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
         !rrDiff(RobConfig.IdxWidth)
       ex(i).valid := older
       when(older) {
-        ex(i).bits  := io.operands(i)
-        exIdxReg(i) := rr(i).bits.idx
-        exSeqReg(i) := rr(i).bits.seq
-        exPdReg(i)  := rr(i).bits.pd
+        ex(i).bits    := io.operands(i)
+        exIdxReg(i)   := rr(i).bits.idx
+        exSeqReg(i)   := rr(i).bits.seq
+        exPdReg(i)    := rr(i).bits.pd
+        exLoadReg(i)  := io.operands(i).info.opClass === OpClass.load
+        exStoreReg(i) := io.operands(i).info.opClass === OpClass.store
       }
       val issueDiff  = branchSeq - io.issue(i).bits.seq
       val issueOlder = io.issue(i).valid && issueDiff =/= 0.U &&
@@ -486,10 +495,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
     for (i <- 0 until 2) {
       ex(i).valid := rr(i).valid
       when(rr(i).valid) {
-        ex(i).bits  := io.operands(i)
-        exIdxReg(i) := rr(i).bits.idx
-        exSeqReg(i) := rr(i).bits.seq
-        exPdReg(i)  := rr(i).bits.pd
+        ex(i).bits    := io.operands(i)
+        exIdxReg(i)   := rr(i).bits.idx
+        exSeqReg(i)   := rr(i).bits.seq
+        exPdReg(i)    := rr(i).bits.pd
+        exLoadReg(i)  := io.operands(i).info.opClass === OpClass.load
+        exStoreReg(i) := io.operands(i).info.opClass === OpClass.store
       }
     }
   }
