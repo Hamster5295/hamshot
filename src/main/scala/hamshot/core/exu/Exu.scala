@@ -17,6 +17,8 @@ import hamshot.utils.CoreUtils.branchTaken
 class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val issue     = Input(Vec(2, Valid(new IssueToken)))
   val executing = Output(Vec(2, new IssueToken))
+  val execBank  = Output(Vec(2, Vec(if (p.ExtF) 3 else 2, Bool())))
+  val nextBank  = Input(Vec(2, Vec(if (p.ExtF) 3 else 2, Bool())))
   val active    = Output(Vec(2, Bool()))
   val operands  = Input(Vec(2, new ExecuteEntry))
   val hold      = Output(Bool())
@@ -111,6 +113,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   val active =
     RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
+  val nSrc       = if (p.ExtF) 3 else 2
+  val activeBank = RegInit(
+    VecInit(Seq.fill(2)(VecInit(Seq.fill(nSrc)(false.B)))),
+  )
+  io.execBank := activeBank
   val issValid0 = active(0).valid
   val issValid1 = active(1).valid
   val issIdx0   = active(0).bits.idx
@@ -488,7 +495,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   when(io.trapValid || branchFlush) {
     for (a <- active) a.valid := false.B
-  }.elsewhen(!stageHold)(active := io.issue)
+  }.elsewhen(!stageHold) {
+    active     := io.issue
+    activeBank := io.nextBank
+  }.otherwise {
+    activeBank := io.nextBank
+  }
 
   io.comp              := comp
   io.branchFlush       := branchFlush

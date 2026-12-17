@@ -24,6 +24,8 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val waiting         = Output(Bool())
   val ready           = Output(Bool())
   val executing       = Input(Vec(2, new IssueToken))
+  val execBank        = Input(Vec(2, Vec(if (p.ExtF) 3 else 2, Bool())))
+  val nextBank        = Output(Vec(2, Vec(if (p.ExtF) 3 else 2, Bool())))
   val active          = Input(Vec(2, Bool()))
   val operands        = Output(Vec(2, new ExecuteEntry))
   val draining        = Output(Bool())
@@ -81,14 +83,26 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val iq     = Module(new IssueQueue)
   val prf    = Module(new PhysicalRegFile)
   prf.io.fwd := io.mulBypass
-  val head            = RegInit(0.U(IdxWidth.W))
-  val tail            = RegInit(0.U(IdxWidth.W))
-  val count           = RegInit(0.U(CountWidth.W))
-  val archPc          = RegInit(p.ResetValue.U(32.W))
-  val done            = RegInit(0.U(Depth.W))
-  val serial          = RegInit(false.B)
-  val serialId        = Reg(UInt(IdxWidth.W))
-  val serialSrc       = Reg(UInt(p.PhysWidth.W))
+  val head      = RegInit(0.U(IdxWidth.W))
+  val tail      = RegInit(0.U(IdxWidth.W))
+  val count     = RegInit(0.U(CountWidth.W))
+  val archPc    = RegInit(p.ResetValue.U(32.W))
+  val done      = RegInit(0.U(Depth.W))
+  val serial    = RegInit(false.B)
+  val serialId  = Reg(UInt(IdxWidth.W))
+  val serialSrc = Reg(UInt(p.PhysWidth.W))
+  val nSrc      = if (p.ExtF) 3 else 2
+  val bankQuery = Wire(Vec(2 * nSrc + 1, UInt(p.PhysWidth.W)))
+  for (i <- 0 until 2) {
+    for (j <- 0 until nSrc) {
+      bankQuery(i * nSrc + j) :=
+        Mux(io.hold, io.executing(i).src(j), iq.io.issue(i).bits.src(j))
+      io.nextBank(i)(j) := prf.io.bankData(i * nSrc + j)
+    }
+  }
+  bankQuery(2 * nSrc) := serialSrc
+  prf.io.bankQuery    := bankQuery
+  val csrBank         = prf.io.bankData(2 * nSrc)
   val undoTail        = Reg(UInt(IdxWidth.W))
   val undoCount       = RegInit(0.U(CountWidth.W))
   val recovering      = undoCount.orR
@@ -141,11 +155,18 @@ class Rob(implicit p: HamshotParameter) extends Module {
   io.headPd    := mapping.read(head).pd
   // CSR is serialized at the head, so no younger instruction is active and
   // its source can share the slot-0 read port (or the F-extension src3 port).
+  val readBank = Wire(Vec(if (p.ExtF) 5 else 4, Bool()))
+  for (i <- 0 until 2) {
+    for (j <- 0 until 2) readBank(2 * i + j) := io.execBank(i)(j)
+  }
   if (p.ExtF) {
     prf.io.readAddr(4) := Mux(csrHead, serialSrc, io.executing(0).src(2))
+    readBank(4)        := Mux(csrHead, csrBank, io.execBank(0)(2))
   } else {
     prf.io.readAddr(0) := Mux(csrHead, serialSrc, io.executing(0).src(0))
+    readBank(0)        := Mux(csrHead, csrBank, io.execBank(0)(0))
   }
+  prf.io.readBank := readBank
   for (i <- 0 until 2) {
     val token = io.executing(i)
     val data  = payload.read(token.idx)

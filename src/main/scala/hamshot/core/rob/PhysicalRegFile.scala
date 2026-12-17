@@ -10,11 +10,15 @@ class RegWrite(implicit p: HamshotParameter) extends Bundle {
 }
 
 class PhysicalRegFileIO(implicit p: HamshotParameter) extends Bundle {
-  val readAddr = Input(Vec(if (p.ExtF) 5 else 4, UInt(p.PhysWidth.W)))
-  val readData = Output(Vec(readAddr.size, UInt(32.W)))
-  val write    = Input(Vec(3, Valid(new RegWrite)))
-  val fwd      = Input(Vec(3, Valid(new RegWrite)))
-  val draining = Output(Bool())
+  val readAddr  = Input(Vec(if (p.ExtF) 5 else 4, UInt(p.PhysWidth.W)))
+  val readBank  = Input(Vec(readAddr.size, Bool()))
+  val readData  = Output(Vec(readAddr.size, UInt(32.W)))
+  val write     = Input(Vec(3, Valid(new RegWrite)))
+  val fwd       = Input(Vec(3, Valid(new RegWrite)))
+  val draining  = Output(Bool())
+  val bankQuery =
+    Input(Vec(if (p.ExtF) 7 else 5, UInt(p.PhysWidth.W)))
+  val bankData = Output(Vec(bankQuery.size, Bool()))
 }
 
 /** Two single-write banks with a small pending-write queue. Up to two pending
@@ -71,22 +75,28 @@ class PhysicalRegFile(implicit p: HamshotParameter) extends Module {
   }
   queue := next
 
-  val ports  = Seq(port0, port1)
+  val ports                         = Seq(port0, port1)
+  val latest                        = Reg(UInt(p.PhysCount.W))
+  def writeMask(w: Valid[RegWrite]) =
+    Mux(w.valid, UIntToOH(w.bits.addr, p.PhysCount), 0.U)
+  latest := (latest & ~writeMask(port0)) | writeMask(port1)
+  def nextBank(tag: UInt): Bool = {
+    val p1 = port1.valid && port1.bits.addr === tag
+    val p0 = port0.valid && port0.bits.addr === tag
+    Mux(p1, true.B, Mux(p0, false.B, latest(tag)))
+  }
+  io.bankData := io.bankQuery.map(nextBank)
   val values = if (p.Fpga) {
-    // Each write port owns a 1W distributed RAM. A one-bit live value table
-    // selects the bank without resetting or copying the wide arrays.
+    // Each write port owns a 1W distributed RAM; the bank bit is precomputed
+    // into the issue token so reads do not look up the live value table.
     val banks = ports.map { w =>
       val mem = Mem(p.PhysCount, UInt(32.W))
       when(w.valid)(mem.write(w.bits.addr, w.bits.data))
       mem
     }
-    val latest                        = Reg(UInt(p.PhysCount.W))
-    def writeMask(w: Valid[RegWrite]) =
-      Mux(w.valid, UIntToOH(w.bits.addr, p.PhysCount), 0.U)
-    latest := (latest & ~writeMask(port0)) | writeMask(port1)
-    io.readAddr.map(a =>
-      Mux(latest(a), banks(1).read(a), banks(0).read(a)),
-    )
+    io.readAddr.zip(io.readBank).map { case (a, b) =>
+      Mux(b, banks(1).read(a), banks(0).read(a))
+    }
   } else {
     // A single array avoids duplicating storage in standard-cell synthesis.
     val mem = Mem(p.PhysCount, UInt(32.W))
