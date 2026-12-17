@@ -101,10 +101,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val rvc0 = Module(new RvcExpander)
   val rvc1 = Module(new RvcExpander)
 
-  def isCtrlInst(inst: UInt): Bool =
-    inst(6, 0) === "b1100011".U || inst(6, 0) === "b1101111".U ||
-      inst(6, 0) === "b1100111".U
-
   // Fetch packet request pipeline. Each outstanding response can add up to
   // four halfwords; widen the arithmetic explicitly so the projected occupancy
   // cannot wrap in 5 bits.
@@ -173,8 +169,9 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val firstLen  = Mux(first32, 4.U(4.W), 2.U(4.W))
   val secondLen = Mux(second32, 4.U(4.W), 2.U(4.W))
 
+  val secondPc = Mux(first32, streamPc + 4.U, streamPc + 2.U)
   io.bpuQuery(0).pc := streamPc
-  io.bpuQuery(1).pc := streamPc + firstLen
+  io.bpuQuery(1).pc := secondPc
 
   val out0 = WireDefault(0.U.asTypeOf(new FetchInst))
   out0.pc := streamPc
@@ -196,7 +193,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   io.bpuQuery(0).inst := out0.inst
 
   val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
-  out1.pc := streamPc + firstLen
+  out1.pc := secondPc
   when(!faultSecond) {
     out1.raw := secondData
     when(second32) {
@@ -221,12 +218,11 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val predRedirectReg = RegInit(0.U.asTypeOf(Valid(UInt(32.W))))
   val predFlush       = predRedirectReg.valid
   val outValid0       = !io.redirect.valid && !predFlush && haveFirst
-  val firstCtrl       = outValid0 && !faultFirst && isCtrlInst(out0.inst)
-  val pred0Taken      = firstCtrl && io.bpuPrediction(0).taken
-  val outValid1       = outValid0 && !faultFirst && haveSecond && !pred0Taken
+  // The predictor only reports taken for control-flow instructions.
+  val pred0Taken = outValid0 && !faultFirst && io.bpuPrediction(0).taken
+  val outValid1  = outValid0 && !faultFirst && haveSecond && !pred0Taken
 
-  val secondCtrl = outValid1 && !faultSecond && isCtrlInst(out1.inst)
-  val pred1Taken = secondCtrl && io.bpuPrediction(1).taken
+  val pred1Taken = outValid1 && !faultSecond && io.bpuPrediction(1).taken
 
   io.out(0).valid := outValid0
   io.out(1).valid := outValid1
@@ -264,9 +260,9 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   // Register predicted redirects so the BPU lookup/instruction extraction is
   // not in the fetch-request/next-address path.
   predRedirectReg.valid := predRedirect && !io.redirect.valid
-  when(predRedirect)(predRedirectReg.bits := predRedirectTarget)
+  predRedirectReg.bits  := predRedirectTarget
   val popBytes = Mux(pop1, firstLen + secondLen, Mux(pop0, firstLen, 0.U(4.W)))
-  val popHalf = popBytes >> 1
+  val popHalf  = popBytes >> 1
 
   val flush      = io.redirect.valid || predFlush
   val redirectPc =
