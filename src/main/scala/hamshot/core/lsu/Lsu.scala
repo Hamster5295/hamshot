@@ -290,10 +290,10 @@ class Lsu(implicit p: HamshotParameter) extends Module {
     Cat(respBytes(3), respBytes(2), respBytes(1), respBytes(0))
   val respLoaded = extractLoad(respMerged, memEffAddr, memFunct3)
 
+  comp.idx := memIdx
+  comp.pd  := memPd
   when(loadRespTake) {
     comp.valid := true.B
-    comp.idx   := memIdx
-    comp.pd    := memPd
     when(io.dmem.resp.bits.fault) {
       comp.exc   := true.B
       comp.cause := TrapCause.LoadAccessFault.U

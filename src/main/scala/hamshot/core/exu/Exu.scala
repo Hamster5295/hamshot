@@ -1,6 +1,7 @@
 package hamshot.core.exu
 
 import chisel3._
+import chisel3.dontTouch
 import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.core.frontend.BpuUpdate
@@ -267,6 +268,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
     executeSlot(e0, alu0.io.result, branchTaken0, ctrlTarget0)
   val (nonAlu1, nextPc1, ctrl1) =
     executeSlot(e1, alu1.io.result, branchTaken1, ctrlTarget1)
+  dontTouch(nonAlu0)
+  dontTouch(nonAlu1)
   val result0 = Mux(e0.info.opClass === OpClass.alu, alu0.io.result, nonAlu0)
   val result1 = Mux(e1.info.opClass === OpClass.alu, alu1.io.result, nonAlu1)
 
@@ -432,7 +435,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.mulComp.bits.idx    := mulHead.bits.idx
   io.mulComp.bits.pd     := mulHead.bits.pd
   io.mulComp.bits.result := mulHead.bits.result
-  io.mulWake.valid       := mulS1V
+  io.mulWake.valid       := mulS1V && mulS1Pd.orR
   io.mulWake.bits        := mulS1Pd
 
   val oldAfterPop = Wire(Vec(2, Valid(new MulResult)))
