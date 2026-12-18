@@ -27,6 +27,8 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val waiting           = Output(Bool())
   val ready             = Output(Bool())
   val executing         = Input(Vec(2, new IssueToken))
+  val execBank          = Input(Vec(2, Vec(if (p.ExtF) 3 else 2, UInt(2.W))))
+  val nextBank          = Output(Vec(2, Vec(if (p.ExtF) 3 else 2, UInt(2.W))))
   val active            = Input(Vec(2, Bool()))
   val operands          = Output(Vec(2, new ExecuteEntry))
   val draining          = Output(Bool())
@@ -99,10 +101,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val excCause        = RegInit(VecInit(Seq.fill(Depth)(0.U(6.W))))
   val excTval         = RegInit(VecInit(Seq.fill(Depth)(0.U(32.W))))
   val taken           = Reg(UInt(Depth.W))
+  val patched         = RegInit(0.U(Depth.W))
   val targets         = Mem(Depth, UInt(32.W))
-  val jumpBufValid    = RegInit(false.B)
-  val jumpBufIdx      = RegInit(0.U(IdxWidth.W))
-  val jumpBufTarget   = RegInit(0.U(32.W))
   val flags           = if (p.ExtF) Some(Mem(Depth, UInt(5.W))) else None
   private val payload =
     new RobTable(new DispatchEntry, tail, io.alloc, io.alloc.map(_.bits))
@@ -137,6 +137,27 @@ class Rob(implicit p: HamshotParameter) extends Module {
   io.count             := count
   io.archPc            := archPc
   io.serializeActive   := serial || recovering
+
+  // The next active pair's source bank bits are precomputed from the live
+  // table (including same-cycle writes); a held active pair keeps tracking
+  // writes to its own source tags.
+  val nSrc      = if (p.ExtF) 3 else 2
+  val bankQuery = Wire(Vec(2 * nSrc, UInt(p.PhysWidth.W)))
+  for (i <- 0 until 2; j <- 0 until nSrc) {
+    bankQuery(i * nSrc + j) :=
+      Mux(io.hold, io.executing(i).src(j), iq.io.issue(i).bits.src(j))
+    io.nextBank(i)(j) := prf.io.bankData(i * nSrc + j)
+  }
+  prf.io.bankQuery    := bankQuery
+  prf.io.csrQueryAddr := serialSrc
+  val csrBank  = prf.io.csrBank
+  val readBank = Wire(Vec(if (p.ExtF) 6 else 5, UInt(2.W)))
+  for (i <- 0 until 2; j <- 0 until 2) {
+    readBank(2 * i + j) := io.execBank(i)(j)
+  }
+  if (p.ExtF) readBank(4)        := io.execBank(0)(2)
+  readBank(if (p.ExtF) 5 else 4) := csrBank
+  prf.io.readBank                := readBank
 
   // PRF addresses are registered in the execute tokens. CSR is serialized and
   // has a dedicated read port.
@@ -192,50 +213,31 @@ class Rob(implicit p: HamshotParameter) extends Module {
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
   }.reduce(_ | _)
   done := (done | complete) & ~allocated
-  // Completion carries the predicted next-PC so operand/ALU timing stays off
-  // the ROB tables; a mispredict patches the entry from the registered flush
-  // record a cycle later. A predicted jump that collides with a patch waits
-  // in jumpBuf and is forwarded to the retiring head.
-  val jump0 = io.comp(0).valid && io.comp(0).taken
-  val jump1 = io.comp(1).valid && io.comp(1).taken
-  val jump  = Mux(jump1, io.comp(1), io.comp(0))
-  val jumpV = jump0 || jump1
+  // Predicted control completions carry the predicted next-PC in the payload
+  // target, so they only update the direction bit. Direct completions (mret)
+  // and mispredict patches write the target table and set the patched bit.
+  val jump0      = io.comp(0).valid && io.comp(0).taken
+  val jump1      = io.comp(1).valid && io.comp(1).taken
+  val jump       = Mux(jump1, io.comp(1), io.comp(0))
+  val jumpV      = jump0 || jump1
+  val jumpDirect = jumpV && !jump.predTarget
   when(io.branchFlush) {
     targets.write(io.branchFlushIdx, io.branchFlushTarget)
-  }.elsewhen(jumpBufValid) {
-    targets.write(jumpBufIdx, jumpBufTarget)
-  }.elsewhen(jumpV) {
+  }.elsewhen(jumpDirect) {
     targets.write(jump.idx, jump.nextPc)
-  }
-  when(io.branchFlush) {
-    when(jumpBufValid && jumpBufIdx === io.branchFlushIdx) {
-      jumpBufValid := false.B
-    }.otherwise {
-      jumpBufValid := jumpV
-      when(jumpV) {
-        jumpBufIdx    := jump.idx
-        jumpBufTarget := jump.nextPc
-      }
-    }
-  }.otherwise {
-    jumpBufValid := false.B
-  }
-  if (p.Sim) {
-    assert(
-      !(io.branchFlush && jumpBufValid &&
-        jumpBufIdx =/= io.branchFlushIdx && jumpV),
-      "jump buffer overflow",
-    )
   }
   val jumpMask =
     Mux(jumpV, UIntToOH(jump.idx, Depth), 0.U(Depth.W))
+  val directMask =
+    Mux(jumpDirect, UIntToOH(jump.idx, Depth), 0.U(Depth.W))
   val flushOH =
     Mux(io.branchFlush, UIntToOH(io.branchFlushIdx, Depth), 0.U(Depth.W))
   val flushSet =
     Mux(io.branchFlush && io.branchFlushTaken, flushOH, 0.U(Depth.W))
   val flushClr =
     Mux(io.branchFlush && !io.branchFlushTaken, flushOH, 0.U(Depth.W))
-  taken := ((taken | jumpMask | flushSet) & ~allocated) & ~flushClr
+  taken   := ((taken | jumpMask | flushSet) & ~allocated) & ~flushClr
+  patched := (patched | directMask | flushOH) & ~allocated
   if (p.ExtF)
     when(io.comp(0).valid)(flags.get.write(io.comp(0).idx, io.comp(0).fflags))
 
@@ -293,11 +295,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   def nextPc(e: RetireEntry, id: UInt) =
     Mux(
       e.taken,
-      Mux(
-        jumpBufValid && jumpBufIdx === id,
-        jumpBufTarget,
-        targets.read(id),
-      ),
+      Mux(patched(id), targets.read(id), e.targetAddr),
       e.pc + e.len,
     )
   when(io.canCommit0) {

@@ -149,11 +149,12 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val csrDeliver = csrPending && !robUnit.io.draining
   when(csrDeliver) {
-    comp(0).valid  := true.B
-    comp(0).idx    := csrPendingIdx
-    comp(0).pd     := csrPendingPd
-    comp(0).result := csrPendingResult
-    comp(0).nextPc := csrPendingNextPc
+    comp(0).valid      := true.B
+    comp(0).idx        := csrPendingIdx
+    comp(0).pd         := csrPendingPd
+    comp(0).result     := csrPendingResult
+    comp(0).nextPc     := csrPendingNextPc
+    comp(0).predTarget := false.B
     when(csrPendingExc) {
       comp(0).exc   := true.B
       comp(0).cause := TrapCause.IllegalInstruction.U
@@ -178,18 +179,20 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     csrPendingData   := csrNew
   }
   when(mretNow) {
-    comp(0).valid  := true.B
-    comp(0).taken  := true.B
-    comp(0).idx    := head
-    comp(0).pd     := 0.U
-    comp(0).nextPc := csr.io.mretPc
-    mretExec       := true.B
+    comp(0).valid      := true.B
+    comp(0).taken      := true.B
+    comp(0).idx        := head
+    comp(0).pd         := 0.U
+    comp(0).nextPc     := csr.io.mretPc
+    comp(0).predTarget := false.B
+    mretExec           := true.B
   }
   when(sysNopNow) {
-    comp(0).valid  := true.B
-    comp(0).idx    := head
-    comp(0).pd     := 0.U
-    comp(0).nextPc := headEntry.pc + headEntry.len
+    comp(0).valid      := true.B
+    comp(0).idx        := head
+    comp(0).pd         := 0.U
+    comp(0).nextPc     := headEntry.pc + headEntry.len
+    comp(0).predTarget := false.B
     when(headEntry.info.systemOp === SystemOp.fencei) {
       fenceiExec := true.B
     }
@@ -392,10 +395,10 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   // --- EXU module wiring ---
   exu.io.issue         := robUnit.io.issue
   exu.io.operands      := robUnit.io.operands
-  exu.io.flushValid    := branchFlushQ
-  exu.io.flushIdx      := branchFlushIdxQ
   exu.io.draining      := robUnit.io.draining
   robUnit.io.executing := exu.io.executing
+  robUnit.io.execBank  := exu.io.execBank
+  exu.io.nextBank      := robUnit.io.nextBank
   robUnit.io.active    := exu.io.active
   robUnit.io.hold      := exu.io.hold
   robUnit.io.slowReady := exu.io.slowReady

@@ -15,16 +15,17 @@ object RobConfig {
 
 /** Single-cycle completion. Only taken control transfers supply a next PC. */
 class Completion(implicit p: HamshotParameter) extends Bundle {
-  val valid  = Bool()
-  val idx    = UInt(RobConfig.IdxWidth.W)
-  val pd     = UInt(p.PhysWidth.W)
-  val result = UInt(32.W)
-  val nextPc = UInt(32.W)
-  val exc    = Bool()
-  val cause  = UInt(6.W)
-  val tval   = UInt(32.W)
-  val fflags = UInt(5.W)
-  val taken  = Bool()
+  val valid      = Bool()
+  val idx        = UInt(RobConfig.IdxWidth.W)
+  val pd         = UInt(p.PhysWidth.W)
+  val result     = UInt(32.W)
+  val nextPc     = UInt(32.W)
+  val predTarget = Bool()
+  val exc        = Bool()
+  val cause      = UInt(6.W)
+  val tval       = UInt(32.W)
+  val fflags     = UInt(5.W)
+  val taken      = Bool()
 }
 
 /** Decoded payload written once at dispatch. Data operands live only in the PRF. */
