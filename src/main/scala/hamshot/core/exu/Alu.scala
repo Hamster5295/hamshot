@@ -77,18 +77,28 @@ class Alu(implicit p: HamshotParameter) extends Module {
     }).asUInt
   }
 
-  val alt = WireDefault(0.U(p.XLEN.W))
-  switch(io.op) {
-    is(AluOp.sll)(alt  := leftShift(io.a))
-    is(AluOp.slt)(alt  := (io.a.asSInt < io.b.asSInt).asUInt)
-    is(AluOp.sltu)(alt := io.a < io.b)
-    is(AluOp.xor)(alt  := io.a ^ io.b)
-    is(AluOp.srl)(alt  := rightShift(io.a, false.B))
-    is(AluOp.sra)(alt  := rightShift(io.a, io.a(31)))
-    is(AluOp.or)(alt   := io.a | io.b)
-    is(AluOp.and)(alt  := io.a & io.b)
-  }
+  def mux4w(
+      sel: UInt,
+      a0:  UInt,
+      a1:  UInt,
+      a2:  UInt,
+      a3:  UInt,
+  ): UInt = Mux(sel(1), Mux(sel(0), a3, a2), Mux(sel(0), a1, a0))
 
+  val sllRes  = leftShift(io.a)
+  val srlRes  = rightShift(io.a, false.B)
+  val sraRes  = rightShift(io.a, io.a(31))
+  val sltRes  = Mux(io.a.asSInt < io.b.asSInt, 1.U(p.XLEN.W), 0.U)
+  val sltuRes = Mux(io.a < io.b, 1.U(p.XLEN.W), 0.U)
+  val xorRes  = io.a ^ io.b
+  val orRes   = io.a | io.b
+  val andRes  = io.a & io.b
+
+  val opBits = io.op.asUInt
+  val alt0   = Mux(opBits(0), sltRes, sllRes)
+  val alt1   = mux4w(opBits(1, 0), sltuRes, xorRes, srlRes, sraRes)
+  val alt2   = Mux(opBits(1), 0.U(p.XLEN.W), Mux(opBits(0), andRes, orRes))
+  val alt    = mux4w(opBits(3, 2), alt0, alt1, alt2, 0.U(p.XLEN.W))
   val result = Mux(isAddSub, sum, alt)
   io.result := result
   io.equal  := io.a === io.b

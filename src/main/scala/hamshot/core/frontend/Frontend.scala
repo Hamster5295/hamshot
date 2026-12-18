@@ -24,7 +24,6 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val csrFrm       = Input(UInt(3.W))
   val irqValid     = Input(Bool())
 
-  val trapValid         = Input(Bool())
   val trapRedirect      = Input(Bool())
   val trapPc            = Input(UInt(32.W))
   val branchFlush       = Input(Bool())
@@ -125,7 +124,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     io.mretExec || io.fenceiExec
   // Serialized system instructions already block dispatch through
   // serializeActive; keep only non-serial redirects here.
-  val dispatchBlock = io.branchFlush || io.irqValid || io.trapValid
+  val dispatchBlock = io.branchFlush || io.irqValid || io.trapRedirect
   val robSpace      = RobConfig.Depth.U - io.count
   val dispatchBase  =
     out0Valid && !io.serializeActive && !dispatchBlock
@@ -242,7 +241,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   io.allocEntry0     := entry0
   io.allocEntry1     := entry1
   io.allocCount      := allocCount
-  io.stallFetchEmpty := !out0Valid && !io.trapValid && !redirectValid
+  io.stallFetchEmpty := !out0Valid && !io.trapRedirect && !redirectValid
   io.stallRobFull    :=
-    out0Valid && robSpace === 0.U && !io.trapValid && !redirectValid
+    out0Valid && robSpace === 0.U && !io.trapRedirect && !redirectValid
 }

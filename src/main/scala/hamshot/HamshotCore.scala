@@ -60,10 +60,15 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val serializeActive = robUnit.io.serializeActive
 
-  val comp = Wire(Vec(4, new Completion))
+  val comp    = Wire(Vec(4, new Completion))
+  val csrComp = WireDefault(0.U.asTypeOf(new Completion))
   comp(0) := exu.io.comp(0)
   comp(1) := exu.io.comp(1)
-  comp(2) := Mux(lsu.io.comp.valid, lsu.io.comp, exu.io.mulComp.bits)
+  comp(2) := Mux(
+    csrComp.valid,
+    csrComp,
+    Mux(lsu.io.comp.valid, lsu.io.comp, exu.io.mulComp.bits),
+  )
   comp(3) := exu.io.bypassComp
 
   val branchFlush       = exu.io.branchFlush
@@ -149,16 +154,16 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val csrDeliver = csrPending && !robUnit.io.draining
   when(csrDeliver) {
-    comp(0).valid      := true.B
-    comp(0).idx        := csrPendingIdx
-    comp(0).pd         := csrPendingPd
-    comp(0).result     := csrPendingResult
-    comp(0).nextPc     := csrPendingNextPc
-    comp(0).predTarget := false.B
+    csrComp.valid      := true.B
+    csrComp.idx        := csrPendingIdx
+    csrComp.pd         := csrPendingPd
+    csrComp.result     := csrPendingResult
+    csrComp.nextPc     := csrPendingNextPc
+    csrComp.predTarget := false.B
     when(csrPendingExc) {
-      comp(0).exc   := true.B
-      comp(0).cause := TrapCause.IllegalInstruction.U
-      comp(0).tval  := csrPendingTval
+      csrComp.exc   := true.B
+      csrComp.cause := TrapCause.IllegalInstruction.U
+      csrComp.tval  := csrPendingTval
     }
   }
 
@@ -394,7 +399,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   frontend.io.csrMstatusFS      := csr.io.state.mstatus(14, 13)
   frontend.io.csrFrm            := csr.io.frm
   frontend.io.irqValid          := csr.io.irq.valid
-  frontend.io.trapValid         := trapValid
   frontend.io.trapRedirect      := trapFlushQ
   frontend.io.trapPc            := trapPcQ
   frontend.io.branchFlush       := branchFlushQ
@@ -418,6 +422,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.draining      := robUnit.io.draining
   robUnit.io.executing := exu.io.executing
   robUnit.io.active    := exu.io.active
+  exu.io.flushValid    := branchFlushQ
+  exu.io.flushIdx      := branchFlushIdxQ
   robUnit.io.hold      := exu.io.hold
   robUnit.io.slowReady := exu.io.slowReady
   robUnit.io.loadReady := !lsu.io.loadFull
