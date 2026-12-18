@@ -23,14 +23,14 @@ class PmaIO extends Bundle {
 class Pma(implicit p: HamshotParameter) extends Module {
   val io = IO(new PmaIO)
 
-  private def matches(addr: UInt): Vec[Bool] = {
-    val extended = Cat(0.U(1.W), addr)
+  private def matches(addr: UInt): Vec[Bool] =
     VecInit(p.Pma.map { region =>
-      val base = region.BaseValue.U(33.W)
-      val end  = (region.BaseValue + region.SizeValue).U(33.W)
-      extended >= base && extended < end
+      // Regions are naturally aligned power-of-two windows, so a match is a
+      // single upper-bit prefix comparison.
+      val shift = region.SizeValue.bitLength - 1
+      val base  = (region.BaseValue >> shift).U((32 - shift).W)
+      addr(31, shift) === base
     })
-  }
 
   private val iMatches = matches(io.iAddr)
   private val dMatches = matches(io.dAddr)
@@ -40,7 +40,7 @@ class Pma(implicit p: HamshotParameter) extends Module {
     .reduceOption(_ || _)
     .getOrElse(false.B)
   io.iCacheable := (iMatches zip p.Pma)
-    .map { case (m, r) => m && r.Cacheable.B }
+    .map { case (m, r) => m && r.Execute.B && r.Cacheable.B }
     .reduceOption(_ || _)
     .getOrElse(false.B)
 
