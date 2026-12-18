@@ -7,8 +7,10 @@ report_timing -sort_by group -max_paths 256 -path_type summary -file ../report/t
 report_utilization -file ../report/util.synth.rpt
 
 place_design
+phys_opt_design
 report_timing -sort_by group -max_paths 64 -path_type summary -file ../report/timing.place.summary.rpt
 route_design
+phys_opt_design
 
 report_timing -sort_by group -max_paths 256 -path_type summary -file ../report/timing.summary.rpt
 report_timing -sort_by group -nworst 20 -file ../report/timing.rpt
