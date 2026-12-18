@@ -282,7 +282,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val s1Store    = stageValid1 && tok1.store
   val lsuOnSlot1 = s1Load || s1Store
 
-  def mispredict(e: ExecuteEntry, ctrl: Bool): Bool = {
+  def mispredict(e: ExecuteEntry, taken: Bool): Bool = {
     val isBr          = e.info.opClass === OpClass.branch
     val isJal         = e.info.opClass === OpClass.jal
     val isJalr        = e.info.opClass === OpClass.jalr
@@ -293,13 +293,13 @@ class Exu(implicit p: HamshotParameter) extends Module {
     val jalrMatch = !e.targetAddr(0) &&
       (e.src1Val === jalrBase || e.src1Val === (jalrBase + 1.U))
     val misBr =
-      isBr && (ctrl =/= e.predTaken || (ctrl && !brTargetMatch))
+      isBr && (taken =/= e.predTaken || (taken && !brTargetMatch))
     val misJal  = isJal && (!e.predTaken || !brTargetMatch)
     val misJalr = isJalr && (!e.predTaken || !jalrMatch)
     misBr || misJal || misJalr
   }
-  val mispredict0 = fast0Valid && mispredict(e0, ctrl0)
-  val mispredict1 = fast1Valid && mispredict(e1, ctrl1)
+  val mispredict0 = fast0Valid && mispredict(e0, branchTaken0)
+  val mispredict1 = fast1Valid && mispredict(e1, branchTaken1)
 
   val mduReqFire = s0MduSlow && mduState === mduIdle && mdu.io.req.ready
 
@@ -557,14 +557,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
     }
     for (r <- 0 until 2) {
       // Compare against both possible branch indices in parallel so the
-      // ALU/mispredict result only drives the final select.
-      val idx    = mulNext(r).bits.idx
-      val killed = Mux(
-        mispredict1,
-        youngerThan(idx, issIdx1),
-        mispredict0 && youngerThan(idx, issIdx0),
-      )
-      mulPending(r).valid := mulNext(r).valid && !killed
+      // ALU/mispredict result only drives the final combine.
+      val idx   = mulNext(r).bits.idx
+      val kill0 = mispredict0 && youngerThan(idx, issIdx0)
+      val kill1 = mispredict1 && youngerThan(idx, issIdx1)
+      mulPending(r).valid := mulNext(r).valid && !(kill0 || kill1)
       mulPending(r).bits  := mulNext(r).bits
     }
     when(mduState === mduIdle) {

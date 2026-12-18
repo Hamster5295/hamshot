@@ -25,17 +25,68 @@ class Alu(implicit p: HamshotParameter) extends Module {
   val isAddSub = isSub || io.op === AluOp.add
   val bEff     = Mux(isSub, ~io.b, io.b)
   val sum      = (io.a + bEff + isSub.asUInt)(p.XLEN - 1, 0)
-  val alt      = WireDefault(0.U(p.XLEN.W))
+
+  // Two 4:1 LUT6 stages plus one 2:1 stage implement each variable shift.
+  val sh = io.b(4, 0)
+  def mux4(sel: UInt, a0: Bool, a1: Bool, a2: Bool, a3: Bool): Bool =
+    Mux(sel(1), Mux(sel(0), a3, a2), Mux(sel(0), a1, a0))
+  def leftShift(x: UInt): UInt = {
+    val s0 = (0 until 32).map { i =>
+      mux4(
+        sh(1, 0),
+        x(i),
+        if (i >= 1) x(i - 1) else false.B,
+        if (i >= 2) x(i - 2) else false.B,
+        if (i >= 3) x(i - 3) else false.B,
+      )
+    }
+    val s1 = (0 until 32).map { i =>
+      mux4(
+        sh(3, 2),
+        s0(i),
+        if (i >= 4) s0(i - 4) else false.B,
+        if (i >= 8) s0(i - 8) else false.B,
+        if (i >= 12) s0(i - 12) else false.B,
+      )
+    }
+    VecInit((0 until 32).map { i =>
+      Mux(sh(4), if (i >= 16) s1(i - 16) else false.B, s1(i))
+    }).asUInt
+  }
+  def rightShift(x: UInt, fill: Bool): UInt = {
+    val s0 = (0 until 32).map { i =>
+      mux4(
+        sh(1, 0),
+        x(i),
+        if (i < 31) x(i + 1) else fill,
+        if (i < 30) x(i + 2) else fill,
+        if (i < 29) x(i + 3) else fill,
+      )
+    }
+    val s1 = (0 until 32).map { i =>
+      mux4(
+        sh(3, 2),
+        s0(i),
+        if (i < 28) s0(i + 4) else fill,
+        if (i < 24) s0(i + 8) else fill,
+        if (i < 20) s0(i + 12) else fill,
+      )
+    }
+    VecInit((0 until 32).map { i =>
+      Mux(sh(4), if (i < 16) s1(i + 16) else fill, s1(i))
+    }).asUInt
+  }
+
+  val alt = WireDefault(0.U(p.XLEN.W))
   switch(io.op) {
-    is(AluOp.sll)(alt  := io.a << io.b(log2Ceil(p.XLEN) - 1, 0))
+    is(AluOp.sll)(alt  := leftShift(io.a))
     is(AluOp.slt)(alt  := (io.a.asSInt < io.b.asSInt).asUInt)
     is(AluOp.sltu)(alt := io.a < io.b)
     is(AluOp.xor)(alt  := io.a ^ io.b)
-    is(AluOp.srl)(alt  := io.a >> io.b(log2Ceil(p.XLEN) - 1, 0))
-    is(AluOp.sra)(alt  :=
-      (io.a.asSInt >> io.b(log2Ceil(p.XLEN) - 1, 0)).asUInt)
-    is(AluOp.or)(alt  := io.a | io.b)
-    is(AluOp.and)(alt := io.a & io.b)
+    is(AluOp.srl)(alt  := rightShift(io.a, false.B))
+    is(AluOp.sra)(alt  := rightShift(io.a, io.a(31)))
+    is(AluOp.or)(alt   := io.a | io.b)
+    is(AluOp.and)(alt  := io.a & io.b)
   }
 
   val result = Mux(isAddSub, sum, alt)

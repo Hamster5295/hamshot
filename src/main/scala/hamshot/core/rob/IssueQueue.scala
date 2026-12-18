@@ -136,6 +136,11 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     oNoCtrl,
     Mux(firstMem, oNoMem, Mux(firstSpec, oAny1, oAny2)),
   )
+  val secondValid = Mux(
+    firstCtrl,
+    oNoCtrl.orR,
+    Mux(firstMem, oNoMem.orR, Mux(firstSpec, oAny1.orR, oAny2.orR)),
+  )
   val advance =
     !io.hold && !io.flush.valid
   val remove =
@@ -153,10 +158,28 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     }
   }
   valid := Mux(io.trap, 0.U, remaining | push.head._1 | push.last._1)
-  for ((sel, i) <- Seq(first, second).zipWithIndex) {
-    io.issue(i).valid := advance && sel.orR
-    io.issue(i).bits  := Mux1H(sel, slots.map(_.token))
-    if (p.Sim) assert(PopCount(sel) <= 1.U)
+  val tokens     = slots.map(_.token)
+  val issue0Bits = Mux1H(first, tokens)
+  val issue1Bits = Mux(
+    firstCtrl,
+    Mux1H(oNoCtrl, tokens),
+    Mux(
+      firstMem,
+      Mux1H(oNoMem, tokens),
+      Mux(
+        firstSpec,
+        Mux1H(oAny1, tokens),
+        Mux1H(oAny2, tokens),
+      ),
+    ),
+  )
+  io.issue(0).valid := advance && first.orR
+  io.issue(0).bits  := issue0Bits
+  io.issue(1).valid := advance && secondValid
+  io.issue(1).bits  := issue1Bits
+  if (p.Sim) {
+    assert(PopCount(first) <= 1.U)
+    assert(PopCount(second) <= 1.U)
   }
   io.waiting := valid.orR
   io.ready   := operandsReady.asUInt.orR
