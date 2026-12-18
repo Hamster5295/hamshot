@@ -15,16 +15,14 @@ import hamshot.isa.OpClass
 import hamshot.utils.CoreUtils.branchTaken
 
 class ExuIO(implicit p: HamshotParameter) extends Bundle {
-  val issue      = Input(Vec(2, Valid(new IssueToken)))
-  val executing  = Output(Vec(2, new IssueToken))
-  val active     = Output(Vec(2, Bool()))
-  val operands   = Input(Vec(2, new ExecuteEntry))
-  val flushValid = Input(Bool())
-  val flushIdx   = Input(UInt(RobConfig.IdxWidth.W))
-  val hold       = Output(Bool())
-  val slowReady  = Output(Bool())
-  val stallMdu   = Output(Bool())
-  val draining   = Input(Bool())
+  val issue     = Input(Vec(2, Valid(new IssueToken)))
+  val executing = Output(Vec(2, new IssueToken))
+  val active    = Output(Vec(2, Bool()))
+  val operands  = Input(Vec(2, new ExecuteEntry))
+  val hold      = Output(Bool())
+  val slowReady = Output(Bool())
+  val stallMdu  = Output(Bool())
+  val draining  = Input(Bool())
 
   val csrFrm      = Input(UInt(3.W))
   val trapValid   = Input(Bool())
@@ -139,19 +137,13 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val activeKill  = RegInit(VecInit(Seq.fill(2)(false.B)))
   // EX/MEM register for load/store requests: EX computes the effective
   // address, and the LSU performs forwarding/queueing from this register.
-  val aguValid   = RegInit(false.B)
-  val aguIdx     = RegInit(0.U(RobConfig.IdxWidth.W))
-  val aguReq     = RegInit(0.U.asTypeOf(new LsuReq))
-  val issIdx0    = activeTok(0).idx
-  val issIdx1    = activeTok(1).idx
-  val flushKill0 = io.flushValid && activeValid(0) &&
-    ((issIdx0 - io.robHead) > (io.flushIdx - io.robHead))
-  val flushKill1 = io.flushValid && activeValid(1) &&
-    ((issIdx1 - io.robHead) > (io.flushIdx - io.robHead))
-  val liveKill0 = activeValid(0) && (activeKill(0) || flushKill0)
-  val liveKill1 = activeValid(1) && (activeKill(1) || flushKill1)
-  val issValid0 = activeValid(0) && !liveKill0
-  val issValid1 = activeValid(1) && !liveKill1
+  val aguValid  = RegInit(false.B)
+  val aguIdx    = RegInit(0.U(RobConfig.IdxWidth.W))
+  val aguReq    = RegInit(0.U.asTypeOf(new LsuReq))
+  val issIdx0   = activeTok(0).idx
+  val issIdx1   = activeTok(1).idx
+  val issValid0 = activeValid(0) && !activeKill(0)
+  val issValid1 = activeValid(1) && !activeKill(1)
   val tok0      = activeTok(0)
   val tok1      = activeTok(1)
   val issPd0    = tok0.pd
@@ -493,6 +485,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val flushRas    = Mux(flushSlot1, e1.predRasPtr, e0.predRasPtr)
   val branchFlush = mispredict0 || mispredict1
 
+  val issueKill = VecInit((0 until 2).map { k =>
+    branchFlush &&
+    ((io.issue(k).bits.idx - io.robHead) > (flushIdx - io.robHead))
+  })
   when(io.trapValid) {
     activeValid := VecInit(false.B, false.B)
     activeKill  := VecInit(false.B, false.B)
@@ -500,9 +496,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     when(!stageHold) {
       activeTok   := VecInit(io.issue.map(_.bits))
       activeValid := VecInit(io.issue.map(_.valid))
-      activeKill  := VecInit(false.B, false.B)
-    }.otherwise {
-      activeKill := VecInit(liveKill0, liveKill1)
+      activeKill  := issueKill
     }
   }
 
