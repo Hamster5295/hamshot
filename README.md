@@ -9,7 +9,7 @@ simulation environment and a minimal software platform.
 Initialize the required submodules before building:
 
 ```sh
-git submodule update --init sim/lib/spike sim/lib/mini-gdbstub sim/app/arch-test/repo
+git submodule update --init sim/lib/spike sim/lib/mini-gdbstub sim/app/arch-test/repo sim/app/arch-test/sail
 ```
 
 ## Quick start
@@ -65,9 +65,12 @@ provides startup, stack setup and the simulator result write, while `dummy` is
 the first executable.
 
 Architectural tests use `riscv-arch-test` (ACT4). The generated self-checking
-ELFs cover RV32I, M, Zca/C, Zicsr and Zifencei. The flow needs `uv` and Sail
-0.17.1; point `SAIL_RISCV_SIM` at the Sail simulator or put
-`sail_riscv_sim` on `PATH`.
+ELFs cover RV32I, M, Zca/C, Zicsr and Zifencei. The flow needs `uv` and builds
+Sail 0.17.1 from the `sim/app/arch-test/sail` submodule into
+`sim/app/arch-test/build/arch-test/sail` on first use. Building Sail requires a
+system Sail compiler (>= 0.20.3, e.g. from `opam install sail`), CMake, a C++
+compiler and `libgmp-dev`. Point `SAIL_RISCV_SIM` at an external simulator to
+skip that build.
 
 ```sh
 # Run the full generated suite with Spike difftest enabled

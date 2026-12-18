@@ -13,8 +13,15 @@ EXTENSIONS_F ?= I,M,F,Zca,Zcf,Zicsr,Zifencei
 ACT_TEST   ?= rv32i/M/M-div-00
 
 UV             ?= uv
-SAIL_RISCV_SIM ?= sail_riscv_sim
+
+SAIL_SRC       := $(abspath sail)
+SAIL_BUILD     := $(abspath $(BUILD_DIR)/sail)
+SAIL_DEFAULT   := $(SAIL_BUILD)/c_emulator/sail_riscv_sim
+SAIL_RISCV_SIM ?= $(SAIL_DEFAULT)
 SAIL_DIR       := $(abspath $(dir $(SAIL_RISCV_SIM)))
+SAIL_JOBS      ?= $(shell nproc 2>/dev/null || echo 2)
+SAIL_CMAKE_FLAGS ?= -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+                    -DDOWNLOAD_GMP=FALSE -DENABLE_RISCV_TESTS=FALSE
 EMU            ?= ../../build/emu
 
 ACT_RESULTS   = $(ACT_WORK)/hamshot-rv32imc/elfs
@@ -23,9 +30,37 @@ ACT_ELF       = $(ACT_RESULTS)/$(ACT_TEST).elf
 SIM_APP     = $(abspath $(BUILD_DIR)/arch-test.bin)
 
 .DEFAULT_GOAL := image
-.PHONY: act-elfs act-elfs-f image sim wave run-all run-all-f clean
+.PHONY: act-elfs act-elfs-f sail sail-build image sim wave run-all run-all-f clean
 
-act-elfs:
+# Build Sail from the sail-riscv submodule unless an external simulator is
+# supplied via SAIL_RISCV_SIM.
+ifeq ($(SAIL_RISCV_SIM),$(SAIL_DEFAULT))
+sail: sail-build
+else
+sail:
+	@test -x "$(SAIL_RISCV_SIM)" || { \
+		echo "external Sail simulator $(SAIL_RISCV_SIM) is not executable"; exit 1; }
+endif
+
+sail-build:
+	@test -f "$(SAIL_SRC)/CMakeLists.txt" || { \
+		echo "Sail submodule is missing; run:"; \
+		echo "  git submodule update --init sim/app/arch-test/sail"; exit 1; }
+	@command -v cmake >/dev/null 2>&1 || { echo "cmake is required to build Sail"; exit 1; }
+	@command -v c++ >/dev/null 2>&1 || { echo "a C++ compiler is required to build Sail"; exit 1; }
+	@command -v sail >/dev/null 2>&1 || { \
+		echo "Sail compiler not found; install it (requires >= 0.20.3), e.g. 'opam install sail'"; exit 1; }
+	@rev=$$(git -C "$(SAIL_SRC)" rev-parse HEAD); \
+	stamp="$(SAIL_BUILD)/.stamp"; \
+	if [ "$$(cat "$$stamp" 2>/dev/null)" = "$$rev" ] && [ -x "$(SAIL_DEFAULT)" ]; then \
+		exit 0; \
+	fi; \
+	mkdir -p "$(SAIL_BUILD)" && \
+	cmake -S "$(SAIL_SRC)" -B "$(SAIL_BUILD)" $(SAIL_CMAKE_FLAGS) && \
+	cmake --build "$(SAIL_BUILD)" --target sail_riscv_sim -j$(SAIL_JOBS) && \
+	echo "$$rev" > "$$stamp"
+
+act-elfs: sail
 	@mkdir -p $(BUILD_DIR) $(ACT_WORK)
 	cd $(ACT_DIR) && \
 		UV_PROJECT_ENVIRONMENT=$(VENV) \
@@ -33,7 +68,7 @@ act-elfs:
 		$(UV) run --frozen act $(ACT_CONFIG) --extensions $(EXTENSIONS) \
 			--workdir $(ACT_WORK)
 
-act-elfs-f:
+act-elfs-f: sail
 	@mkdir -p $(BUILD_DIR) $(ACT_WORK_F)
 	cd $(ACT_DIR) && \
 		UV_PROJECT_ENVIRONMENT=$(VENV) \
