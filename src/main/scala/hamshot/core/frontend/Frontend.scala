@@ -4,11 +4,8 @@ import chisel3._
 import chisel3.util._
 import hamshot.FetchPort
 import hamshot.HamshotParameter
-import hamshot.core.rob.AllocEntry
-import hamshot.core.rob.Completion
-import hamshot.core.rob.RatEntry
+import hamshot.core.rob.DispatchEntry
 import hamshot.core.rob.RobConfig
-import hamshot.core.rob.SourceInfo
 import hamshot.isa.DecodeInfo
 import hamshot.isa.OpClass
 import hamshot.isa.SystemOp
@@ -17,14 +14,11 @@ import hamshot.isa.TrapCause
 class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val imem = new FetchPort
 
-  val ratView         = Input(Vec(32, new RatEntry))
-  val fratView        = Input(Vec(32, new RatEntry))
-  val robDone         = Input(Vec(RobConfig.Depth, Bool()))
-  val head            = Input(UInt(RobConfig.IdxWidth.W))
-  val tail            = Input(UInt(RobConfig.IdxWidth.W))
+  val fencePc         = Input(UInt(32.W))
+  val issueSpace      = Input(UInt(2.W))
+  val storeSpace      = Input(UInt(3.W))
   val count           = Input(UInt(RobConfig.CountWidth.W))
   val serializeActive = Input(Bool())
-  val headNextPc      = Input(UInt(32.W))
 
   val csrMstatusFS = Input(UInt(2.W))
   val csrFrm       = Input(UInt(3.W))
@@ -38,8 +32,6 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val mretPc            = Input(UInt(32.W))
   val fenceiExec        = Input(Bool())
 
-  val lsuMemIdle = Input(Bool())
-  val mduIdle    = Input(Bool())
   val bpuUpdate  = Input(Valid(new BpuUpdate))
   val bhtUpdate  = Input(Vec(2, Valid(new BpuBhtUpdate)))
   val bpuRecover = Input(Valid(new BpuRecover))
@@ -47,8 +39,8 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val disp1       = Output(Bool())
   val disp2       = Output(Bool())
   val firstSerial = Output(Bool())
-  val allocEntry0 = Output(new AllocEntry)
-  val allocEntry1 = Output(new AllocEntry)
+  val allocEntry0 = Output(new DispatchEntry)
+  val allocEntry1 = Output(new DispatchEntry)
   val allocCount  = Output(UInt(2.W))
 
   val stallFetchEmpty = Output(Bool())
@@ -64,9 +56,8 @@ class FrontendSlot(implicit p: HamshotParameter) extends Bundle {
   * Frontend: pipelined fetch, branch prediction, instruction decode and
   * dual-slot dispatch/rename request generation.
   *
-  * Decode/fetch inputs are captured into a two-slot dispatch stage. Integer
-  * register file reads are combinational; when only slot 1 survives a dispatch
-  * cycle it is shifted to slot 0 and re-read before dispatch.
+  * Two elastic slots feed rename. Credit checks use registered queue occupancy;
+  * slot 1 can only dispatch with slot 0 and consumes the remaining credits.
   */
 class Frontend(implicit p: HamshotParameter) extends Module {
   val io = IO(new FrontendIO)
@@ -106,104 +97,6 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   def rawInst(f: FetchInst): UInt =
     Mux(f.len === 4.U, f.inst, Cat(0.U(16.W), f.raw))
 
-  def resolveSource(
-      use:        Bool,
-      addr:       UInt,
-      map:        RatEntry,
-      bypassEn:   Bool = false.B,
-      bypassAddr: UInt = 0.U,
-      bypassTag:  UInt = 0.U,
-  ): SourceInfo = {
-    val src = Wire(new SourceInfo)
-    src.ready  := true.B
-    src.mapped := false.B
-    src.tag    := 0.U
-    when(use) {
-      when(map.valid) {
-        src.mapped := true.B
-        src.ready  := io.robDone(map.id)
-        src.tag    := map.id
-      }
-      when(bypassEn && addr === bypassAddr) {
-        src.ready  := false.B
-        src.mapped := true.B
-        src.tag    := bypassTag
-      }
-    }
-    src
-  }
-
-  def resolveIntSource(
-      use:        Bool,
-      addr:       UInt,
-      bypassEn:   Bool = false.B,
-      bypassAddr: UInt = 0.U,
-      bypassTag:  UInt = 0.U,
-  ): SourceInfo =
-    resolveSource(use, addr, io.ratView(addr), bypassEn, bypassAddr, bypassTag)
-
-  def resolveFpSource(
-      use:        Bool,
-      addr:       UInt,
-      bypassEn:   Bool = false.B,
-      bypassAddr: UInt = 0.U,
-      bypassTag:  UInt = 0.U,
-  ): SourceInfo =
-    resolveSource(use, addr, io.fratView(addr), bypassEn, bypassAddr, bypassTag)
-
-  val slot0IntBypass = di0.writeRd && di0.rd =/= 0.U
-  val slot0FpBypass  = di0.writeFpRd && di0.rd =/= 0.U
-
-  val src1_0 = resolveIntSource(di0.useRs1, di0.rs1)
-  val src2_0 = resolveIntSource(di0.useRs2, di0.rs2)
-  val src1_1 = resolveIntSource(
-    di1.useRs1,
-    di1.rs1,
-    slot0IntBypass,
-    di0.rd,
-    io.tail,
-  )
-  val src2_1 = resolveIntSource(
-    di1.useRs2,
-    di1.rs2,
-    slot0IntBypass,
-    di0.rd,
-    io.tail,
-  )
-
-  val fpSrc1_0 = WireDefault(0.U.asTypeOf(new SourceInfo))
-  val fpSrc2_0 = WireDefault(0.U.asTypeOf(new SourceInfo))
-  val fpSrc3_0 = WireDefault(0.U.asTypeOf(new SourceInfo))
-  val fpSrc1_1 = WireDefault(0.U.asTypeOf(new SourceInfo))
-  val fpSrc2_1 = WireDefault(0.U.asTypeOf(new SourceInfo))
-  val fpSrc3_1 = WireDefault(0.U.asTypeOf(new SourceInfo))
-  if (p.ExtF) {
-    fpSrc1_0 := resolveFpSource(di0.useFpRs1, di0.rs1)
-    fpSrc2_0 := resolveFpSource(di0.useFpRs2, di0.rs2)
-    fpSrc3_0 := resolveFpSource(di0.useFpRs3, di0.rs3)
-    fpSrc1_1 := resolveFpSource(
-      di1.useFpRs1,
-      di1.rs1,
-      slot0FpBypass,
-      di0.rd,
-      io.tail,
-    )
-    fpSrc2_1 := resolveFpSource(
-      di1.useFpRs2,
-      di1.rs2,
-      slot0FpBypass,
-      di0.rd,
-      io.tail,
-    )
-    fpSrc3_1 := resolveFpSource(
-      di1.useFpRs3,
-      di1.rs3,
-      slot0FpBypass,
-      di0.rd,
-      io.tail,
-    )
-  }
-
   val out0Valid = slot0.valid
   val out1Valid = slot1.valid
   val fpEnabled = p.ExtF.B && io.csrMstatusFS =/= 0.U
@@ -229,11 +122,18 @@ class Frontend(implicit p: HamshotParameter) extends Module {
 
   val redirectValid = io.trapValid || io.branchFlush ||
     io.mretExec || io.fenceiExec
-  val robSpace     = RobConfig.Depth.U - io.count
-  val dispatchBase =
-    out0Valid && !io.serializeActive && !redirectValid && !io.irqValid
-  val disp1      = dispatchBase && robSpace >= 1.U
-  val disp2      = disp1 && !firstSerial && secondEligible && robSpace >= 2.U
+  // Serialized system instructions already block dispatch through
+  // serializeActive; keep only non-serial redirects here.
+  val dispatchBlock = io.branchFlush || io.irqValid
+  val robSpace      = RobConfig.Depth.U - io.count
+  val dispatchBase  =
+    out0Valid && !io.serializeActive && !dispatchBlock
+  val store0 = di0.opClass === OpClass.store && !firstExc
+  val store1 = di1.opClass === OpClass.store
+  val disp1  = dispatchBase && robSpace >= 1.U && io.issueSpace >= 1.U &&
+    (!store0 || io.storeSpace >= 1.U)
+  val disp2 = disp1 && !firstSerial && secondEligible && robSpace >= 2.U &&
+    io.issueSpace >= 2.U && (!store1 || io.storeSpace > store0.asUInt)
   val allocCount = Cat(0.U(1.W), disp1.asUInt) + Cat(0.U(1.W), disp2.asUInt)
 
   val consume0        = disp1
@@ -241,86 +141,59 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val slot1Remains    = out1Valid && !consume1
   val stageEmptyAfter =
     !out0Valid || (consume0 && (!out1Valid || consume1))
-  val takeFetch   = !redirectValid && stageEmptyAfter
-  val shiftFetch  = !redirectValid && consume0 && slot1Remains
+  // Redirect clears the slots with priority; FetchUnit gates output valid with
+  // its own redirect input, so ready need not depend on redirect sources.
+  val takeFetch   = stageEmptyAfter
+  val shiftFetch  = consume0 && slot1Remains
   val fetchReady0 = takeFetch || shiftFetch
   val fetchReady1 = takeFetch
 
-  val earlyRas = WireDefault(0.U.asTypeOf(Vec(2, Valid(new BpuRasUpdate))))
-  def rasCall(inst: UInt): Bool =
-    (inst(6, 0) === "b1101111".U || inst(6, 0) === "b1100111".U) &&
-      inst(11, 7) === 1.U
-  def rasReturn(inst: UInt): Bool =
-    inst(6, 0) === "b1100111".U &&
-      (inst(19, 15) === 1.U || inst(19, 15) === 5.U)
-  val rasPop0 = fetchUnit.io.out(0).valid && fetchReady0 &&
-    !fetchIn0.fault && fetchIn0.legal
-  val rasPop1 = rasPop0 && fetchReady1 && fetchUnit.io.out(1).valid &&
-    !fetchIn1.fault && fetchIn1.legal
-  earlyRas(0).valid         := rasPop0
-  earlyRas(0).bits.isCall   := rasCall(fetchIn0.inst)
-  earlyRas(0).bits.isReturn := rasReturn(fetchIn0.inst)
-  earlyRas(0).bits.retAddr  := fetchIn0.pc + fetchIn0.len
-  earlyRas(1).valid         := rasPop1
-  earlyRas(1).bits.isCall   := rasCall(fetchIn1.inst)
-  earlyRas(1).bits.isReturn := rasReturn(fetchIn1.inst)
-  earlyRas(1).bits.retAddr  := fetchIn1.pc + fetchIn1.len
-  bpu.io.rasUpdate          := earlyRas
+  bpu.io.rasUpdate              := fetchUnit.io.bpuRasUpdate
+  fetchUnit.io.bpuRasCheckpoint := bpu.io.rasCheckpoint
 
-  fetchUnit.io.out(0).ready     := fetchReady0
-  fetchUnit.io.out(1).ready     := fetchReady1
-  fetchUnit.io.redirect.valid   := redirectValid
-  fetchUnit.io.redirect.bits.pc := Mux(
-    io.trapValid,
-    io.trapPc,
-    Mux(
-      io.branchFlush,
-      io.branchFlushTarget,
-      Mux(io.fenceiExec, io.headNextPc, io.mretPc),
-    ),
+  fetchUnit.io.out(0).ready := fetchReady0
+  fetchUnit.io.out(1).ready := fetchReady1
+  val trapPcPlus2 = (io.trapPc + 2.U)(31, 0)
+  val trapPcPlus4 = (io.trapPc + 4.U)(31, 0)
+  val nonTrapPc   = Mux(
+    io.branchFlush,
+    io.branchFlushTarget,
+    Mux(io.fenceiExec, io.fencePc, io.mretPc),
   )
+  val nonTrapPcPlus2 = (nonTrapPc + 2.U)(31, 0)
+  val nonTrapPcPlus4 = (nonTrapPc + 4.U)(31, 0)
+  fetchUnit.io.redirect.valid        := redirectValid
+  fetchUnit.io.redirect.bits.pc      := Mux(io.trapValid, io.trapPc, nonTrapPc)
+  fetchUnit.io.redirect.bits.pcPlus2 :=
+    Mux(io.trapValid, trapPcPlus2, nonTrapPcPlus2)
+  fetchUnit.io.redirect.bits.pcPlus4 :=
+    Mux(io.trapValid, trapPcPlus4, nonTrapPcPlus4)
 
   val nextSlot0 = WireDefault(0.U.asTypeOf(new FrontendSlot))
   val nextSlot1 = WireDefault(0.U.asTypeOf(new FrontendSlot))
   when(redirectValid) {
     // Flush all buffered frontend instructions.
-  }.elsewhen(out0Valid && !consume0) {
+  }.elsewhen(out0Valid && !disp1) {
     nextSlot0 := slot0
     nextSlot1 := slot1
-  }.elsewhen(slot1Remains) {
+  }.elsewhen(out1Valid && !disp2) {
     nextSlot0 := slot1
     when(fetchReady0 && fetchUnit.io.out(0).valid) {
-      nextSlot1.valid            := true.B
-      nextSlot1.fetch            := fetchIn0
-      nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
+      nextSlot1.valid := true.B
+      nextSlot1.fetch := fetchIn0
     }
   }.elsewhen(takeFetch) {
     when(fetchUnit.io.out(0).valid) {
-      nextSlot0.valid            := true.B
-      nextSlot0.fetch            := fetchIn0
-      nextSlot0.fetch.predRasPtr := bpu.io.rasCheckpoint(0)
+      nextSlot0.valid := true.B
+      nextSlot0.fetch := fetchIn0
     }
     when(fetchUnit.io.out(1).valid) {
-      nextSlot1.valid            := true.B
-      nextSlot1.fetch            := fetchIn1
-      nextSlot1.fetch.predRasPtr := bpu.io.rasCheckpoint(1)
+      nextSlot1.valid := true.B
+      nextSlot1.fetch := fetchIn1
     }
   }
   dispSlots(0) := nextSlot0
   dispSlots(1) := nextSlot1
-
-  val entry0 = WireDefault(0.U.asTypeOf(new AllocEntry))
-  entry0.pc   := f0.pc
-  entry0.inst := (if (p.Sim) f0.inst else 0.U(32.W))
-  entry0.len  := f0.len
-  entry0.info := di0
-
-  entry0.src1Ready  := src1_0.ready
-  entry0.src2Ready  := src2_0.ready
-  entry0.src1Mapped := src1_0.mapped
-  entry0.src2Mapped := src2_0.mapped
-  entry0.src1Tag    := src1_0.tag
-  entry0.src2Tag    := src2_0.tag
 
   val initialTval = Mux(
     f0.fault,
@@ -331,24 +204,22 @@ class Frontend(implicit p: HamshotParameter) extends Module {
       rawInst(f0),
     ),
   )
-
-  entry0.fpSrc1Ready  := fpSrc1_0.ready
-  entry0.fpSrc2Ready  := fpSrc2_0.ready
-  entry0.fpSrc3Ready  := fpSrc3_0.ready
-  entry0.fpSrc1Mapped := fpSrc1_0.mapped
-  entry0.fpSrc2Mapped := fpSrc2_0.mapped
-  entry0.fpSrc3Mapped := fpSrc3_0.mapped
-  entry0.fpSrc1Tag    := fpSrc1_0.tag
-  entry0.fpSrc2Tag    := fpSrc2_0.tag
-  entry0.fpSrc3Tag    := fpSrc3_0.tag
-  entry0.predTaken    := f0.predTaken
-  entry0.predTarget   :=
-    Mux(di0.opClass === OpClass.csr, rawInst(f0), f0.predTarget)
-  entry0.predBhtIndex  := f0.predBhtIndex
-  entry0.predRasPtr    := f0.predRasPtr
-  entry0.exc           := firstExc
-  entry0.initialResult := initialTval
-  entry0.cause         := Mux(
+  def dispatch(f: FetchInst, di: DecodeInfo): DispatchEntry = {
+    val e = WireDefault(0.U.asTypeOf(new DispatchEntry))
+    e.pc           := f.pc
+    e.inst         := (if (p.Sim) f.inst else 0.U)
+    e.len          := f.len
+    e.info         := di
+    e.predTaken    := f.predTaken
+    e.targetAddr   := Mux(di.opClass === OpClass.csr, rawInst(f), f.predTarget)
+    e.predBhtIndex := f.predBhtIndex
+    e.predRasPtr   := f.predRasPtr
+    e
+  }
+  val entry0 = dispatch(f0, di0)
+  entry0.tval  := initialTval
+  entry0.exc   := firstExc
+  entry0.cause := Mux(
     f0.fault,
     TrapCause.InstructionAccessFault.U,
     Mux(
@@ -362,33 +233,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     ),
   )
 
-  val entry1 = WireDefault(0.U.asTypeOf(new AllocEntry))
-  entry1.pc   := f1.pc
-  entry1.inst := (if (p.Sim) f1.inst else 0.U(32.W))
-  entry1.len  := f1.len
-  entry1.info := di1
-
-  entry1.src1Ready  := src1_1.ready
-  entry1.src2Ready  := src2_1.ready
-  entry1.src1Mapped := src1_1.mapped
-  entry1.src2Mapped := src2_1.mapped
-  entry1.src1Tag    := src1_1.tag
-  entry1.src2Tag    := src2_1.tag
-
-  entry1.fpSrc1Ready  := fpSrc1_1.ready
-  entry1.fpSrc2Ready  := fpSrc2_1.ready
-  entry1.fpSrc3Ready  := fpSrc3_1.ready
-  entry1.fpSrc1Mapped := fpSrc1_1.mapped
-  entry1.fpSrc2Mapped := fpSrc2_1.mapped
-  entry1.fpSrc3Mapped := fpSrc3_1.mapped
-  entry1.fpSrc1Tag    := fpSrc1_1.tag
-  entry1.fpSrc2Tag    := fpSrc2_1.tag
-  entry1.fpSrc3Tag    := fpSrc3_1.tag
-  entry1.predTaken    := f1.predTaken
-  entry1.predTarget   :=
-    Mux(di1.opClass === OpClass.csr, rawInst(f1), f1.predTarget)
-  entry1.predBhtIndex := f1.predBhtIndex
-  entry1.predRasPtr   := f1.predRasPtr
+  val entry1 = dispatch(f1, di1)
 
   io.disp1           := disp1
   io.disp2           := disp2
@@ -396,7 +241,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   io.allocEntry0     := entry0
   io.allocEntry1     := entry1
   io.allocCount      := allocCount
-  io.stallFetchEmpty := !out0Valid && !io.trapValid && !io.branchFlush
+  io.stallFetchEmpty := !out0Valid && !io.trapValid && !redirectValid
   io.stallRobFull    :=
-    out0Valid && robSpace === 0.U && !io.trapValid && !io.branchFlush
+    out0Valid && robSpace === 0.U && !io.trapValid && !redirectValid
 }

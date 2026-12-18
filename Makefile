@@ -16,7 +16,7 @@ ASIC_DIR = $(BACKEND_DIR)/asic
 FPGA_DIR = $(BACKEND_DIR)/fpga
 
 .PHONY: verilog verilog-sim verilog-synth verilog-asic verilog-fpga init-fpga \
-        sim wave header gdb-server gdb synth asic fpga backend arch-test arch-test-f \
+        sim wave header gdb-server gdb synth fpga-synth asic fpga backend arch-test arch-test-f \
         test-all test test-wave format lib sonatype clean
 
 # Generate / Tests
@@ -115,6 +115,9 @@ init-fpga: verilog-fpga
 
 fpga: verilog-fpga
 	@$(MAKE) -C $(FPGA_DIR) run
+
+fpga-synth: verilog-fpga
+	@$(MAKE) -C $(FPGA_DIR) synth
 
 backend: fpga asic
 

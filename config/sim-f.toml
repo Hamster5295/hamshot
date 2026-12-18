@@ -1,2 +1,5 @@
 Sim = true
 ExtF = true
+
+[Branch]
+TageDepth = 512

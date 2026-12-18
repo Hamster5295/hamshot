@@ -15,19 +15,17 @@ class MduResp(implicit p: HamshotParameter) extends Bundle {
 }
 
 class MduIO(implicit p: HamshotParameter) extends Bundle {
-  val req           = Flipped(Decoupled(new MduReq))
-  val mulReq        = Flipped(Decoupled(new MduReq))
-  val resp          = Decoupled(new MduResp)
-  val respSoon      = Output(Bool())
-  val mulFastResult = Output(UInt(p.XLEN.W))
+  val flush = Input(Bool())
+  val req   = Flipped(Decoupled(new MduReq))
+  val resp  = Decoupled(new MduResp)
 }
 
 /**
   * Multi-cycle multiply/divide unit.
   *
   * Requests are accepted when `req.ready` (idle and no pending response).
-  * Multiply results are returned after one cycle; divide/remainder operations
-  * take 32 iteration cycles. `resp.valid` and `resp.bits.result` remain stable
+  * Divide/remainder operations take 32 iteration cycles. `resp.valid` and
+  * `resp.bits.result` remain stable
   * until `resp.ready` is asserted, and no new request is accepted while a
   * response is pending.
   */
@@ -45,45 +43,14 @@ class Mdu(implicit p: HamshotParameter) extends Module {
   val negRReg      = RegInit(false.B)
   val respValid    = RegInit(false.B)
   val respData     = RegInit(0.U(xlen.W))
-  val mulA         = RegInit(0.U(xlen.W))
-  val mulB         = RegInit(0.U(xlen.W))
-  val mulOp        = RegInit(0.U(3.W))
 
   io.req.ready        := !busy && !respValid
-  io.mulReq.ready     := true.B
   io.resp.valid       := respValid
   io.resp.bits.result := respData
-
-  when(io.mulReq.valid && io.mulReq.ready) {
-    mulA  := io.mulReq.bits.a
-    mulB  := io.mulReq.bits.b
-    mulOp := io.mulReq.bits.op
-  }
 
   val a  = io.req.bits.a
   val b  = io.req.bits.b
   val op = io.req.bits.op
-
-  val prodSS      = (mulA.asSInt * mulB.asSInt)(2 * xlen - 1, 0)
-  val mulLow      = prodSS(xlen - 1, 0).asUInt
-  val mulHiSigned = prodSS(2 * xlen - 1, xlen).asUInt
-  val aNeg        = mulA(xlen - 1)
-  val bNeg        = mulB(xlen - 1)
-  val corrSU      = Mux(bNeg, mulA, 0.U(xlen.W))
-  val corrUU      = Mux(aNeg, mulB, 0.U(xlen.W)) +
-    Mux(bNeg, mulA, 0.U(xlen.W))
-  val mulHiSU = mulHiSigned + corrSU
-  val mulHiUU = mulHiSigned + corrUU
-
-  val mulResult = WireDefault(0.U(xlen.W))
-  switch(mulOp) {
-    is(0.U)(mulResult := mulLow)
-    is(1.U)(mulResult := mulHiSigned)
-    is(2.U)(mulResult := mulHiSU)
-    is(3.U)(mulResult := mulHiUU)
-  }
-
-  io.mulFastResult := mulResult
 
   val isSigned  = !op(0)
   val isRem     = op(1)
@@ -95,19 +62,13 @@ class Mdu(implicit p: HamshotParameter) extends Module {
   val minSigned = (BigInt(1) << (xlen - 1)).U(xlen.W)
   val allOnes   = ((BigInt(1) << xlen) - 1).U(xlen.W)
   val overflow  = isSigned && (a === minSigned) && (b === allOnes)
-  io.respSoon :=
-    (io.req.valid && io.req.ready && (op < 4.U || divZero || overflow)) ||
-      (busy && count === (xlen - 1).U)
 
   when(io.resp.valid && io.resp.ready) {
     respValid := false.B
   }
 
   when(io.req.valid && io.req.ready) {
-    when(op < 4.U) {
-      respData  := mulResult
-      respValid := true.B
-    }.elsewhen(divZero) {
+    when(divZero) {
       respData  := Mux(isRem, a, allOnes)
       respValid := true.B
     }.elsewhen(overflow) {
@@ -144,5 +105,9 @@ class Mdu(implicit p: HamshotParameter) extends Module {
       remReg  := remNext
       quotReg := quotNext
     }
+  }
+  when(io.flush) {
+    busy      := false.B
+    respValid := false.B
   }
 }

@@ -9,8 +9,8 @@ import hamshot.core.frontend.BpuBhtUpdate
 import hamshot.core.frontend.BpuRecover
 import hamshot.core.frontend.Frontend
 import hamshot.core.lsu.Lsu
-import hamshot.core.rob.CommitEntry
 import hamshot.core.rob.Completion
+import hamshot.core.rob.RetireEntry
 import hamshot.core.rob.Rob
 import hamshot.core.rob.RobConfig
 import hamshot.isa.DecodeInfo
@@ -27,7 +27,7 @@ class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /**
-  * In-order dual-issue core with a 16-entry reorder buffer and out-of-order issue.
+  * Dual-issue out-of-order core with a 16-entry reorder buffer and in-order retirement.
   *
   * Interface contract:
   * - `io.imem` is a 64-bit, ordered, multi-outstanding fetch port. `io.dmem`
@@ -53,9 +53,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val csr      = Module(new CsrFile)
   val lsu      = Module(new Lsu)
 
-  val rat  = robUnit.io.ratView
-  val frat = robUnit.io.fratView
-
   val head   = robUnit.io.head
   val tail   = robUnit.io.tail
   val count  = robUnit.io.count
@@ -63,36 +60,11 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val serializeActive = robUnit.io.serializeActive
 
-  val compPorts = if (p.ExtF) 5 else 4
-  val comp      = Wire(Vec(compPorts, new Completion))
-  for (k <- 0 until compPorts) {
-    comp(k).valid  := false.B
-    comp(k).idx    := 0.U
-    comp(k).result := 0.U
-    comp(k).nextPc := 0.U
-    comp(k).exc    := false.B
-    comp(k).cause  := 0.U
-    comp(k).tval   := 0.U
-    comp(k).store  := false.B
-    comp(k).stAddr := 0.U
-    comp(k).stData := 0.U
-    comp(k).stStrb := 0.U
-    comp(k).stEff  := 0.U
-    comp(k).fflags := 0.U
-    comp(k).taken  := false.B
-  }
+  val comp = Wire(Vec(4, new Completion))
   comp(0) := exu.io.comp(0)
   comp(1) := exu.io.comp(1)
-  if (p.ExtF) {
-    comp(2) := exu.io.comp(2)
-    comp(4) := exu.io.comp(3)
-    when(lsu.io.comp.valid) {
-      comp(3) := lsu.io.comp
-    }
-  } else {
-    comp(2) := lsu.io.comp
-    comp(3) := exu.io.comp(3)
-  }
+  comp(2) := Mux(lsu.io.comp.valid, lsu.io.comp, exu.io.mulComp.bits)
+  comp(3) := exu.io.bypassComp
 
   val branchFlush       = exu.io.branchFlush
   val branchFlushIdx    = exu.io.branchFlushIdx
@@ -108,6 +80,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val csrPending       = RegInit(false.B)
   val csrPendingIdx    = RegInit(0.U(RobConfig.IdxWidth.W))
   val csrPendingResult = RegInit(0.U(32.W))
+  val csrPendingPd     = RegInit(0.U(p.PhysWidth.W))
   val csrPendingNextPc = RegInit(0.U(32.W))
   val csrPendingExc    = RegInit(false.B)
   val csrPendingTval   = RegInit(0.U(32.W))
@@ -118,13 +91,31 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mretExec         = WireDefault(false.B)
   val fenceiExec       = WireDefault(false.B)
 
-  val headEntry = robUnit.io.headEntry
+  val branchFlushQ         = RegInit(false.B)
+  val branchFlushIdxQ      = RegInit(0.U(RobConfig.IdxWidth.W))
+  val branchFlushTargetQ   = RegInit(0.U(32.W))
+  val branchFlushPcQ       = RegInit(0.U(32.W))
+  val branchFlushTakenQ    = RegInit(false.B)
+  val branchFlushBhtIndexQ =
+    RegInit(0.U(p.Branch.Gshare.GhrWidth.W))
+  val branchFlushRasPtrQ =
+    RegInit(0.U(p.Branch.RetAddrStack.PtrWidth.W))
+  val branchFlushKindQ = RegInit(0.U(2.W))
+  when(branchFlush && !trapValid) {
+    branchFlushQ         := true.B
+    branchFlushIdxQ      := branchFlushIdx
+    branchFlushTargetQ   := branchFlushTarget
+    branchFlushPcQ       := exu.io.branchFlushPc
+    branchFlushTakenQ    := exu.io.branchFlushTaken
+    branchFlushBhtIndexQ := exu.io.branchFlushBhtIndex
+    branchFlushRasPtrQ   := exu.io.branchFlushRasPtr
+    branchFlushKindQ     := exu.io.branchFlushKind
+  }.otherwise {
+    branchFlushQ := false.B
+  }
 
-  def sourcesReady(e: CommitEntry): Bool = (!e.info.useRs1 || e.src1Ready) &&
-    (!e.info.useRs2 || e.src2Ready) &&
-    (!e.info.useFpRs1 || e.fpSrc1Ready) &&
-    (!e.info.useFpRs2 || e.fpSrc2Ready) &&
-    (!e.info.useFpRs3 || e.fpSrc3Ready)
+  val headEntry = robUnit.io.retire(0)
+  val eHead1    = robUnit.io.retire(1)
 
   def usesFpState(info: DecodeInfo): Bool =
     info.opClass === OpClass.fp || info.writeFpRd ||
@@ -139,17 +130,17 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   csrReadAddr := Mux(
     serialAtHead && headEntry.info.opClass === OpClass.csr,
-    headEntry.initTarget(31, 20),
+    headEntry.targetAddr(31, 20),
     0.U,
   )
   csr.io.readAddr := csrReadAddr
 
   val csrOld     = csr.io.readData
-  val headCsrRs1 = headEntry.initTarget(19, 15)
+  val headCsrRs1 = headEntry.targetAddr(19, 15)
   val csrSrc     = Mux(
     headEntry.info.funct3(2),
     Cat(0.U(27.W), headCsrRs1),
-    robUnit.io.headSrc1Val,
+    robUnit.io.csrSource,
   )
   val csrOp      = headEntry.info.funct3(1, 0)
   val csrDoWrite = (csrOp === 1.U) || (headCsrRs1 =/= 0.U)
@@ -164,23 +155,23 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val csrExecNow =
     serialAtHead && !csrPending && headEntry.info.opClass === OpClass.csr &&
-      sourcesReady(headEntry) && !asyncResp
+      !asyncResp && !robUnit.io.draining
   val sysExecNow =
     serialAtHead && headEntry.info.opClass === OpClass.system && !asyncResp
   val mretNow   = sysExecNow && headEntry.info.systemOp === SystemOp.mret
   val sysNopNow = sysExecNow && !mretNow
 
-  val csrDeliver = csrPending && !trapValid
+  val csrDeliver = csrPending && !robUnit.io.draining
   when(csrDeliver) {
     comp(0).valid  := true.B
     comp(0).idx    := csrPendingIdx
+    comp(0).pd     := csrPendingPd
     comp(0).result := csrPendingResult
     comp(0).nextPc := csrPendingNextPc
     when(csrPendingExc) {
-      comp(0).result := csrPendingTval
-      comp(0).exc    := true.B
-      comp(0).cause  := TrapCause.IllegalInstruction.U
-      comp(0).tval   := csrPendingTval
+      comp(0).exc   := true.B
+      comp(0).cause := TrapCause.IllegalInstruction.U
+      comp(0).tval  := csrPendingTval
     }
   }
 
@@ -192,22 +183,26 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     csrPending       := true.B
     csrPendingIdx    := head
     csrPendingResult := csrOld
+    csrPendingPd     := robUnit.io.headPd
     csrPendingNextPc := headEntry.pc + headEntry.len
     csrPendingExc    := !csrLegal
-    csrPendingTval   := headEntry.initTarget
+    csrPendingTval   := headEntry.targetAddr
     csrPendingWrite  := csrLegal && csrDoWrite
-    csrPendingAddr   := headEntry.initTarget(31, 20)
+    csrPendingAddr   := headEntry.targetAddr(31, 20)
     csrPendingData   := csrNew
   }
   when(mretNow) {
     comp(0).valid  := true.B
+    comp(0).taken  := true.B
     comp(0).idx    := head
+    comp(0).pd     := 0.U
     comp(0).nextPc := csr.io.mretPc
     mretExec       := true.B
   }
   when(sysNopNow) {
     comp(0).valid  := true.B
     comp(0).idx    := head
+    comp(0).pd     := 0.U
     comp(0).nextPc := headEntry.pc + headEntry.len
     when(headEntry.info.systemOp === SystemOp.fencei) {
       fenceiExec := true.B
@@ -238,20 +233,20 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     trapEpc       := headEntry.pc
     trapInst      := headEntry.inst
   }.elsewhen(storeFaultTrap) {
-    val st = robUnit.io.storeEntry
+    val st = lsu.io.headStore
     trapValid     := true.B
     trapInterrupt := false.B
     trapCause     := TrapCause.StoreAccessFault.U
     trapTval      := Cat(
-      st.compTarget(31, 2),
+      st.targetAddr(31, 2),
       Mux(
         st.stStrb(0),
         0.U(2.W),
         Mux(st.stStrb(1), 1.U(2.W), Mux(st.stStrb(2), 2.U(2.W), 3.U(2.W))),
       ),
     )
-    trapEpc  := st.pc
-    trapInst := st.inst
+    trapEpc  := headEntry.pc
+    trapInst := headEntry.inst
   }.elsewhen(irqTake) {
     trapValid     := true.B
     trapInterrupt := true.B
@@ -270,7 +265,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val canCommit0  = robUnit.io.canCommit0
   val canCommit1  = robUnit.io.canCommit1
   val commitCount = robUnit.io.commitCount
-  val eHead1      = robUnit.io.head1Entry
 
   val storeRetire = lsu.io.storeRetire
 
@@ -278,7 +272,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val fpCommit0     = canCommit0 && usesFpState(headEntry.info)
   val fpCommit1     = canCommit1 && usesFpState(eHead1.info)
-  val fpStoreCommit = storeRetire && usesFpState(robUnit.io.storeEntry.info)
+  val fpStoreCommit = storeRetire && usesFpState(headEntry.info)
   csr.io.fpDirty := fpCommit0 || fpCommit1 || fpStoreCommit
   val fpFlagsValid0 = canCommit0 && headEntry.info.opClass === OpClass.fp
   val fpFlagsValid1 = canCommit1 && eHead1.info.opClass === OpClass.fp
@@ -302,9 +296,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       trace.inst  := headEntry.inst
       when(headEntry.info.opClass === OpClass.store) {
         trace.store     := true.B
-        trace.storeAddr := headEntry.compTarget
-        trace.storeData := headEntry.result
-        trace.storeStrb := headEntry.stStrb
+        trace.storeAddr := lsu.io.headStore.targetAddr
+        trace.storeData := lsu.io.headStore.result
+        trace.storeStrb := lsu.io.headStore.stStrb
       }.otherwise {
         trace.regWrite :=
           headEntry.info.writeRd && headEntry.info.rd =/= 0.U
@@ -323,7 +317,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   }
 
   def commitBhtUpdate(
-      e:     CommitEntry,
+      e:     RetireEntry,
       valid: Bool,
   ): Valid[BpuBhtUpdate] = {
     val out      = WireDefault(0.U.asTypeOf(Valid(new BpuBhtUpdate)))
@@ -346,7 +340,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val issueCount      = exu.io.issueCount
   val stallFetchEmpty = frontend.io.stallFetchEmpty
   val stallRobFull    = frontend.io.stallRobFull
-  val stallDependency = exu.io.stallDependency
+  val stallDependency = robUnit.io.waiting && !robUnit.io.ready
   val stallSerial     = serializeActive || serialAtHead
   val stallMem        = lsu.io.memBusy
   val stallMdu        = exu.io.stallMdu
@@ -378,105 +372,99 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       branchFlush && exu.io.branchFlushKind === 1.U
     io.sim.get.stats.branchMissJalr :=
       branchFlush && exu.io.branchFlushKind === 2.U
-    io.sim.get.stats.stallStruct   := exu.io.stallStruct
-    io.sim.get.stats.stallSrcEmpty := exu.io.stallSrcEmpty
+    io.sim.get.stats.stallStruct   := (robUnit.io.ready && !exu.io.issue0)
+    io.sim.get.stats.stallSrcEmpty := !robUnit.io.waiting
   }
 
   // --- FRONTEND module wiring ---
   io.imem <> frontend.io.imem
-  frontend.io.ratView           := rat
-  frontend.io.fratView          := frat
-  frontend.io.robDone           := robUnit.io.doneView
-  frontend.io.head              := head
-  frontend.io.tail              := tail
+  frontend.io.issueSpace        := robUnit.io.issueSpace
+  frontend.io.storeSpace        := lsu.io.storeSpace
+  frontend.io.fencePc           := headEntry.pc + headEntry.len
   frontend.io.count             := count
   frontend.io.serializeActive   := serializeActive
-  frontend.io.headNextPc        := headEntry.pc + headEntry.len
   frontend.io.csrMstatusFS      := csr.io.state.mstatus(14, 13)
   frontend.io.csrFrm            := csr.io.frm
   frontend.io.irqValid          := csr.io.irq.valid
   frontend.io.trapValid         := trapValid
   frontend.io.trapPc            := csr.io.trapPc
-  frontend.io.branchFlush       := branchFlush
-  frontend.io.branchFlushTarget := branchFlushTarget
+  frontend.io.branchFlush       := branchFlushQ
+  frontend.io.branchFlushTarget := branchFlushTargetQ
   frontend.io.mretExec          := mretExec
   frontend.io.mretPc            := csr.io.mretPc
   frontend.io.fenceiExec        := fenceiExec
-  frontend.io.lsuMemIdle        := lsu.io.memIdle
-  frontend.io.mduIdle           := exu.io.mduIdle
   frontend.io.bpuUpdate         := exu.io.bpuUpdate
   frontend.io.bhtUpdate         := bhtUpdate
   val bpuRecover = WireDefault(0.U.asTypeOf(Valid(new BpuRecover)))
-  bpuRecover.valid         := branchFlush && !trapValid
-  bpuRecover.bits.pc       := exu.io.branchFlushPc
-  bpuRecover.bits.bhtIndex := exu.io.branchFlushBhtIndex
-  bpuRecover.bits.taken    := exu.io.branchFlushTaken
-  bpuRecover.bits.isBranch := exu.io.branchFlushKind === 0.U
-  bpuRecover.bits.rasPtr   := exu.io.branchFlushRasPtr
+  bpuRecover.valid         := branchFlushQ
+  bpuRecover.bits.pc       := branchFlushPcQ
+  bpuRecover.bits.bhtIndex := branchFlushBhtIndexQ
+  bpuRecover.bits.taken    := branchFlushTakenQ
+  bpuRecover.bits.isBranch := branchFlushKindQ === 0.U
+  bpuRecover.bits.rasPtr   := branchFlushRasPtrQ
   frontend.io.bpuRecover   := bpuRecover
   // --- EXU module wiring ---
-  exu.io.issueEntries          := robUnit.io.issueView
-  exu.io.serialAtHead          := robUnit.io.serialAtHead
-  exu.io.head                  := head
-  exu.io.headGeMask            := robUnit.io.headGeMask
-  exu.io.pendingCtrlMask       := robUnit.io.pendingCtrlMask
-  exu.io.pendingStoreMask      := robUnit.io.pendingStoreMask
-  exu.io.pendingSerialMask     := robUnit.io.pendingSerialMask
-  exu.io.execMeta              := robUnit.io.execMeta
-  exu.io.branchMeta            := robUnit.io.branchMeta
-  exu.io.intReadData           := robUnit.io.intReadData
-  exu.io.fpReadData            := robUnit.io.fpReadData
-  exu.io.valReadData           := robUnit.io.valReadData
+  exu.io.issue         := robUnit.io.issue
+  exu.io.operands      := robUnit.io.operands
+  exu.io.draining      := robUnit.io.draining
+  robUnit.io.executing := exu.io.executing
+  robUnit.io.active    := exu.io.active
+  robUnit.io.hold      := exu.io.hold
+  robUnit.io.slowReady := exu.io.slowReady
+  robUnit.io.loadReady := !lsu.io.loadFull
+  robUnit.io.mulBypass := exu.io.mulBypass
+  robUnit.io.mulWake   := exu.io.mulWake
+  val directWake = WireDefault(0.U.asTypeOf(Valid(UInt(p.PhysWidth.W))))
+  directWake.valid := exu.io.asyncResp || csrDeliver
+  directWake.bits  := Mux(
+    exu.io.asyncResp,
+    exu.io.asyncPd,
+    csrPendingPd,
+  )
+  robUnit.io.directWake        := directWake
   exu.io.csrFrm                := csr.io.frm
   exu.io.trapValid             := trapValid
-  exu.io.lsuMemIdle            := lsu.io.memIdle
-  exu.io.lsuLoadRespTake       := lsu.io.loadRespTake
-  exu.io.lsuLoadCompleteNext   := lsu.io.loadCompleteNext
-  exu.io.lsuLoadWakeBpValid    := lsu.io.loadWakeBpValid
-  exu.io.lsuLoadWakeBpIdx      := lsu.io.loadWakeBpIdx
-  exu.io.lsuLoadWakeMemValid   := lsu.io.loadWakeMemValid
-  exu.io.lsuLoadWakeMemIdx     := lsu.io.loadWakeMemIdx
-  exu.io.lsuLoadDoneValid      := lsu.io.loadDoneValid
-  exu.io.lsuLoadDoneIdx        := lsu.io.loadDoneIdx
-  exu.io.lsuLoadDoneResult     := lsu.io.loadDoneResult
+  exu.io.robHead               := robUnit.io.head
+  exu.io.lsuCompBusy           := lsu.io.comp.valid
+  exu.io.lsuLateValid          := lsu.io.lateValid
   exu.io.lsuStoreRespHandshake := lsu.io.storeRespHandshake
   exu.io.lsuLoadFull           := lsu.io.loadFull
-  exu.io.lsuComp               := lsu.io.comp
   exu.io.lsuSync               := lsu.io.sync
+  exu.io.lsuBypassHit          := lsu.io.bypassHit
+  exu.io.lsuBypassData         := lsu.io.bypassData
+  exu.io.lsuBypassEff          := lsu.io.bypassEff
+  exu.io.lsuBypassFunc         := lsu.io.bypassFunc
   // --- ROB module wiring ---
-  robUnit.io.disp1          := frontend.io.disp1
-  robUnit.io.disp2          := frontend.io.disp2
-  robUnit.io.firstSerial    := frontend.io.firstSerial
-  robUnit.io.allocEntry0    := frontend.io.allocEntry0
-  robUnit.io.allocEntry1    := frontend.io.allocEntry1
-  robUnit.io.intReadAddr    := exu.io.intReadAddr
-  robUnit.io.intReadHold    := exu.io.intReadHold
-  robUnit.io.fpReadAddr     := exu.io.fpReadAddr
-  robUnit.io.valReadAddr    := exu.io.valReadAddr
-  robUnit.io.metaReadIdx    := exu.io.metaReadIdx
-  robUnit.io.claimMask      := exu.io.claimMask
-  robUnit.io.comp           := comp
-  robUnit.io.startValid     := lsu.io.startValid
-  robUnit.io.startIdx       := lsu.io.startIdx
-  robUnit.io.startValidExu  := exu.io.startValid
-  robUnit.io.startIdxExu    := exu.io.startIdx
-  robUnit.io.trapValid      := trapValid
-  robUnit.io.trapPc         := csr.io.trapPc
-  robUnit.io.branchFlush    := branchFlush
-  robUnit.io.branchFlushIdx := branchFlushIdx
-  robUnit.io.storeRetire    := storeRetire
-  robUnit.io.storeRetireIdx := lsu.io.storeIdx
-  robUnit.io.mretPc         := csr.io.mretPc
+  robUnit.io.alloc(0).valid   := frontend.io.disp1
+  robUnit.io.alloc(1).valid   := frontend.io.disp2
+  robUnit.io.alloc(0).bits    := frontend.io.allocEntry0
+  robUnit.io.alloc(1).bits    := frontend.io.allocEntry1
+  robUnit.io.firstSerial      := frontend.io.firstSerial
+  robUnit.io.comp             := comp
+  robUnit.io.trapValid        := trapValid
+  robUnit.io.trapPc           := csr.io.trapPc
+  robUnit.io.branchFlush      := branchFlushQ
+  robUnit.io.branchFlushIdx   := branchFlushIdxQ
+  robUnit.io.branchFlushEarly := branchFlush && !trapValid
+  robUnit.io.storeRetire      := storeRetire
 
-  // --- LSU module wiring ---
+  // Dispatch reserves SQ entries in program order, even for out-of-order fills.
   io.dmem <> lsu.io.dmem
-  lsu.io.storeView   := robUnit.io.storeView
-  lsu.io.headStore   := robUnit.io.headStore
-  lsu.io.head        := head
-  lsu.io.reqValid    := exu.io.lsuReqValid
-  lsu.io.reqIdx      := exu.io.lsuReqIdx
-  lsu.io.reqEntry    := exu.io.lsuReqEntry
-  lsu.io.trapValid   := trapValid
-  lsu.io.branchFlush := branchFlush
+  for (i <- 0 until 2) {
+    val a = robUnit.io.alloc(i)
+    lsu.io.allocStore(i) :=
+      a.valid && !a.bits.exc && a.bits.info.opClass === OpClass.store
+  }
+  lsu.io.tail           := tail
+  lsu.io.branchFlushIdx := branchFlushIdxQ
+  lsu.io.head           := head
+  lsu.io.reqValid       := exu.io.lsuReqValid
+  lsu.io.reqIdx         := exu.io.lsuReqIdx
+  lsu.io.reqEntry       := exu.io.lsuReqEntry
+  lsu.io.fastValid      := exu.io.fastReqValid
+  lsu.io.fastIdx        := exu.io.fastReqIdx
+  lsu.io.fastEntry      := exu.io.fastReqEntry
+  lsu.io.trapValid      := trapValid
+  lsu.io.branchFlush    := branchFlushQ
 
 }
