@@ -429,7 +429,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.mulComp.bits.idx    := mulHead.bits.idx
   io.mulComp.bits.pd     := mulHead.bits.pd
   io.mulComp.bits.result := mulHead.bits.result
-  io.mulWake.valid       := mulS1V && mulS1Pd.orR
+  io.mulWake.valid       := mulS1V
   io.mulWake.bits        := mulS1Pd
 
   val oldAfterPop = Wire(Vec(2, Valid(new MulResult)))

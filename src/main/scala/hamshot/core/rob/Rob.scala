@@ -173,18 +173,18 @@ class Rob(implicit p: HamshotParameter) extends Module {
     if (i < 2) {
       val e     = io.executing(i)
       val early = io.active(i) &&
-        !e.load && !e.store && !e.mul && !e.div && !e.fp && e.pd.orR
+        !e.load && !e.store && !e.mul && !e.div && !e.fp
       iq.io.wake(i).valid := early
       iq.io.wake(i).bits  := e.pd
     } else {
-      iq.io.wake(i).valid := w.valid
+      iq.io.wake(i).valid := c.valid && !c.exc
       iq.io.wake(i).bits  := pd
     }
     Mux(c.valid, UIntToOH(c.idx, Depth), 0.U)
   }.reduce(_ | _)
-  iq.io.wake(4).valid := io.mulWake.valid && io.mulWake.bits.orR
+  iq.io.wake(4).valid := io.mulWake.valid
   iq.io.wake(4).bits  := io.mulWake.bits
-  iq.io.wake(5).valid := io.directWake.valid && io.directWake.bits.orR
+  iq.io.wake(5).valid := io.directWake.valid
   iq.io.wake(5).bits  := io.directWake.bits
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
