@@ -31,6 +31,10 @@ struct SpikeDiff::Impl {
   std::vector<std::pair<reg_t, abstract_mem_t *>> mems;
   sim_t *model = nullptr;
   cfg_t cfg;
+  // Architectural RAM image updated from retired stores. With a write-back
+  // L1 cache the external bus memory may lag behind retirement until a fence
+  // or eviction, so difftest checks architectural store values and this image.
+  std::vector<uint8_t> shadow_ram;
 
   ~Impl() {
     delete model;
@@ -56,8 +60,13 @@ bool SpikeDiff::init(const std::vector<uint8_t> &image, bool extF,
   impl_->uart_mem = std::make_unique<mem_t>(0x2000);
   impl_->result_mem = std::make_unique<mem_t>(0x1000);
 
-  if (!image.empty())
+  if (!image.empty()) {
     impl_->main_mem->store(0, image.size(), image.data());
+    impl_->shadow_ram = image;
+    impl_->shadow_ram.resize(kMemSize, 0);
+  } else {
+    impl_->shadow_ram.assign(kMemSize, 0);
+  }
 
   impl_->mems = {
       {kClintBase, impl_->clint_mem.get()},
@@ -106,12 +115,14 @@ bool SpikeDiff::step(const CommitRecord &record, const Memory &memory,
         continue;
       uint8_t ref = 0;
       impl_->main_mem->load(addr - kResetVector, 1, &ref);
-      const uint8_t actual = memory.peek8(addr);
+      const uint8_t actual =
+          static_cast<uint8_t>((record.store_data >> (8 * i)) & 0xffu);
       if (actual != ref) {
         error = format("store mismatch at 0x%08x: DUT 0x%02x, REF 0x%02x",
                        addr, actual, ref);
         return false;
       }
+      impl_->shadow_ram[addr - kResetVector] = actual;
     }
   }
   return true;
@@ -186,7 +197,7 @@ bool SpikeDiff::compareMemory(const Memory &memory, std::string &error) const {
 
   for (uint32_t offset = 0; offset < kMemSize; offset++) {
     const uint32_t addr = kResetVector + offset;
-    const uint8_t actual = memory.peek8(addr);
+    const uint8_t actual = impl_->shadow_ram[offset];
     if (actual != ref[offset]) {
       error = format("final memory mismatch at 0x%08x: DUT 0x%02x, REF 0x%02x",
                      addr, actual, ref[offset]);

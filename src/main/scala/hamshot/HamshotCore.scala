@@ -2,6 +2,8 @@ package hamshot
 
 import chisel3._
 import chisel3.util._
+import hamshot.cache.CacheMaintenanceReq
+import hamshot.cache.CacheStats
 import hamshot.core.CsrFile
 import hamshot.core.InterruptInputs
 import hamshot.core.exu.Exu
@@ -24,6 +26,12 @@ class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
   val dmem       = new DataPort
   val interrupts = Input(new InterruptInputs)
   val sim        = if (p.Sim) Some(Output(new SimPort)) else None
+
+  // Cache maintenance handshake and observation inputs supplied by the memory subsystem.
+  val cacheMaint     = Decoupled(new CacheMaintenanceReq)
+  val cacheMaintDone = Input(Bool())
+  val icacheStats    = Input(new CacheStats)
+  val dcacheStats    = Input(new CacheStats)
 }
 
 /**
@@ -96,6 +104,10 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mretExec         = WireDefault(false.B)
   val fenceiExec       = WireDefault(false.B)
 
+  val maintBusy     = RegInit(false.B)
+  val maintSent     = RegInit(false.B)
+  val maintIsFencei = RegInit(false.B)
+
   val branchFlushQ         = RegNext(branchFlush, false.B)
   val branchFlushIdxQ      = RegNext(branchFlushIdx)
   val branchFlushTargetQ   = RegNext(branchFlushTarget)
@@ -149,8 +161,29 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       !asyncResp && !robUnit.io.draining
   val sysExecNow =
     serialAtHead && headEntry.info.opClass === OpClass.system && !asyncResp
-  val mretNow   = sysExecNow && headEntry.info.systemOp === SystemOp.mret
-  val sysNopNow = sysExecNow && !mretNow
+  val mretNow        = sysExecNow && headEntry.info.systemOp === SystemOp.mret
+  val fenceNow       = sysExecNow && headEntry.info.systemOp === SystemOp.fence
+  val fenceiNow      = sysExecNow && headEntry.info.systemOp === SystemOp.fencei
+  val needsMaint     = fenceNow || fenceiNow
+  val maintDonePulse = maintBusy && maintSent && io.cacheMaintDone
+  val sysNopNow      = (sysExecNow && !mretNow && !needsMaint) ||
+    maintDonePulse
+
+  io.cacheMaint.valid            := maintBusy && !maintSent
+  io.cacheMaint.bits.flushD      := true.B
+  io.cacheMaint.bits.invalidateI := maintIsFencei
+  when(io.cacheMaint.fire) {
+    maintSent := true.B
+  }
+  when(sysExecNow && needsMaint && !maintBusy) {
+    maintBusy     := true.B
+    maintSent     := false.B
+    maintIsFencei := fenceiNow
+  }
+  when(maintDonePulse) {
+    maintBusy := false.B
+    maintSent := false.B
+  }
 
   val csrDeliver = csrPending && !robUnit.io.draining
   when(csrDeliver) {
@@ -387,6 +420,10 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       branchFlush && exu.io.branchFlushKind === 2.U
     io.sim.get.stats.stallStruct   := (robUnit.io.ready && !exu.io.issue0)
     io.sim.get.stats.stallSrcEmpty := !robUnit.io.waiting
+    io.sim.get.stats.icacheHit     := io.icacheStats.hit
+    io.sim.get.stats.icacheMiss    := io.icacheStats.miss
+    io.sim.get.stats.dcacheHit     := io.dcacheStats.hit
+    io.sim.get.stats.dcacheMiss    := io.dcacheStats.miss
   }
 
   // --- FRONTEND module wiring ---

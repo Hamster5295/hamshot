@@ -12,7 +12,6 @@
 
 #include <cstdint>
 #include <cstdio>
-#include <deque>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -56,33 +55,39 @@ struct Emulator {
   uint64_t branch_miss_jalr = 0;
   uint64_t stall_struct = 0;
   uint64_t stall_src_empty = 0;
-  uint64_t imem_reqs = 0;
-  uint64_t imem_resps = 0;
-  uint64_t dmem_reqs = 0;
-  uint64_t dmem_resps = 0;
+  uint64_t icache_hits = 0;
+  uint64_t icache_misses = 0;
+  uint64_t dcache_hits = 0;
+  uint64_t dcache_misses = 0;
+  uint64_t biu_reqs = 0;
+  uint64_t biu_wdata_beats = 0;
+  uint64_t biu_resp_beats = 0;
   std::string error;
 
-  struct ImemResp {
-    uint64_t data;
-    bool fault;
-  };
-  std::deque<ImemResp> imem_queue;
-  bool dmem_pending  = false;
-  uint32_t dmem_data = 0;
-  bool dmem_fault    = false;
+  // The BIU runs one transaction at a time. This models the external
+  // normalized Decoupled memory interface exposed by SimpleBiu.
+  bool bus_busy          = false;
+  bool bus_write         = false;
+  bool bus_phase_wdata   = false;
+  bool bus_resp_pending  = false;
+  uint32_t bus_addr      = 0;
+  uint32_t bus_len       = 0;
+  uint32_t bus_beat      = 0;
+  uint32_t bus_resp_data = 0;
+  bool bus_resp_fault    = false;
+  bool bus_resp_last     = false;
+  bool bus_tx_fault      = false;
 
   void clearInputs() {
-    top->io_imem_req_ready        = 0;
-    top->io_imem_resp_valid       = 0;
-    top->io_imem_resp_bits_inst   = 0;
-    top->io_imem_resp_bits_fault  = 0;
-    top->io_dmem_req_ready        = 0;
-    top->io_dmem_resp_valid       = 0;
-    top->io_dmem_resp_bits_rdata  = 0;
-    top->io_dmem_resp_bits_fault  = 0;
-    top->io_interrupts_software   = 0;
-    top->io_interrupts_timer      = 0;
-    top->io_interrupts_external   = 0;
+    top->io_interrupts_software = 0;
+    top->io_interrupts_timer    = 0;
+    top->io_interrupts_external = 0;
+    top->io_biu_req_ready       = 0;
+    top->io_biu_wdata_ready     = 0;
+    top->io_biu_resp_valid      = 0;
+    top->io_biu_resp_bits_data  = 0;
+    top->io_biu_resp_bits_fault = 0;
+    top->io_biu_resp_bits_last  = 0;
   }
 
   void dumpTrace() {
@@ -181,15 +186,12 @@ struct Emulator {
   void stepCycle(bool verbose) {
     top->clock = 0;
 
-    top->io_imem_req_ready       = imem_queue.size() < 4;
-    top->io_imem_resp_valid      = !imem_queue.empty();
-    top->io_imem_resp_bits_inst  = imem_queue.empty() ? 0 : imem_queue.front().data;
-    top->io_imem_resp_bits_fault = !imem_queue.empty() && imem_queue.front().fault;
-
-    top->io_dmem_req_ready       = !dmem_pending;
-    top->io_dmem_resp_valid      = dmem_pending;
-    top->io_dmem_resp_bits_rdata = dmem_data;
-    top->io_dmem_resp_bits_fault = dmem_fault;
+    top->io_biu_req_ready       = !bus_busy;
+    top->io_biu_wdata_ready     = bus_busy && bus_write && bus_phase_wdata;
+    top->io_biu_resp_valid      = bus_busy && bus_resp_pending;
+    top->io_biu_resp_bits_data  = bus_resp_data;
+    top->io_biu_resp_bits_fault = bus_resp_fault;
+    top->io_biu_resp_bits_last  = bus_resp_last;
 
     top->io_interrupts_software = memory.irqSoftware();
     top->io_interrupts_timer    = memory.irqTimer();
@@ -237,22 +239,36 @@ struct Emulator {
       stall_struct++;
     if (top->io_sim_stats_stallSrcEmpty)
       stall_src_empty++;
+    if (top->io_sim_stats_icacheHit)
+      icache_hits++;
+    if (top->io_sim_stats_icacheMiss)
+      icache_misses++;
+    if (top->io_sim_stats_dcacheHit)
+      dcache_hits++;
+    if (top->io_sim_stats_dcacheMiss)
+      dcache_misses++;
 
-    const bool imem_req_fire =
-        top->io_imem_req_valid && top->io_imem_req_ready;
-    const bool imem_resp_fire =
-        top->io_imem_resp_valid && top->io_imem_resp_ready;
-    const bool dmem_req_fire = top->io_dmem_req_valid && top->io_dmem_req_ready;
-    const bool dmem_resp_fire =
-        top->io_dmem_resp_valid && top->io_dmem_resp_ready;
-    if (imem_req_fire)
-      imem_reqs++;
-    if (imem_resp_fire)
-      imem_resps++;
-    if (dmem_req_fire)
-      dmem_reqs++;
-    if (dmem_resp_fire)
-      dmem_resps++;
+    const bool biu_req_fire =
+        top->io_biu_req_valid && top->io_biu_req_ready;
+    const bool biu_wdata_fire =
+        top->io_biu_wdata_valid && top->io_biu_wdata_ready;
+    const bool biu_resp_fire =
+        top->io_biu_resp_valid && top->io_biu_resp_ready;
+    if (biu_req_fire)
+      biu_reqs++;
+    if (biu_wdata_fire)
+      biu_wdata_beats++;
+    if (biu_resp_fire)
+      biu_resp_beats++;
+
+    // Capture bus payload before the rising edge changes DUT registers.
+    const bool sampled_req_write = top->io_biu_req_bits_write;
+    const uint32_t sampled_req_addr = top->io_biu_req_bits_addr;
+    const uint32_t sampled_req_len = top->io_biu_req_bits_len;
+    const uint32_t sampled_wdata_data = top->io_biu_wdata_bits_data;
+    const uint8_t sampled_wdata_strb =
+        static_cast<uint8_t>(top->io_biu_wdata_bits_strb);
+    const bool sampled_wdata_last = top->io_biu_wdata_bits_last;
 
     CommitRecord records[2];
     int num_records = 0;
@@ -298,34 +314,6 @@ struct Emulator {
       retired++;
     }
 
-    ImemResp new_imem_resp{};
-    if (imem_req_fire) {
-      bool fault = false;
-      new_imem_resp.data  = memory.fetch(top->io_imem_req_bits_addr, fault);
-      new_imem_resp.fault = fault;
-    }
-
-    bool next_dmem_pending  = dmem_pending;
-    uint32_t next_dmem_data = dmem_data;
-    bool next_dmem_fault    = dmem_fault;
-    if (dmem_resp_fire)
-      next_dmem_pending = false;
-    if (dmem_req_fire) {
-      const uint32_t addr = top->io_dmem_req_bits_addr;
-      if (top->io_dmem_req_bits_write) {
-        next_dmem_fault =
-            memory.write(addr, top->io_dmem_req_bits_wdata,
-                         static_cast<uint8_t>(top->io_dmem_req_bits_wstrb),
-                         stop, result);
-        next_dmem_data = 0;
-      } else {
-        bool fault = false;
-        next_dmem_data  = memory.read(addr, fault);
-        next_dmem_fault = fault;
-      }
-      next_dmem_pending = true;
-    }
-
     top->clock = 1;
     top->eval();
     dumpTrace();
@@ -348,13 +336,56 @@ struct Emulator {
     }
 
     top->clock = 0;
-    if (imem_resp_fire)
-      imem_queue.pop_front();
-    if (imem_req_fire)
-      imem_queue.push_back(new_imem_resp);
-    dmem_pending = next_dmem_pending;
-    dmem_data    = next_dmem_data;
-    dmem_fault   = next_dmem_fault;
+
+    // Advance the simple memory bus model based on the handshakes observed
+    // before the rising edge.
+    if (biu_req_fire) {
+      bus_busy        = true;
+      bus_write       = sampled_req_write;
+      bus_addr        = sampled_req_addr;
+      bus_len         = sampled_req_len;
+      bus_beat        = 0;
+      bus_tx_fault    = false;
+      bus_phase_wdata = bus_write;
+      bus_resp_pending = !bus_write;
+      if (!bus_write) {
+        bool fault = false;
+        bus_resp_data  = memory.read(bus_addr, fault);
+        bus_resp_fault = fault;
+        bus_resp_last  = (bus_len == 0);
+      } else {
+        bus_resp_data  = 0;
+        bus_resp_fault = false;
+        bus_resp_last  = false;
+      }
+    } else if (biu_wdata_fire) {
+      const uint32_t beat_addr = bus_addr + 4u * bus_beat;
+      bool fault = memory.write(
+          beat_addr, sampled_wdata_data, sampled_wdata_strb,
+          stop, result);
+      bus_tx_fault = bus_tx_fault || fault;
+      if (sampled_wdata_last || bus_beat == bus_len) {
+        bus_phase_wdata  = false;
+        bus_resp_pending = true;
+        bus_resp_data    = 0;
+        bus_resp_fault   = bus_tx_fault;
+        bus_resp_last    = true;
+      } else {
+        bus_beat++;
+      }
+    } else if (biu_resp_fire) {
+      if (bus_resp_last) {
+        bus_busy         = false;
+        bus_resp_pending = false;
+      } else {
+        bus_beat++;
+        bool fault = false;
+        bus_resp_data  = memory.read(bus_addr + 4u * bus_beat, fault);
+        bus_resp_fault = fault;
+        bus_resp_last  = (bus_beat == bus_len);
+      }
+    }
+
     context->timeInc(1);
     cycles++;
   }
@@ -548,10 +579,13 @@ EmuStats emu_stats() {
   stats.branch_miss_jalr   = emu->branch_miss_jalr;
   stats.stall_struct       = emu->stall_struct;
   stats.stall_src_empty    = emu->stall_src_empty;
-  stats.imem_reqs          = emu->imem_reqs;
-  stats.imem_resps         = emu->imem_resps;
-  stats.dmem_reqs          = emu->dmem_reqs;
-  stats.dmem_resps         = emu->dmem_resps;
+  stats.icache_hits        = emu->icache_hits;
+  stats.icache_misses      = emu->icache_misses;
+  stats.dcache_hits        = emu->dcache_hits;
+  stats.dcache_misses      = emu->dcache_misses;
+  stats.biu_reqs           = emu->biu_reqs;
+  stats.biu_wdata_beats    = emu->biu_wdata_beats;
+  stats.biu_resp_beats     = emu->biu_resp_beats;
   return stats;
 }
 bool emu_mem_mapped(uint32_t addr) { return emu->memory.debugMapped(addr); }

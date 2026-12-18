@@ -69,6 +69,15 @@ void printStats(bool detailed) {
   INFO("Branch miss: %llu / %llu = %.4f",
        static_cast<unsigned long long>(stats.branch_misses),
        static_cast<unsigned long long>(stats.branches), miss_rate);
+  const uint64_t cache_hits = stats.icache_hits + stats.dcache_hits;
+  const uint64_t cache_total =
+      cache_hits + stats.icache_misses + stats.dcache_misses;
+  const double cache_hit_rate =
+      cache_total ? static_cast<double>(cache_hits) / cache_total : 0.0;
+  INFO("L1 cache hit rate: %llu / %llu = %.2f%%",
+       static_cast<unsigned long long>(cache_hits),
+       static_cast<unsigned long long>(cache_total),
+       100.0 * cache_hit_rate);
   if (!detailed)
     return;
 
@@ -94,12 +103,20 @@ void printStats(bool detailed) {
        static_cast<unsigned long long>(stats.branch_miss_branch),
        static_cast<unsigned long long>(stats.branch_miss_jal),
        static_cast<unsigned long long>(stats.branch_miss_jalr));
-  INFO("  Fetch:    %llu requests, %llu responses",
-       static_cast<unsigned long long>(stats.imem_reqs),
-       static_cast<unsigned long long>(stats.imem_resps));
-  INFO("  Memory:   %llu requests, %llu responses",
-       static_cast<unsigned long long>(stats.dmem_reqs),
-       static_cast<unsigned long long>(stats.dmem_resps));
+  const uint64_t i_total = stats.icache_hits + stats.icache_misses;
+  const uint64_t d_total = stats.dcache_hits + stats.dcache_misses;
+  const double i_hit = i_total ? static_cast<double>(stats.icache_hits) / i_total : 0.0;
+  const double d_hit = d_total ? static_cast<double>(stats.dcache_hits) / d_total : 0.0;
+  INFO("  I-Cache:  %llu hits / %llu accesses = %.2f%%",
+       static_cast<unsigned long long>(stats.icache_hits),
+       static_cast<unsigned long long>(i_total), 100.0 * i_hit);
+  INFO("  D-Cache:  %llu hits / %llu accesses = %.2f%%",
+       static_cast<unsigned long long>(stats.dcache_hits),
+       static_cast<unsigned long long>(d_total), 100.0 * d_hit);
+  INFO("  BIU:      %llu requests, %llu write beats, %llu response beats",
+       static_cast<unsigned long long>(stats.biu_reqs),
+       static_cast<unsigned long long>(stats.biu_wdata_beats),
+       static_cast<unsigned long long>(stats.biu_resp_beats));
   INFO("  Stalls:   fetch-empty=%llu (%.1f%%), rob-full=%llu (%.1f%%)",
        static_cast<unsigned long long>(stats.stall_fetch_empty),
        pct(stats.stall_fetch_empty),
