@@ -134,7 +134,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   val activeTok   = Reg(Vec(2, new IssueToken))
   val activeValid = RegInit(VecInit(Seq.fill(2)(false.B)))
-  val activeKill  = RegInit(VecInit(Seq.fill(2)(false.B)))
+  val activeKill  = Reg(Vec(2, Bool()))
   // EX/MEM register for load/store requests: EX computes the effective
   // address, and the LSU performs forwarding/queueing from this register.
   val aguValid  = RegInit(false.B)
@@ -292,14 +292,19 @@ class Exu(implicit p: HamshotParameter) extends Module {
     val jalrBase  = e.targetAddr - e.info.imm
     val jalrMatch = !e.targetAddr(0) &&
       (e.src1Val === jalrBase || e.src1Val === (jalrBase + 1.U))
-    val misBr =
-      isBr && (taken =/= e.predTaken || (taken && !brTargetMatch))
-    val misJal  = isJal && (!e.predTaken || !brTargetMatch)
-    val misJalr = isJalr && (!e.predTaken || !jalrMatch)
-    misBr || misJal || misJalr
+    val misBr = Mux(
+      taken,
+      !e.predTaken || !brTargetMatch,
+      e.predTaken,
+    )
+    val misNonBr = (isJal && (!e.predTaken || !brTargetMatch)) ||
+      (isJalr && (!e.predTaken || !jalrMatch))
+    Mux(isBr, misBr, misNonBr)
   }
-  val mispredict0 = fast0Valid && mispredict(e0, branchTaken0)
-  val mispredict1 = fast1Valid && mispredict(e1, branchTaken1)
+  val mispredict0 =
+    fast0Valid && !io.trapValid && mispredict(e0, branchTaken0)
+  val mispredict1 =
+    fast1Valid && !io.trapValid && mispredict(e1, branchTaken1)
 
   val mduReqFire = s0MduSlow && mduState === mduIdle && mdu.io.req.ready
 
@@ -491,7 +496,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
   })
   when(io.trapValid) {
     activeValid := VecInit(false.B, false.B)
-    activeKill  := VecInit(false.B, false.B)
   }.otherwise {
     when(!stageHold) {
       activeTok   := VecInit(io.issue.map(_.bits))

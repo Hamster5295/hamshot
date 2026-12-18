@@ -96,7 +96,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mretExec         = WireDefault(false.B)
   val fenceiExec       = WireDefault(false.B)
 
-  val branchFlushQ         = RegNext(branchFlush && !trapValid, false.B)
+  val branchFlushQ         = RegNext(branchFlush, false.B)
   val branchFlushIdxQ      = RegNext(branchFlushIdx)
   val branchFlushTargetQ   = RegNext(branchFlushTarget)
   val branchFlushPcQ       = RegNext(exu.io.branchFlushPc)
