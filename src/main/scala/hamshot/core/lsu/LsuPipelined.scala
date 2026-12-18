@@ -154,10 +154,8 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
       (io.branchFlush && youngerThan(qHead.idx, branchAge)))
   private val lqDropHead = !lqEmpty && !io.trapValid && qHeadKilled
 
-  private val storeRetire    = WireDefault(false.B)
-  private val headStoreReady =
-    RegNext(io.headStore.ready && !storeRetire && !io.trapValid, false.B)
-  private val storeCommitStart = headStoreReady && !storeInFlight &&
+  private val storeRetire      = WireDefault(false.B)
+  private val storeCommitStart = io.headStore.ready && !storeInFlight &&
     !draining && !io.trapValid && !io.branchFlush && !metaFull
 
   private val fastStart = io.fastValid && io.fastEntry.load &&
