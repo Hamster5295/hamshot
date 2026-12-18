@@ -15,14 +15,16 @@ import hamshot.isa.OpClass
 import hamshot.utils.CoreUtils.branchTaken
 
 class ExuIO(implicit p: HamshotParameter) extends Bundle {
-  val issue     = Input(Vec(2, Valid(new IssueToken)))
-  val executing = Output(Vec(2, new IssueToken))
-  val active    = Output(Vec(2, Bool()))
-  val operands  = Input(Vec(2, new ExecuteEntry))
-  val hold      = Output(Bool())
-  val slowReady = Output(Bool())
-  val stallMdu  = Output(Bool())
-  val draining  = Input(Bool())
+  val issue      = Input(Vec(2, Valid(new IssueToken)))
+  val executing  = Output(Vec(2, new IssueToken))
+  val active     = Output(Vec(2, Bool()))
+  val operands   = Input(Vec(2, new ExecuteEntry))
+  val flushValid = Input(Bool())
+  val flushIdx   = Input(UInt(RobConfig.IdxWidth.W))
+  val hold       = Output(Bool())
+  val slowReady  = Output(Bool())
+  val stallMdu   = Output(Bool())
+  val draining   = Input(Bool())
 
   val csrFrm      = Input(UInt(3.W))
   val trapValid   = Input(Bool())
@@ -136,40 +138,26 @@ class Exu(implicit p: HamshotParameter) extends Module {
     RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
   // EX/MEM register for load/store requests: EX computes the effective
   // address, and the LSU performs forwarding/queueing from this register.
-  val aguValid  = RegInit(false.B)
-  val aguIdx    = RegInit(0.U(RobConfig.IdxWidth.W))
-  val aguReq    = RegInit(0.U.asTypeOf(new LsuReq))
-  val issValid0 = active(0).valid
-  val issValid1 = active(1).valid
-  val issIdx0   = active(0).bits.idx
-  val issIdx1   = active(1).bits.idx
+  val aguValid   = RegInit(false.B)
+  val aguIdx     = RegInit(0.U(RobConfig.IdxWidth.W))
+  val aguReq     = RegInit(0.U.asTypeOf(new LsuReq))
+  val issIdx0    = active(0).bits.idx
+  val issIdx1    = active(1).bits.idx
+  val flushKill0 = active(0).valid && io.flushValid &&
+    ((issIdx0 - io.robHead) > (io.flushIdx - io.robHead))
+  val flushKill1 = active(1).valid && io.flushValid &&
+    ((issIdx1 - io.robHead) > (io.flushIdx - io.robHead))
+  val issValid0 = active(0).valid && !flushKill0
+  val issValid1 = active(1).valid && !flushKill1
   val tok0      = active(0).bits
   val tok1      = active(1).bits
   val issPd0    = tok0.pd
   val issPd1    = active(1).bits.pd
   for (i <- 0 until 2) io.executing(i) := active(i).bits
-  io.active                            := active.map(_.valid)
+  io.active                            := VecInit(issValid0, issValid1)
   val bpuUpdate = WireDefault(0.U.asTypeOf(Valid(new BpuUpdate)))
 
   val comp = WireDefault(0.U.asTypeOf(Vec(2, new Completion)))
-
-  val branchFlush       = WireDefault(false.B)
-  val branchFlushIdx    = WireDefault(0.U(RobConfig.IdxWidth.W))
-  val branchFlushTarget = WireDefault(0.U(32.W))
-  val branchFlushType   = WireDefault(0.U(2.W))
-  val branchFlushPc     = WireDefault(0.U(32.W))
-  val branchFlushTaken  = WireDefault(false.B)
-  val branchFlushBht    = WireDefault(0.U(p.Branch.Gshare.GhrWidth.W))
-  val branchFlushRas    =
-    WireDefault(0.U(p.Branch.RetAddrStack.PtrWidth.W))
-  val flushNow       = WireDefault(false.B)
-  val flushIdxNow    = WireDefault(0.U(RobConfig.IdxWidth.W))
-  val flushTargetNow = WireDefault(0.U(32.W))
-  val flushPcNow     = WireDefault(0.U(32.W))
-  val flushTakenNow  = WireDefault(false.B)
-  val flushBhtNow    = WireDefault(0.U(p.Branch.Gshare.GhrWidth.W))
-  val flushRasNow    =
-    WireDefault(0.U(p.Branch.RetAddrStack.PtrWidth.W))
 
   def isFast(op: OpClass.Type): Bool =
     op === OpClass.alu || op === OpClass.lui || op === OpClass.auipc ||
@@ -363,17 +351,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(0).idx    := issIdx0
     comp(0).pd     := issPd0
     comp(0).result := result0
-    comp(0).nextPc := nextPc0
-    comp(0).taken  := ctrl0
-    when(mispredict0) {
-      flushNow       := true.B
-      flushIdxNow    := issIdx0
-      flushTargetNow := nextPc0
-      flushPcNow     := e0.pc
-      flushTakenNow  := ctrl0
-      flushBhtNow    := e0.predBhtIndex
-      flushRasNow    := e0.predRasPtr
-    }
+    comp(0).nextPc := e0.targetAddr
+    comp(0).taken  := isCtrlClass(e0.info.opClass) && e0.predTaken
     updatePredictor(e0, ctrl0, nextPc0)
   }
   when(fast1Valid) {
@@ -381,17 +360,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(1).idx    := issIdx1
     comp(1).pd     := issPd1
     comp(1).result := result1
-    comp(1).nextPc := nextPc1
-    comp(1).taken  := ctrl1
-    when(mispredict1) {
-      flushNow       := true.B
-      flushIdxNow    := issIdx1
-      flushTargetNow := nextPc1
-      flushPcNow     := e1.pc
-      flushTakenNow  := ctrl1
-      flushBhtNow    := e1.predBhtIndex
-      flushRasNow    := e1.predRasPtr
-    }
+    comp(1).nextPc := e1.targetAddr
+    comp(1).taken  := isCtrlClass(e1.info.opClass) && e1.predTaken
     updatePredictor(e1, ctrl1, nextPc1)
   }
 
@@ -495,39 +465,36 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val slowStarting = issValid0 && (tok0.div || tok0.fp)
   io.slowReady := mduState === mduIdle && fpuState === fpuIdle && !slowStarting
   io.hold      := stageHold
-  val flushTypeNow = Mux(
-    mispredict1,
+  // Select redirect metadata from the control slot without waiting for the
+  // compare/mispredict decision; flushNow only qualifies it at the core top.
+  val flushSlot1 = issValid1 && isCtrlClass(e1.info.opClass)
+  def ctrlKind(e: ExecuteEntry): UInt =
     Mux(
-      e1.info.opClass === OpClass.branch,
+      e.info.opClass === OpClass.branch,
       0.U(2.W),
-      Mux(e1.info.opClass === OpClass.jal, 1.U(2.W), 2.U(2.W)),
-    ),
-    Mux(
-      e0.info.opClass === OpClass.branch,
-      0.U(2.W),
-      Mux(e0.info.opClass === OpClass.jal, 1.U(2.W), 2.U(2.W)),
-    ),
-  )
-  when(flushNow) {
-    branchFlush       := true.B
-    branchFlushIdx    := flushIdxNow
-    branchFlushTarget := flushTargetNow
-    branchFlushPc     := flushPcNow
-    branchFlushTaken  := flushTakenNow
-    branchFlushBht    := flushBhtNow
-    branchFlushRas    := flushRasNow
-    branchFlushType   := flushTypeNow
-  }
+      Mux(e.info.opClass === OpClass.jal, 1.U(2.W), 2.U(2.W)),
+    )
+  val flushIdx    = Mux(flushSlot1, issIdx1, issIdx0)
+  val flushTarget = Mux(flushSlot1, nextPc1, nextPc0)
+  val flushPc     = Mux(flushSlot1, e1.pc, e0.pc)
+  val flushTaken  = Mux(flushSlot1, ctrl1, ctrl0)
+  val flushType   = Mux(flushSlot1, ctrlKind(e1), ctrlKind(e0))
+  val flushBht    = Mux(flushSlot1, e1.predBhtIndex, e0.predBhtIndex)
+  val flushRas    = Mux(flushSlot1, e1.predRasPtr, e0.predRasPtr)
+  val branchFlush = mispredict0 || mispredict1
 
   when(!stageHold)(active := io.issue)
-  when(io.trapValid || branchFlush) {
+  // A branch redirect leaves the newly issued pair in active so older
+  // survivors can still execute; flushKill suppresses any younger slot in
+  // the following cycle when the registered redirect arrives.
+  when(io.trapValid) {
     for (a <- active) a.valid := false.B
   }
 
   io.comp              := comp
   io.branchFlush       := branchFlush
-  io.branchFlushIdx    := branchFlushIdx
-  io.branchFlushTarget := branchFlushTarget
+  io.branchFlushIdx    := flushIdx
+  io.branchFlushTarget := flushTarget
   io.bpuUpdate         := bpuUpdate
   io.asyncResp         := asyncResp
   io.asyncPd           := asyncPd
@@ -540,11 +507,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.stallStageLoad      := stageLoadBlocked
   io.stallStageAsync     := asyncResp
   io.stallStageStore     := io.lsuStoreRespHandshake
-  io.branchFlushKind     := branchFlushType
-  io.branchFlushPc       := branchFlushPc
-  io.branchFlushTaken    := branchFlushTaken
-  io.branchFlushBhtIndex := branchFlushBht
-  io.branchFlushRasPtr   := branchFlushRas
+  io.branchFlushKind     := flushType
+  io.branchFlushPc       := flushPc
+  io.branchFlushTaken    := flushTaken
+  io.branchFlushBhtIndex := flushBht
+  io.branchFlushRasPtr   := flushRas
 
   when(io.trapValid) {
     aguValid := false.B

@@ -91,28 +91,14 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mretExec         = WireDefault(false.B)
   val fenceiExec       = WireDefault(false.B)
 
-  val branchFlushQ         = RegInit(false.B)
-  val branchFlushIdxQ      = RegInit(0.U(RobConfig.IdxWidth.W))
-  val branchFlushTargetQ   = RegInit(0.U(32.W))
-  val branchFlushPcQ       = RegInit(0.U(32.W))
-  val branchFlushTakenQ    = RegInit(false.B)
-  val branchFlushBhtIndexQ =
-    RegInit(0.U(p.Branch.Gshare.GhrWidth.W))
-  val branchFlushRasPtrQ =
-    RegInit(0.U(p.Branch.RetAddrStack.PtrWidth.W))
-  val branchFlushKindQ = RegInit(0.U(2.W))
-  when(branchFlush && !trapValid) {
-    branchFlushQ         := true.B
-    branchFlushIdxQ      := branchFlushIdx
-    branchFlushTargetQ   := branchFlushTarget
-    branchFlushPcQ       := exu.io.branchFlushPc
-    branchFlushTakenQ    := exu.io.branchFlushTaken
-    branchFlushBhtIndexQ := exu.io.branchFlushBhtIndex
-    branchFlushRasPtrQ   := exu.io.branchFlushRasPtr
-    branchFlushKindQ     := exu.io.branchFlushKind
-  }.otherwise {
-    branchFlushQ := false.B
-  }
+  val branchFlushQ         = RegNext(branchFlush && !trapValid, false.B)
+  val branchFlushIdxQ      = RegNext(branchFlushIdx)
+  val branchFlushTargetQ   = RegNext(branchFlushTarget)
+  val branchFlushPcQ       = RegNext(exu.io.branchFlushPc)
+  val branchFlushTakenQ    = RegNext(exu.io.branchFlushTaken)
+  val branchFlushBhtIndexQ = RegNext(exu.io.branchFlushBhtIndex)
+  val branchFlushRasPtrQ   = RegNext(exu.io.branchFlushRasPtr)
+  val branchFlushKindQ     = RegNext(exu.io.branchFlushKind)
 
   val headEntry = robUnit.io.retire(0)
   val eHead1    = robUnit.io.retire(1)
@@ -406,6 +392,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   // --- EXU module wiring ---
   exu.io.issue         := robUnit.io.issue
   exu.io.operands      := robUnit.io.operands
+  exu.io.flushValid    := branchFlushQ
+  exu.io.flushIdx      := branchFlushIdxQ
   exu.io.draining      := robUnit.io.draining
   robUnit.io.executing := exu.io.executing
   robUnit.io.active    := exu.io.active
@@ -435,18 +423,19 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.lsuBypassEff          := lsu.io.bypassEff
   exu.io.lsuBypassFunc         := lsu.io.bypassFunc
   // --- ROB module wiring ---
-  robUnit.io.alloc(0).valid   := frontend.io.disp1
-  robUnit.io.alloc(1).valid   := frontend.io.disp2
-  robUnit.io.alloc(0).bits    := frontend.io.allocEntry0
-  robUnit.io.alloc(1).bits    := frontend.io.allocEntry1
-  robUnit.io.firstSerial      := frontend.io.firstSerial
-  robUnit.io.comp             := comp
-  robUnit.io.trapValid        := trapValid
-  robUnit.io.trapPc           := csr.io.trapPc
-  robUnit.io.branchFlush      := branchFlushQ
-  robUnit.io.branchFlushIdx   := branchFlushIdxQ
-  robUnit.io.branchFlushEarly := branchFlush && !trapValid
-  robUnit.io.storeRetire      := storeRetire
+  robUnit.io.alloc(0).valid    := frontend.io.disp1
+  robUnit.io.alloc(1).valid    := frontend.io.disp2
+  robUnit.io.alloc(0).bits     := frontend.io.allocEntry0
+  robUnit.io.alloc(1).bits     := frontend.io.allocEntry1
+  robUnit.io.firstSerial       := frontend.io.firstSerial
+  robUnit.io.comp              := comp
+  robUnit.io.trapValid         := trapValid
+  robUnit.io.trapPc            := csr.io.trapPc
+  robUnit.io.branchFlush       := branchFlushQ
+  robUnit.io.branchFlushIdx    := branchFlushIdxQ
+  robUnit.io.branchFlushTarget := branchFlushTargetQ
+  robUnit.io.branchFlushTaken  := branchFlushTakenQ
+  robUnit.io.storeRetire       := storeRetire
 
   // Dispatch reserves SQ entries in program order, even for out-of-order fills.
   io.dmem <> lsu.io.dmem
