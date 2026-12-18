@@ -1,50 +1,67 @@
 package hamshot
 
+import com.gu.spy._
 import hammer._
-import java.io.File
-import scala.io.Source
+import org.rogach.scallop._
+import os.Path
 import toml.derivation.auto._
 
-object Cli {
-  def main(args: Array[String]): Unit = {
-    var targetDir = "."
-    var configPath: Option[String] = None
+class CliConf(args: Seq[String]) extends ScallopConf(args) {
+  val config =
+    opt[String](descr = "Provides a toml config for Hamshot to generate from")
+  val output =
+    opt[String](
+      "target-dir",
+      short = 'o',
+      descr = "The output dir of Hamshot.sv",
+    )
+  verify()
+}
 
-    val iterator = args.iterator
-    while (iterator.hasNext) {
-      iterator.next() match {
-        case "--target-dir" if iterator.hasNext =>
-          targetDir = iterator.next()
-        case "--config" if iterator.hasNext =>
-          configPath = Some(iterator.next())
-        case other =>
-          sys.error(s"Unknown argument: $other")
+object Cli extends App {
+  println(
+    """    __  __                     __          __ 
+   / / / /___ _____ ___  _____/ /_  ____  / /_
+  / /_/ / __ `/ __ `__ \/ ___/ __ \/ __ \/ __/
+ / __  / /_/ / / / / / (__  ) / / / /_/ / /_  
+/_/ /_/\__,_/_/ /_/ /_/____/_/ /_/\____/\__/  
+                                              
+""",
+  )
+  println("Hamster's 2-Issue RISC-V CPU")
+  val cli = new CliConf(args.toSeq)
+
+  val conf = if (cli.config.isDefined) {
+    val path = Path(cli.config.getOrElse(""), os.pwd)
+    if (!os.exists(path)) {
+      println(s"> Config '${path}' not found, using default Parameters")
+      HamshotParameter()
+    } else {
+      val result = toml.Toml.parseAs[HamshotParameter](os.read(path))
+      result match {
+        case Right(param) => param
+        case Left(e)      => {
+          println(s"> Error when parsing config: $e")
+          sys.exit(1)
+        }
       }
     }
-
-    implicit val p: HamshotParameter = configPath match {
-      case Some(path) =>
-        val file = new File(path)
-        if (!file.isFile)
-          sys.error(s"Config '$path' not found")
-        val source = Source.fromFile(file)
-        val text   =
-          try source.mkString
-          finally source.close()
-        toml.Toml.parseAs[HamshotParameter](text) match {
-          case Right(param) => param
-          case Left(error)  => sys.error(s"Error when parsing config: $error")
-        }
-      case None =>
-        HamshotParameter()
-    }
-
-    println(p)
-
-    Export(
-      new Hamshot(),
-      Array("--target-dir", targetDir),
-      p.FirOpts.toArray,
-    )
+  } else {
+    println("> Config not provided, using default Parameters")
+    HamshotParameter()
   }
+
+  println()
+  println(conf.spy)
+
+  // Generate in the current directory when not specified
+  val out         = cli.output.getOrElse(".")
+  val wrappedArgs = Array("--target-dir", out)
+  val firOpts     = conf.FirOpts.toArray
+
+  println()
+
+  println("> Generating SystemVerilog...")
+  Export(new Hamshot()(conf), wrappedArgs, firOpts)
+  println(s"> Generated SystemVerilog in ${Path(out, os.pwd).toString()}")
 }
