@@ -19,8 +19,6 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val executing = Output(Vec(2, new IssueToken))
   val active    = Output(Vec(2, Bool()))
   val operands  = Input(Vec(2, new ExecuteEntry))
-  val execBank  = Output(Vec(2, Vec(if (p.ExtF) 3 else 2, UInt(2.W))))
-  val nextBank  = Input(Vec(2, Vec(if (p.ExtF) 3 else 2, UInt(2.W))))
   val hold      = Output(Bool())
   val slowReady = Output(Bool())
   val stallMdu  = Output(Bool())
@@ -136,12 +134,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   val active =
     RegInit(VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new IssueToken)))))
-  val nSrc       = if (p.ExtF) 3 else 2
   val activeKill = RegInit(VecInit(Seq.fill(2)(false.B)))
-  val activeBank = RegInit(
-    VecInit(Seq.fill(2)(VecInit(Seq.fill(nSrc)(0.U(2.W))))),
-  )
-  io.execBank := activeBank
   // EX/MEM register for load/store requests: EX computes the effective
   // address, and the LSU performs forwarding/queueing from this register.
   val aguValid  = RegInit(false.B)
@@ -186,10 +179,17 @@ class Exu(implicit p: HamshotParameter) extends Module {
     loaded
   }
 
+  def controlTarget(e: ExecuteEntry): UInt = {
+    val pcImm      = e.pc + e.info.imm
+    val jalrTarget = (e.src1Val + e.info.imm) & "hfffffffe".U
+    Mux(e.info.opClass === OpClass.jalr, jalrTarget, pcImm)
+  }
+
   def executeSlot(
-      e:      ExecuteEntry,
-      aluRes: UInt,
-      taken:  Bool,
+      e:          ExecuteEntry,
+      aluRes:     UInt,
+      taken:      Bool,
+      ctrlTarget: UInt,
   ): (UInt, UInt, Bool) = {
     val result = WireDefault(e.info.imm)
     val nextPc = WireDefault(e.pc + e.len)
@@ -199,16 +199,16 @@ class Exu(implicit p: HamshotParameter) extends Module {
       is(OpClass.auipc)(result := e.pc + e.info.imm)
       is(OpClass.jal) {
         result := e.pc + e.len
-        nextPc := e.pc + e.info.imm
+        nextPc := ctrlTarget
         ctrl   := true.B
       }
       is(OpClass.jalr) {
         result := e.pc + e.len
-        nextPc := (e.src1Val + e.info.imm) & "hfffffffe".U
+        nextPc := ctrlTarget
         ctrl   := true.B
       }
       is(OpClass.branch) {
-        nextPc := Mux(taken, e.pc + e.info.imm, e.pc + e.len)
+        nextPc := Mux(taken, ctrlTarget, e.pc + e.len)
         ctrl   := taken
       }
       is(OpClass.alu)(result := aluRes)
@@ -216,15 +216,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
     (result, nextPc, ctrl)
   }
 
-  def updatePredictor(e: ExecuteEntry, taken: Bool, nextPc: UInt): Unit =
+  def updatePredictor(e: ExecuteEntry, taken: Bool, target: UInt): Unit =
     when(isCtrlClass(e.info.opClass)) {
-      bpuUpdate.valid       := true.B
-      bpuUpdate.bits.pc     := e.pc
-      bpuUpdate.bits.target := Mux(
-        e.info.opClass === OpClass.branch,
-        e.pc + e.info.imm,
-        nextPc,
-      )
+      bpuUpdate.valid         := true.B
+      bpuUpdate.bits.pc       := e.pc
+      bpuUpdate.bits.target   := target
       bpuUpdate.bits.taken    := taken
       bpuUpdate.bits.isBranch := e.info.opClass === OpClass.branch
       bpuUpdate.bits.bhtIndex := e.predBhtIndex
@@ -266,10 +262,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
   alu1.io.a  := e1.src1Val
   alu1.io.b  := Mux(e1.info.useImm, e1.info.imm, e1.src2Val)
 
+  val ctrlTarget0               = controlTarget(e0)
+  val ctrlTarget1               = controlTarget(e1)
   val (result0, nextPc0, ctrl0) =
-    executeSlot(e0, alu0.io.result, branchTaken0)
+    executeSlot(e0, alu0.io.result, branchTaken0, ctrlTarget0)
   val (result1, nextPc1, ctrl1) =
-    executeSlot(e1, alu1.io.result, branchTaken1)
+    executeSlot(e1, alu1.io.result, branchTaken1, ctrlTarget1)
 
   val fast0 = !tok0.load && !tok0.store && !tok0.mul && !tok0.div && !tok0.fp
   val fast1 = !tok1.load && !tok1.store && !tok1.mul && !tok1.div && !tok1.fp
@@ -356,7 +354,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(0).nextPc     := e0.targetAddr
     comp(0).taken      := isCtrlClass(e0.info.opClass) && e0.predTaken
     comp(0).predTarget := isCtrlClass(e0.info.opClass)
-    updatePredictor(e0, ctrl0, nextPc0)
+    updatePredictor(e0, ctrl0, ctrlTarget0)
   }
   when(fast1Valid) {
     comp(1).valid      := true.B
@@ -366,7 +364,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(1).nextPc     := e1.targetAddr
     comp(1).taken      := isCtrlClass(e1.info.opClass) && e1.predTaken
     comp(1).predTarget := isCtrlClass(e1.info.opClass)
-    updatePredictor(e1, ctrl1, nextPc1)
+    updatePredictor(e1, ctrl1, ctrlTarget1)
   }
 
   val asyncPd = Mux(mduRespTake, mduPd, fpuPd)
@@ -491,7 +489,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
     branchFlush && io.issue(k).valid &&
     ((io.issue(k).bits.idx - io.robHead) > (flushIdx - io.robHead))
   })
-  activeBank := io.nextBank
   when(io.trapValid) {
     for (a <- active) a.valid := false.B
     activeKill                := VecInit(false.B, false.B)

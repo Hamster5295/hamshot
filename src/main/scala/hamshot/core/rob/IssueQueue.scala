@@ -49,14 +49,16 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
   val wakeMasks = io.wake.map(w =>
     Mux(w.valid, UIntToOH(w.bits, p.PhysCount), 0.U),
   )
-  val earlyMasks  = wakeMasks.take(2).reduce(_ | _)
-  val lateMasks   = wakeMasks.drop(2).reduce(_ | _)
-  val wakeMask    = lateMasks | Mux(io.hold, 0.U, earlyMasks)
-  val allWakeMask = lateMasks | earlyMasks
-  val busyKept    = busy & ~wakeMask
-  busy := busyKept | newBusy
-  val free   = ~valid
-  val grants =
+  val earlyMasks = wakeMasks.take(2).reduce(_ | _)
+  val lateMasks  = wakeMasks.drop(2).reduce(_ | _)
+  busy := (busy & ~(lateMasks | Mux(io.hold, 0.U, earlyMasks))) | newBusy
+  def hitEarly(src: UInt) =
+    io.wake.take(2).map(w => w.valid && w.bits === src).reduce(_ || _)
+  def hitLate(src: UInt) =
+    io.wake.drop(2).map(w => w.valid && w.bits === src).reduce(_ || _)
+  def hit(src: UInt) = hitEarly(src) || hitLate(src)
+  val free           = ~valid
+  val grants         =
     Seq(PriorityEncoderOH(free), Reverse(PriorityEncoderOH(Reverse(free))))
   io.space := Mux(!free.orR, 0.U, Mux(grants(0) === grants(1), 1.U, 2.U))
   val push = (0 until 2).map { i =>
@@ -73,8 +75,9 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     val enqueue = a.valid && !a.bits.exc && op =/= OpClass.system &&
       op =/= OpClass.csr
     val waits = VecInit(s.token.src.map { src =>
-      val raw = if (i == 1) src.orR && src === io.dest(0) else false.B
-      raw || busyKept(src)
+      val raw  = if (i == 1) src.orR && src === io.dest(0) else false.B
+      val woke = hitLate(src) || (!io.hold && hitEarly(src))
+      raw || (busy(src) && !woke)
     })
     (Mux(enqueue, grants(i), 0.U), s, waits)
   }
@@ -90,10 +93,10 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
   for (i <- 0 until n) {
     val s        = slots(i)
     val waitComb = VecInit(s.token.src.zipWithIndex.map { case (src, j) =>
-      waiting(i)(j) && !allWakeMask(src)
+      waiting(i)(j) && !hit(src)
     })
     val waitState = VecInit(s.token.src.zipWithIndex.map { case (src, j) =>
-      waiting(i)(j) && !wakeMask(src)
+      waiting(i)(j) && !(hitLate(src) || (!io.hold && hitEarly(src)))
     })
     waiting(i)       := waitState
     operandsReady(i) := valid(i) && !waitComb.asUInt.orR

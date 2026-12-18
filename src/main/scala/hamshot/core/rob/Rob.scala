@@ -27,8 +27,6 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val waiting           = Output(Bool())
   val ready             = Output(Bool())
   val executing         = Input(Vec(2, new IssueToken))
-  val execBank          = Input(Vec(2, Vec(if (p.ExtF) 3 else 2, UInt(2.W))))
-  val nextBank          = Output(Vec(2, Vec(if (p.ExtF) 3 else 2, UInt(2.W))))
   val active            = Input(Vec(2, Bool()))
   val operands          = Output(Vec(2, new ExecuteEntry))
   val draining          = Output(Bool())
@@ -137,27 +135,6 @@ class Rob(implicit p: HamshotParameter) extends Module {
   io.count             := count
   io.archPc            := archPc
   io.serializeActive   := serial || recovering
-
-  // The next active pair's source bank bits are precomputed from the live
-  // table (including same-cycle writes); a held active pair keeps tracking
-  // writes to its own source tags.
-  val nSrc      = if (p.ExtF) 3 else 2
-  val bankQuery = Wire(Vec(2 * nSrc, UInt(p.PhysWidth.W)))
-  for (i <- 0 until 2; j <- 0 until nSrc) {
-    bankQuery(i * nSrc + j) :=
-      Mux(io.hold, io.executing(i).src(j), iq.io.issue(i).bits.src(j))
-    io.nextBank(i)(j) := prf.io.bankData(i * nSrc + j)
-  }
-  prf.io.bankQuery    := bankQuery
-  prf.io.csrQueryAddr := serialSrc
-  val csrBank  = prf.io.csrBank
-  val readBank = Wire(Vec(if (p.ExtF) 6 else 5, UInt(2.W)))
-  for (i <- 0 until 2; j <- 0 until 2) {
-    readBank(2 * i + j) := io.execBank(i)(j)
-  }
-  if (p.ExtF) readBank(4)        := io.execBank(0)(2)
-  readBank(if (p.ExtF) 5 else 4) := csrBank
-  prf.io.readBank                := readBank
 
   // PRF addresses are registered in the execute tokens. CSR is serialized and
   // has a dedicated read port.

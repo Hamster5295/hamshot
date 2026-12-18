@@ -25,6 +25,7 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val irqValid     = Input(Bool())
 
   val trapValid         = Input(Bool())
+  val trapRedirect      = Input(Bool())
   val trapPc            = Input(UInt(32.W))
   val branchFlush       = Input(Bool())
   val branchFlushTarget = Input(UInt(32.W))
@@ -120,11 +121,11 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     fpLegal1 && di1.opClass =/= OpClass.csr && di1.opClass =/= OpClass.system
   val secondEligible = secondOk
 
-  val redirectValid = io.trapValid || io.branchFlush ||
+  val redirectValid = io.trapRedirect || io.branchFlush ||
     io.mretExec || io.fenceiExec
   // Serialized system instructions already block dispatch through
   // serializeActive; keep only non-serial redirects here.
-  val dispatchBlock = io.branchFlush || io.irqValid
+  val dispatchBlock = io.branchFlush || io.irqValid || io.trapValid
   val robSpace      = RobConfig.Depth.U - io.count
   val dispatchBase  =
     out0Valid && !io.serializeActive && !dispatchBlock
@@ -162,12 +163,12 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   )
   val nonTrapPcPlus2 = (nonTrapPc + 2.U)(31, 0)
   val nonTrapPcPlus4 = (nonTrapPc + 4.U)(31, 0)
-  fetchUnit.io.redirect.valid        := redirectValid
-  fetchUnit.io.redirect.bits.pc      := Mux(io.trapValid, io.trapPc, nonTrapPc)
+  fetchUnit.io.redirect.valid   := redirectValid
+  fetchUnit.io.redirect.bits.pc := Mux(io.trapRedirect, io.trapPc, nonTrapPc)
   fetchUnit.io.redirect.bits.pcPlus2 :=
-    Mux(io.trapValid, trapPcPlus2, nonTrapPcPlus2)
+    Mux(io.trapRedirect, trapPcPlus2, nonTrapPcPlus2)
   fetchUnit.io.redirect.bits.pcPlus4 :=
-    Mux(io.trapValid, trapPcPlus4, nonTrapPcPlus4)
+    Mux(io.trapRedirect, trapPcPlus4, nonTrapPcPlus4)
 
   val nextSlot0 = WireDefault(0.U.asTypeOf(new FrontendSlot))
   val nextSlot1 = WireDefault(0.U.asTypeOf(new FrontendSlot))

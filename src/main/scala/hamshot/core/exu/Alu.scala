@@ -19,21 +19,26 @@ class AluIO(implicit p: HamshotParameter) extends Bundle {
 class Alu(implicit p: HamshotParameter) extends Module {
   val io = IO(new AluIO)
 
-  val result = WireDefault(0.U(p.XLEN.W))
+  // Keep the carry-propagating add/sub path separate from the early logical,
+  // shift and compare results so the late adder output only crosses one mux.
+  val isSub    = io.op === AluOp.sub
+  val isAddSub = isSub || io.op === AluOp.add
+  val bEff     = Mux(isSub, ~io.b, io.b)
+  val sum      = (io.a + bEff + isSub.asUInt)(p.XLEN - 1, 0)
+  val alt      = WireDefault(0.U(p.XLEN.W))
   switch(io.op) {
-    is(AluOp.add)(result  := io.a + io.b)
-    is(AluOp.sub)(result  := io.a - io.b)
-    is(AluOp.sll)(result  := io.a << io.b(log2Ceil(p.XLEN) - 1, 0))
-    is(AluOp.slt)(result  := (io.a.asSInt < io.b.asSInt).asUInt)
-    is(AluOp.sltu)(result := io.a < io.b)
-    is(AluOp.xor)(result  := io.a ^ io.b)
-    is(AluOp.srl)(result  := io.a >> io.b(log2Ceil(p.XLEN) - 1, 0))
-    is(AluOp.sra)(result  :=
+    is(AluOp.sll)(alt  := io.a << io.b(log2Ceil(p.XLEN) - 1, 0))
+    is(AluOp.slt)(alt  := (io.a.asSInt < io.b.asSInt).asUInt)
+    is(AluOp.sltu)(alt := io.a < io.b)
+    is(AluOp.xor)(alt  := io.a ^ io.b)
+    is(AluOp.srl)(alt  := io.a >> io.b(log2Ceil(p.XLEN) - 1, 0))
+    is(AluOp.sra)(alt  :=
       (io.a.asSInt >> io.b(log2Ceil(p.XLEN) - 1, 0)).asUInt)
-    is(AluOp.or)(result  := io.a | io.b)
-    is(AluOp.and)(result := io.a & io.b)
+    is(AluOp.or)(alt  := io.a | io.b)
+    is(AluOp.and)(alt := io.a & io.b)
   }
 
+  val result = Mux(isAddSub, sum, alt)
   io.result := result
   io.equal  := io.a === io.b
   io.lt     := io.a.asSInt < io.b.asSInt

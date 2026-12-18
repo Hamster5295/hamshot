@@ -198,9 +198,28 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  csr.io.write.valid         := csrDeliver && csrPendingWrite && !trapValid
-  csr.io.write.bits.addr     := csrPendingAddr
-  csr.io.write.bits.data     := csrPendingData
+  csr.io.write.valid     := csrDeliver && csrPendingWrite && !trapValid
+  csr.io.write.bits.addr := csrPendingAddr
+  csr.io.write.bits.data := csrPendingData
+  val trapFlushQ   = RegInit(false.B)
+  val trapPcQ      = RegInit(0.U(32.W))
+  val mretFlushQ   = RegInit(false.B)
+  val mretPcQ      = RegInit(0.U(32.W))
+  val fenceiFlushQ = RegInit(false.B)
+  val fencePcQ     = RegInit(0.U(32.W))
+  trapFlushQ   := trapValid
+  mretFlushQ   := mretExec
+  fenceiFlushQ := fenceiExec
+  when(trapValid) {
+    trapPcQ := csr.io.trapPc
+  }
+  when(mretExec) {
+    mretPcQ := csr.io.mretPc
+  }
+  when(fenceiExec) {
+    fencePcQ := headEntry.pc + headEntry.len
+  }
+
   csr.io.mret                := mretExec && !trapValid
   csr.io.interrupts.software := io.interrupts.software
   csr.io.interrupts.timer    := io.interrupts.timer
@@ -369,19 +388,20 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   io.imem <> frontend.io.imem
   frontend.io.issueSpace        := robUnit.io.issueSpace
   frontend.io.storeSpace        := lsu.io.storeSpace
-  frontend.io.fencePc           := headEntry.pc + headEntry.len
+  frontend.io.fencePc           := fencePcQ
   frontend.io.count             := count
   frontend.io.serializeActive   := serializeActive
   frontend.io.csrMstatusFS      := csr.io.state.mstatus(14, 13)
   frontend.io.csrFrm            := csr.io.frm
   frontend.io.irqValid          := csr.io.irq.valid
   frontend.io.trapValid         := trapValid
-  frontend.io.trapPc            := csr.io.trapPc
+  frontend.io.trapRedirect      := trapFlushQ
+  frontend.io.trapPc            := trapPcQ
   frontend.io.branchFlush       := branchFlushQ
   frontend.io.branchFlushTarget := branchFlushTargetQ
-  frontend.io.mretExec          := mretExec
-  frontend.io.mretPc            := csr.io.mretPc
-  frontend.io.fenceiExec        := fenceiExec
+  frontend.io.mretExec          := mretFlushQ
+  frontend.io.mretPc            := mretPcQ
+  frontend.io.fenceiExec        := fenceiFlushQ
   frontend.io.bpuUpdate         := exu.io.bpuUpdate
   frontend.io.bhtUpdate         := bhtUpdate
   val bpuRecover = WireDefault(0.U.asTypeOf(Valid(new BpuRecover)))
@@ -397,8 +417,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.operands      := robUnit.io.operands
   exu.io.draining      := robUnit.io.draining
   robUnit.io.executing := exu.io.executing
-  robUnit.io.execBank  := exu.io.execBank
-  exu.io.nextBank      := robUnit.io.nextBank
   robUnit.io.active    := exu.io.active
   robUnit.io.hold      := exu.io.hold
   robUnit.io.slowReady := exu.io.slowReady
