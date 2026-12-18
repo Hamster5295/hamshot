@@ -135,7 +135,14 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   val activeTok   = Reg(Vec(2, new IssueToken))
   val activeValid = RegInit(VecInit(Seq.fill(2)(false.B)))
-  val activeKill  = Reg(Vec(2, Bool()))
+  val killActive  = RegInit(false.B)
+  val killIdx     = RegInit(0.U(RobConfig.IdxWidth.W))
+  // Compare the captured tokens against the registered flush index instead of
+  // feeding the issue-selection result through the kill decision in one cycle.
+  val activeKilled = VecInit((0 until 2).map { k =>
+    killActive &&
+    ((activeTok(k).idx - io.robHead) > (killIdx - io.robHead))
+  })
   // EX/MEM register for load/store requests: EX computes the effective
   // address, and the LSU performs forwarding/queueing from this register.
   val aguValid  = RegInit(false.B)
@@ -143,8 +150,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val aguReq    = RegInit(0.U.asTypeOf(new LsuReq))
   val issIdx0   = activeTok(0).idx
   val issIdx1   = activeTok(1).idx
-  val issValid0 = activeValid(0) && !activeKill(0)
-  val issValid1 = activeValid(1) && !activeKill(1)
+  val issValid0 = activeValid(0) && !activeKilled(0)
+  val issValid1 = activeValid(1) && !activeKilled(1)
   val tok0      = activeTok(0)
   val tok1      = activeTok(1)
   val issPd0    = tok0.pd
@@ -496,17 +503,14 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val flushRas    = Mux(flushSlot1, e1.predRasPtr, e0.predRasPtr)
   val branchFlush = mispredict0 || mispredict1
 
-  val issueKill = VecInit((0 until 2).map { k =>
-    branchFlush &&
-    ((io.issue(k).bits.idx - io.robHead) > (flushIdx - io.robHead))
-  })
   when(io.trapValid) {
     activeValid := VecInit(false.B, false.B)
   }.otherwise {
     when(!stageHold) {
       activeTok   := VecInit(io.issue.map(_.bits))
       activeValid := VecInit(io.issue.map(_.valid))
-      activeKill  := issueKill
+      killActive  := branchFlush
+      killIdx     := flushIdx
     }
   }
 
