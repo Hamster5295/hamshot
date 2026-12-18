@@ -1,7 +1,6 @@
 package hamshot.core.exu
 
 import chisel3._
-import chisel3.dontTouch
 import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.isa.AluOp
@@ -32,9 +31,8 @@ class Alu(implicit p: HamshotParameter) extends Module {
   def mux4(sel: UInt, a0: Bool, a1: Bool, a2: Bool, a3: Bool): Bool =
     Mux(sel(1), Mux(sel(0), a3, a2), Mux(sel(0), a1, a0))
   def leftShift(x: UInt): UInt = {
-    val s0 = Wire(Vec(32, Bool()))
-    for (i <- 0 until 32) {
-      s0(i) := mux4(
+    val s0 = (0 until 32).map { i =>
+      mux4(
         sh(1, 0),
         x(i),
         if (i >= 1) x(i - 1) else false.B,
@@ -42,9 +40,8 @@ class Alu(implicit p: HamshotParameter) extends Module {
         if (i >= 3) x(i - 3) else false.B,
       )
     }
-    val s1 = Wire(Vec(32, Bool()))
-    for (i <- 0 until 32) {
-      s1(i) := mux4(
+    val s1 = (0 until 32).map { i =>
+      mux4(
         sh(3, 2),
         s0(i),
         if (i >= 4) s0(i - 4) else false.B,
@@ -52,16 +49,13 @@ class Alu(implicit p: HamshotParameter) extends Module {
         if (i >= 12) s0(i - 12) else false.B,
       )
     }
-    dontTouch(s0)
-    dontTouch(s1)
     VecInit((0 until 32).map { i =>
       Mux(sh(4), if (i >= 16) s1(i - 16) else false.B, s1(i))
     }).asUInt
   }
   def rightShift(x: UInt, fill: Bool): UInt = {
-    val s0 = Wire(Vec(32, Bool()))
-    for (i <- 0 until 32) {
-      s0(i) := mux4(
+    val s0 = (0 until 32).map { i =>
+      mux4(
         sh(1, 0),
         x(i),
         if (i < 31) x(i + 1) else fill,
@@ -69,9 +63,8 @@ class Alu(implicit p: HamshotParameter) extends Module {
         if (i < 29) x(i + 3) else fill,
       )
     }
-    val s1 = Wire(Vec(32, Bool()))
-    for (i <- 0 until 32) {
-      s1(i) := mux4(
+    val s1 = (0 until 32).map { i =>
+      mux4(
         sh(3, 2),
         s0(i),
         if (i < 28) s0(i + 4) else fill,
@@ -79,8 +72,6 @@ class Alu(implicit p: HamshotParameter) extends Module {
         if (i < 20) s0(i + 12) else fill,
       )
     }
-    dontTouch(s0)
-    dontTouch(s1)
     VecInit((0 until 32).map { i =>
       Mux(sh(4), if (i < 16) s1(i + 16) else fill, s1(i))
     }).asUInt

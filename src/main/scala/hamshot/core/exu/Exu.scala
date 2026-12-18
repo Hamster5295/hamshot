@@ -212,8 +212,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
         ctrl   := taken
       }
     }
-    val result = Mux(e.info.opClass === OpClass.alu, aluRes, nonAlu)
-    (result, nextPc, ctrl)
+    (nonAlu, nextPc, ctrl)
   }
 
   def updatePredictor(e: ExecuteEntry, taken: Bool, target: UInt): Unit =
@@ -264,10 +263,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   val ctrlTarget0               = controlTarget(e0)
   val ctrlTarget1               = controlTarget(e1)
-  val (result0, nextPc0, ctrl0) =
+  val (nonAlu0, nextPc0, ctrl0) =
     executeSlot(e0, alu0.io.result, branchTaken0, ctrlTarget0)
-  val (result1, nextPc1, ctrl1) =
+  val (nonAlu1, nextPc1, ctrl1) =
     executeSlot(e1, alu1.io.result, branchTaken1, ctrlTarget1)
+  val result0 = Mux(e0.info.opClass === OpClass.alu, alu0.io.result, nonAlu0)
+  val result1 = Mux(e1.info.opClass === OpClass.alu, alu1.io.result, nonAlu1)
 
   val fast0 = !tok0.load && !tok0.store && !tok0.mul && !tok0.div && !tok0.fp
   val fast1 = !tok1.load && !tok1.store && !tok1.mul && !tok1.div && !tok1.fp
@@ -377,9 +378,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
     comp(0).valid  := true.B
     comp(0).idx    := Mux(mduRespTake, mduIdx, fpuIdx)
     comp(0).pd     := asyncPd
-    comp(0).result := Mux(mduRespTake, mdu.io.resp.bits.result, fpuRespResult)
     comp(0).fflags := Mux(fpuRespTake, fpuRespFflags, 0.U)
   }
+  val asyncResult = Mux(mduRespTake, mdu.io.resp.bits.result, fpuRespResult)
+  comp(0).result := Mux(asyncResp, asyncResult, result0)
+  comp(1).result := result1
 
   val loadBypassFire = io.lsuBypassHit && !io.trapValid
   val syncFire       = io.lsuSync.valid && !io.trapValid
