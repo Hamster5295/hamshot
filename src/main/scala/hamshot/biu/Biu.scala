@@ -108,16 +108,47 @@ abstract class Biu(implicit p: HamshotParameter) extends Module {
     reqSent := true.B
   }
 
-  for (i <- 0 until Biu.ClientCount) {
-    io.clients(i).wdata.ready :=
-      active && activeClient === i.U && busWdata.ready
-    io.clients(i).resp.valid :=
-      active && activeClient === i.U && busResp.valid
-    io.clients(i).resp.bits := busResp.bits
+  val cacheEnabled = p.L1Cache.I.Enabled || p.L1Cache.D.Enabled
+  if (cacheEnabled) {
+    // Per-client response registers decouple the external bus response path
+    // from client/cache timing. One response beat per cycle is still kept.
+    val respValid =
+      RegInit(VecInit(Seq.fill(Biu.ClientCount)(false.B)))
+    val respData = RegInit(
+      VecInit(Seq.fill(Biu.ClientCount)(0.U.asTypeOf(new BiuResponse))),
+    )
+
+    for (i <- 0 until Biu.ClientCount) {
+      io.clients(i).wdata.ready :=
+        active && activeClient === i.U && busWdata.ready
+      io.clients(i).resp.valid := respValid(i)
+      io.clients(i).resp.bits  := respData(i)
+      val take = active && activeClient === i.U && busResp.valid &&
+        (!respValid(i) || io.clients(i).resp.ready)
+      when(take) {
+        respValid(i) := true.B
+        respData(i)  := busResp.bits
+      }.elsewhen(respValid(i) && io.clients(i).resp.ready) {
+        respValid(i) := false.B
+      }
+    }
+    busWdata.valid := active && io.clients(activeClient).wdata.valid
+    busWdata.bits  := io.clients(activeClient).wdata.bits
+    busResp.ready  := active &&
+      (!respValid(activeClient) || io.clients(activeClient).resp.ready)
+  } else {
+    // Cacheless builds preserve the original direct response routing.
+    for (i <- 0 until Biu.ClientCount) {
+      io.clients(i).wdata.ready :=
+        active && activeClient === i.U && busWdata.ready
+      io.clients(i).resp.valid :=
+        active && activeClient === i.U && busResp.valid
+      io.clients(i).resp.bits := busResp.bits
+    }
+    busWdata.valid := active && io.clients(activeClient).wdata.valid
+    busWdata.bits  := io.clients(activeClient).wdata.bits
+    busResp.ready  := active && io.clients(activeClient).resp.ready
   }
-  busWdata.valid := active && io.clients(activeClient).wdata.valid
-  busWdata.bits  := io.clients(activeClient).wdata.bits
-  busResp.ready  := active && io.clients(activeClient).resp.ready
 
   when(busResp.fire && busResp.bits.last) {
     active  := false.B

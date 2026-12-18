@@ -11,6 +11,8 @@ import hamshot.core.frontend.BpuBhtUpdate
 import hamshot.core.frontend.BpuRecover
 import hamshot.core.frontend.Frontend
 import hamshot.core.lsu.Lsu
+import hamshot.core.lsu.LsuBase
+import hamshot.core.lsu.LsuPipelined
 import hamshot.core.rob.Completion
 import hamshot.core.rob.RetireEntry
 import hamshot.core.rob.Rob
@@ -59,7 +61,11 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val robUnit  = Module(new Rob)
   val exu      = Module(new Exu)
   val csr      = Module(new CsrFile)
-  val lsu      = Module(new Lsu)
+  val lsu: LsuBase = if (p.L1Cache.D.Enabled) {
+    Module(new LsuPipelined)
+  } else {
+    Module(new Lsu)
+  }
 
   val head   = robUnit.io.head
   val tail   = robUnit.io.tail
@@ -103,10 +109,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val csrReadAddr      = WireDefault(0.U(12.W))
   val mretExec         = WireDefault(false.B)
   val fenceiExec       = WireDefault(false.B)
-
-  val maintBusy     = RegInit(false.B)
-  val maintSent     = RegInit(false.B)
-  val maintIsFencei = RegInit(false.B)
 
   val branchFlushQ         = RegNext(branchFlush, false.B)
   val branchFlushIdxQ      = RegNext(branchFlushIdx)
@@ -161,28 +163,43 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       !asyncResp && !robUnit.io.draining
   val sysExecNow =
     serialAtHead && headEntry.info.opClass === OpClass.system && !asyncResp
-  val mretNow        = sysExecNow && headEntry.info.systemOp === SystemOp.mret
-  val fenceNow       = sysExecNow && headEntry.info.systemOp === SystemOp.fence
-  val fenceiNow      = sysExecNow && headEntry.info.systemOp === SystemOp.fencei
-  val needsMaint     = fenceNow || fenceiNow
-  val maintDonePulse = maintBusy && maintSent && io.cacheMaintDone
-  val sysNopNow      = (sysExecNow && !mretNow && !needsMaint) ||
-    maintDonePulse
+  val mretNow      = sysExecNow && headEntry.info.systemOp === SystemOp.mret
+  val fenceNow     = sysExecNow && headEntry.info.systemOp === SystemOp.fence
+  val fenceiNow    = sysExecNow && headEntry.info.systemOp === SystemOp.fencei
+  val cacheEnabled = p.L1Cache.I.Enabled || p.L1Cache.D.Enabled
+  val sysNopNow    = WireDefault(false.B)
 
-  io.cacheMaint.valid            := maintBusy && !maintSent
-  io.cacheMaint.bits.flushD      := true.B
-  io.cacheMaint.bits.invalidateI := maintIsFencei
-  when(io.cacheMaint.fire) {
-    maintSent := true.B
-  }
-  when(sysExecNow && needsMaint && !maintBusy) {
-    maintBusy     := true.B
-    maintSent     := false.B
-    maintIsFencei := fenceiNow
-  }
-  when(maintDonePulse) {
-    maintBusy := false.B
-    maintSent := false.B
+  if (cacheEnabled) {
+    val maintBusy      = RegInit(false.B)
+    val maintSent      = RegInit(false.B)
+    val maintIsFencei  = RegInit(false.B)
+    val needsMaint     = fenceNow || fenceiNow
+    val maintDonePulse = maintBusy && maintSent && io.cacheMaintDone
+    sysNopNow := (sysExecNow && !mretNow && !needsMaint) ||
+      maintDonePulse
+
+    io.cacheMaint.valid            := maintBusy && !maintSent
+    io.cacheMaint.bits.flushD      := true.B
+    io.cacheMaint.bits.invalidateI := maintIsFencei
+    when(io.cacheMaint.fire) {
+      maintSent := true.B
+    }
+    when(sysExecNow && needsMaint && !maintBusy) {
+      maintBusy     := true.B
+      maintSent     := false.B
+      maintIsFencei := fenceiNow
+    }
+    when(maintDonePulse) {
+      maintBusy := false.B
+      maintSent := false.B
+    }
+  } else {
+    // With no cache instantiated fence/fence.i keep their original immediate
+    // serialized completion and do not pay a maintenance handshake.
+    sysNopNow                      := sysExecNow && !mretNow
+    io.cacheMaint.valid            := false.B
+    io.cacheMaint.bits.flushD      := false.B
+    io.cacheMaint.bits.invalidateI := false.B
   }
 
   val csrDeliver = csrPending && !robUnit.io.draining
