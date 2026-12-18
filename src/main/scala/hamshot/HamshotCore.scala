@@ -30,10 +30,12 @@ class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
   val sim        = if (p.Sim) Some(Output(new SimPort)) else None
 
   // Cache maintenance handshake and observation inputs supplied by the memory subsystem.
-  val cacheMaint     = Decoupled(new CacheMaintenanceReq)
-  val cacheMaintDone = Input(Bool())
-  val icacheStats    = Input(new CacheStats)
-  val dcacheStats    = Input(new CacheStats)
+  val cacheMaint       = Decoupled(new CacheMaintenanceReq)
+  val cacheMaintDone   = Input(Bool())
+  val icacheStats      = Input(new CacheStats)
+  val dcacheStats      = Input(new CacheStats)
+  val ifetchFlush      = Output(Bool())
+  val ifetchFlushReady = Input(Bool())
 }
 
 /**
@@ -445,6 +447,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   // --- FRONTEND module wiring ---
   io.imem <> frontend.io.imem
+  frontend.io.l1FlushReady      := io.ifetchFlushReady
+  io.ifetchFlush                := frontend.io.l1Flush
   frontend.io.issueSpace        := robUnit.io.issueSpace
   frontend.io.storeSpace        := lsu.io.storeSpace
   frontend.io.fencePc           := fencePcQ

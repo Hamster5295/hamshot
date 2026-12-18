@@ -30,6 +30,8 @@ class Hamshot(implicit p: HamshotParameter) extends Module {
 
   core.io.imem <> mem.io.imem
   core.io.dmem <> mem.io.dmem
+  mem.io.ifetchFlush       := core.io.ifetchFlush
+  core.io.ifetchFlushReady := mem.io.ifetchFlushReady
   core.io.cacheMaint <> mem.io.maint
   core.io.cacheMaintDone := mem.io.maintDone
   core.io.icacheStats    := mem.io.iStats

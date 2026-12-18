@@ -13,6 +13,8 @@ class L1ICacheIO(implicit p: HamshotParameter) extends Bundle {
   val biu        = new BiuClient
   val prefetch   = Flipped(Decoupled(new CachePrefetchReq))
   val invalidate = Input(Bool())
+  val flush      = Input(Bool())
+  val flushReady = Output(Bool())
   val idle       = Output(Bool())
   val stats      = Output(new CacheStats)
 }
@@ -60,7 +62,61 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     VecInit(Seq.fill(sets)(0.U(wayW.W))),
   )
 
-  private val respQ = Module(new Queue(new FetchResp, 4, flow = true))
+  // Small direct-mapped register L0 word buffer. It is filled from normal
+  // cache responses and can answer hits one cycle after request acceptance,
+  // while the main L1 remains a 2-cycle BRAM pipeline.
+  private val l0Entries = 32
+  private val l0IdxW    = log2Ceil(l0Entries)
+  private val l0TagW    = 32 - 3 - l0IdxW
+  private val l0Valid   = RegInit(VecInit(Seq.fill(l0Entries)(false.B)))
+  private val l0Tag     = Mem(l0Entries, UInt(l0TagW.W))
+  private val l0Data    = Mem(l0Entries, UInt(64.W))
+
+  private def l0Index(addr: UInt): UInt =
+    addr(3 + l0IdxW - 1, 3)
+  private def l0TagOf(addr: UInt): UInt =
+    addr(31, 3 + l0IdxW)
+
+  // Fall-through response FIFO with synchronous flush. A hit response can be
+  // consumed in the same cycle it is produced, and redirects discard all
+  // stale responses so the new target stream can start immediately.
+  private val respEntries = Reg(Vec(4, new FetchResp))
+  private val respHead    = RegInit(0.U(2.W))
+  private val respTail    = RegInit(0.U(2.W))
+  private val respStored  = RegInit(0.U(3.W))
+  private val respEnq     = Wire(new DecoupledIO(new FetchResp))
+  private val respDeq     = Wire(new DecoupledIO(new FetchResp))
+  respEnq.valid := false.B
+  respEnq.bits  := 0.U.asTypeOf(new FetchResp)
+  respDeq.valid := respStored =/= 0.U || respEnq.valid
+  respDeq.bits  := Mux(
+    respStored =/= 0.U,
+    respEntries(respHead),
+    respEnq.bits,
+  )
+  respEnq.ready := respStored < 4.U || (respDeq.valid && respDeq.ready)
+  private val respEnqFire = respEnq.valid && respEnq.ready
+  private val respDeqFire = respDeq.valid && respDeq.ready
+  when(io.flush) {
+    respHead   := 0.U
+    respTail   := 0.U
+    respStored := 0.U
+  }.elsewhen(respEnqFire && respDeqFire) {
+    when(respStored === 0.U) {
+      // Pure flow-through: the response is consumed without being stored.
+    }.otherwise {
+      respEntries(respTail) := respEnq.bits
+      respTail              := respTail + 1.U
+      respHead              := respHead + 1.U
+    }
+  }.elsewhen(respEnqFire) {
+    respEntries(respTail) := respEnq.bits
+    respTail              := respTail + 1.U
+    respStored            := respStored + 1.U
+  }.elsewhen(respDeqFire) {
+    respHead   := respHead + 1.U
+    respStored := respStored - 1.U
+  }
 
   // Input request register stage and lookup result stage.
   private val s0Valid    = RegInit(false.B)
@@ -84,6 +140,7 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val missActive   = RegInit(false.B)
   private val missState    = RegInit(mReq)
   private val missPrefetch = RegInit(false.B)
+  private val missDiscard  = RegInit(false.B)
   private val missAddr     = RegInit(0.U(32.W))
   private val missSet      = RegInit(0.U(idxW.W))
   private val missTag      = RegInit(0.U(tagBits.W))
@@ -125,6 +182,15 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     rr(candSet),
   )
 
+  io.flushReady := !io.invalidate
+  private val l0ReqIdx = l0Index(s0Addr)
+  private val l0ReqTag = l0TagOf(s0Addr)
+  private val l0Hit    = s0Valid && l0Valid(l0ReqIdx) &&
+    l0Tag(l0ReqIdx) === l0ReqTag
+  private val l0FastEligible = s0Valid && !s0Prefetch && l0Hit &&
+    !s1Valid && !missActive
+  private val l0FastFire = l0FastEligible && respEnq.ready
+
   private val dataRead = Wire(Vec(ways, UInt(64.W)))
   private val hitData  = dataRead(s1Way)
 
@@ -132,25 +198,31 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     missActive && missState === mFill && beatIdx === (lineWords - 1).U
   private val hitWantsResp  = s1Valid && s1Hit && !s1Prefetch
   private val missWantsResp =
-    missLastBeat && io.biu.resp.valid && !missPrefetch
+    missLastBeat && io.biu.resp.valid && !missPrefetch && !missDiscard
 
   private val stageHitDone = s1Valid && s1Hit &&
-    (s1Prefetch || respQ.io.enq.ready)
-  private val stageHold   = s1Valid && s1Hit && !stageHitDone
-  private val s1MissStart = s1Valid && !s1Hit && !missActive
-  private val s1CanTake   = !s1Valid || stageHitDone
-  private val s0Advance   = s0Valid && !missActive && !s1MissStart && s1CanTake
-  private val canAccept   = (!s0Valid || s0Advance) && !missActive
+    (s1Prefetch || respEnq.ready)
+  private val stageHold      = s1Valid && s1Hit && !stageHitDone
+  private val s1MissStartRaw = s1Valid && !s1Hit && !missActive
+  private val s1MissStart    = s1MissStartRaw && !io.flush
+  private val s1CanTake      = !s1Valid || stageHitDone
+  private val s0Advance      =
+    s0Valid && !l0FastEligible && !missActive && !s1MissStartRaw &&
+      s1CanTake && !io.flush
+  private val s0WillFree  = !s0Valid || s0Advance || l0FastFire
+  private val l0FastStall = l0FastEligible && !respEnq.ready
+  private val canAccept   = !missActive &&
+    (io.flush || (s0WillFree && !l0FastStall))
 
   io.imem.req.ready := canAccept
   io.prefetch.ready := canAccept && !io.imem.req.valid
 
-  private val acceptDemand   = io.imem.req.fire
-  private val acceptPrefetch =
-    !io.imem.req.valid && io.prefetch.valid && canAccept
-  private val s0Load             = acceptDemand || acceptPrefetch
-  private val acceptPrefetchFlag = !acceptDemand && acceptPrefetch
-  private val acceptAddr         = Mux(
+  private val acceptDemand       = io.imem.req.fire
+  private val acceptPrefetchFlag =
+    !io.imem.req.valid && io.prefetch.valid
+  private val s0Load =
+    canAccept && (io.imem.req.valid || io.prefetch.valid)
+  private val acceptAddr = Mux(
     acceptDemand,
     io.imem.req.bits.addr,
     io.prefetch.bits.addr,
@@ -176,19 +248,40 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   )
   private val missFinalFault = fillFault || io.biu.resp.bits.fault
 
-  respQ.io.enq.valid      := hitWantsResp || missWantsResp
-  respQ.io.enq.bits.inst  := Mux(missWantsResp, missFinalData, hitData)
-  respQ.io.enq.bits.fault := Mux(
+  respEnq.valid     := hitWantsResp || missWantsResp || l0FastEligible
+  respEnq.bits.inst := Mux(
+    missWantsResp,
+    missFinalData,
+    Mux(l0FastEligible, l0Data(l0ReqIdx), hitData),
+  )
+  respEnq.bits.fault := Mux(
     missWantsResp,
     missFinalFault,
     false.B,
   )
 
-  io.imem.resp.valid := respQ.io.deq.valid
-  io.imem.resp.bits  := respQ.io.deq.bits
-  respQ.io.deq.ready := io.imem.resp.ready
+  // Fill the L0 word buffer from cache responses and prefetch hits.
+  private val l0FillHit  = hitWantsResp && respEnq.ready && !io.flush
+  private val l0FillMiss =
+    missWantsResp && respEnq.ready && !missFinalFault
+  private val l0FillPref  = s1Valid && s1Hit && s1Prefetch
+  private val l0FillValid = l0FillHit || l0FillMiss || l0FillPref
+  private val l0FillAddr  =
+    Mux(l0FillMiss, missAddr, s1Addr)
+  private val l0FillData =
+    Mux(l0FillMiss, missFinalData, hitData)
+  when(l0FillValid) {
+    l0Valid(l0Index(l0FillAddr)) := true.B
+    l0Tag(l0Index(l0FillAddr))   := l0TagOf(l0FillAddr)
+    l0Data(l0Index(l0FillAddr))  := l0FillData
+  }
 
-  io.stats.hit  := s1Valid && s1Fresh && !s1Prefetch && s1Hit
+  io.imem.resp.valid := respDeq.valid
+  io.imem.resp.bits  := respDeq.bits
+  respDeq.ready      := io.imem.resp.ready
+
+  io.stats.hit := (s1Valid && s1Fresh && !s1Prefetch && s1Hit) ||
+    l0FastFire
   io.stats.miss := s1Valid && s1Fresh && !s1Prefetch && !s1Hit
 
   // Bus request/response wiring for the refill state machine.
@@ -201,36 +294,49 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
 
   private val fillLast      = beatIdx === (lineWords - 1).U
   private val fillCanFinish =
-    !fillLast || missPrefetch || respQ.io.enq.ready
+    !fillLast || missPrefetch || missDiscard || respEnq.ready
   io.biu.resp.ready := missActive && missState === mFill && fillCanFinish
 
   // Input register stage.
-  when(s0Load) {
-    s0Valid    := true.B
-    s0Prefetch := acceptPrefetchFlag
-    s0Addr     := acceptAddr
-  }.elsewhen(s0Advance) {
-    s0Valid := false.B
+  when(io.flush) {
+    s0Valid := s0Load
+    when(s0Load) {
+      s0Prefetch := acceptPrefetchFlag
+      s0Addr     := acceptAddr
+    }
+  }.otherwise {
+    when(s0Load) {
+      s0Valid    := true.B
+      s0Prefetch := acceptPrefetchFlag
+      s0Addr     := acceptAddr
+    }.elsewhen(s0Advance || l0FastFire) {
+      s0Valid := false.B
+    }
   }
 
   // Lookup-result stage and miss state updates.
-  when(s0Advance) {
-    s1Valid    := true.B
-    s1Fresh    := true.B
-    s1Prefetch := s0Prefetch
-    s1Addr     := s0Addr
-    s1Hit      := candHit
-    s1Way      := candWay
-    s1Set      := candSet
-    s1Tag      := candTag
-    s1Word     := candWord
-    s1Victim   := candVictim
+  when(io.flush) {
+    s1Valid := false.B
+    s1Fresh := false.B
   }.otherwise {
-    when(s1Valid && s1Fresh) {
-      s1Fresh := false.B
-    }
-    when(stageHitDone || s1MissStart) {
-      s1Valid := false.B
+    when(s0Advance) {
+      s1Valid    := true.B
+      s1Fresh    := true.B
+      s1Prefetch := s0Prefetch
+      s1Addr     := s0Addr
+      s1Hit      := candHit
+      s1Way      := candWay
+      s1Set      := candSet
+      s1Tag      := candTag
+      s1Word     := candWord
+      s1Victim   := candVictim
+    }.otherwise {
+      when(s1Valid && s1Fresh) {
+        s1Fresh := false.B
+      }
+      when(stageHitDone || s1MissStart) {
+        s1Valid := false.B
+      }
     }
   }
 
@@ -251,6 +357,7 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     beatIdx      := 0.U
     fillFault    := false.B
     missData     := 0.U
+    missDiscard  := false.B
     for (w <- 0 until ways) {
       when(s1Victim === w.U) {
         valid(w)(s1Set) := false.B
@@ -291,25 +398,38 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
         }
         rr(missSet) := (missVictim + 1.U)(wayW - 1, 0)
       }
-      missActive := false.B
-      missState  := mReq
-      beatIdx    := 0.U
+      missActive  := false.B
+      missState   := mReq
+      beatIdx     := 0.U
+      missDiscard := false.B
     }.otherwise {
       beatIdx := beatIdx + 1.U
     }
+  }
+
+  when(io.flush && missActive) {
+    // Keep the refill running to warm the cache, but drop its response: the
+    // fetch unit has reset its metadata and will only accept the new stream.
+    missDiscard :=
+      !(missState === mFill && io.biu.resp.fire &&
+        fillLast)
   }
 
   when(io.invalidate) {
     for (w <- 0 until ways; s <- 0 until sets) {
       valid(w)(s) := false.B
     }
-    s0Valid    := false.B
-    s1Valid    := false.B
-    s1Fresh    := false.B
-    missActive := false.B
-    missState  := mReq
-    beatIdx    := 0.U
+    for (i <- 0 until l0Entries) {
+      l0Valid(i) := false.B
+    }
+    s0Valid     := false.B
+    s1Valid     := false.B
+    s1Fresh     := false.B
+    missActive  := false.B
+    missState   := mReq
+    beatIdx     := 0.U
+    missDiscard := false.B
   }
 
-  io.idle := !s0Valid && !s1Valid && !missActive && !respQ.io.deq.valid
+  io.idle := !s0Valid && !s1Valid && !missActive && respStored === 0.U
 }

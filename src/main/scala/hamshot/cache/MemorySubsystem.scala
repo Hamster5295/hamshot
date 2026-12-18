@@ -15,13 +15,15 @@ import hamshot.biu.BiuRequest
 import hamshot.biu.BiuWriteData
 
 class MemorySubsystemIO(implicit p: HamshotParameter) extends Bundle {
-  val imem      = Flipped(new FetchPort)
-  val dmem      = Flipped(new DataPort)
-  val biu       = Vec(Biu.ClientCount, new BiuClient)
-  val maint     = Flipped(Decoupled(new CacheMaintenanceReq))
-  val maintDone = Output(Bool())
-  val iStats    = Output(new CacheStats)
-  val dStats    = Output(new CacheStats)
+  val imem             = Flipped(new FetchPort)
+  val dmem             = Flipped(new DataPort)
+  val biu              = Vec(Biu.ClientCount, new BiuClient)
+  val maint            = Flipped(Decoupled(new CacheMaintenanceReq))
+  val maintDone        = Output(Bool())
+  val iStats           = Output(new CacheStats)
+  val dStats           = Output(new CacheStats)
+  val ifetchFlush      = Input(Bool())
+  val ifetchFlushReady = Output(Bool())
 }
 
 /**
@@ -81,7 +83,7 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   pma.io.dWrite := io.dmem.req.bits.write
 
   private val iAllowed   = pma.io.iExec
-  private val iCacheable = iAllowed && pma.io.iCacheable && iCacheOn.B
+  private val iCacheable = pma.io.iCacheable && iCacheOn.B
   private val dAllowed   = pma.io.dAllowed
   private val dCacheable = dAllowed && pma.io.dCacheable && dCacheOn.B
 
@@ -114,6 +116,12 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   private val dcacheIdle      = WireDefault(true.B)
   private val dcacheFlushDone = WireDefault(true.B)
   private val icacheIdle      = WireDefault(true.B)
+  private val iFlushReady     = WireDefault(false.B)
+  private val iFlushAccept    = WireDefault(false.B)
+  private val uPending        = WireDefault(false.B)
+  io.ifetchFlushReady :=
+    iCacheOn.B && iFlushReady && !maintBlock && !ufetch.io.busy && !uPending
+  iFlushAccept := io.ifetchFlush && io.ifetchFlushReady
   dcache.foreach { c =>
     c.io.flushReq           := mState === mFlushD
     dcacheIdle              := c.io.idle
@@ -123,6 +131,8 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   }
   icache.foreach { c =>
     c.io.invalidate         := mState === mInvalidateI
+    c.io.flush              := iFlushAccept
+    iFlushReady             := c.io.flushReady
     icacheIdle              := c.io.idle
     c.io.prefetch.valid     := false.B
     c.io.prefetch.bits.addr := 0.U
@@ -145,8 +155,8 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   dOutstanding := 0.U
 
   // Instruction path routing.
-  private val iSlowActive = ufetch.io.busy
-  private val iSlowCanRun = !maintBlock && !ufetch.io.busy &&
+  private val iSlowActive = WireDefault(ufetch.io.busy)
+  private val iSlowCanRun = !maintBlock && !ufetch.io.busy && !uPending &&
     iOutstanding === 0.U && icacheIdle
 
   private val icReqValid = io.imem.req.valid && iCacheable &&
@@ -160,21 +170,54 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
     icRespBits           := c.io.imem.resp.bits
   }
 
-  ufetch.io.req.valid := io.imem.req.valid && !iCacheable && iSlowCanRun
-  ufetch.io.req.bits  := io.imem.req.bits
-  ufetch.io.reqFault  := !iAllowed
-
-  io.imem.req.ready := Mux(
-    iCacheable,
-    icReqReady && !maintBlock && !iSlowActive,
-    ufetch.io.req.ready && iSlowCanRun,
-  )
+  if (iCacheOn) {
+    // Registered uncached-fetch request breaks the long combinational path
+    // from the core's redirect target through PMA decode into ufetch.
+    val uReqValid  = RegInit(false.B)
+    val uReqBits   = RegInit(0.U.asTypeOf(new FetchReq))
+    val uReqFault  = RegInit(false.B)
+    val uCanAccept = !maintBlock && !ufetch.io.busy && !uReqValid &&
+      iOutstanding === 0.U && icacheIdle
+    when(uCanAccept) {
+      uReqValid := io.imem.req.valid && !iCacheable
+      uReqBits  := io.imem.req.bits
+      uReqFault := !iAllowed
+    }
+    uPending            := uReqValid
+    iSlowActive         := ufetch.io.busy || uReqValid
+    ufetch.io.req.valid := uReqValid && !ufetch.io.busy &&
+      iOutstanding === 0.U && icacheIdle
+    ufetch.io.req.bits := uReqBits
+    ufetch.io.reqFault := uReqFault
+    when(ufetch.io.req.valid && ufetch.io.req.ready) {
+      uReqValid := false.B
+    }
+    io.imem.req.ready := Mux(
+      iCacheable,
+      icReqReady && !maintBlock && !iSlowActive,
+      uCanAccept,
+    )
+  } else {
+    iSlowActive         := ufetch.io.busy
+    ufetch.io.req.valid := io.imem.req.valid && !iCacheable && iSlowCanRun
+    ufetch.io.req.bits  := io.imem.req.bits
+    ufetch.io.reqFault  := !iAllowed
+    io.imem.req.ready   := Mux(
+      iCacheable,
+      icReqReady && !maintBlock && !iSlowActive,
+      ufetch.io.req.ready && iSlowCanRun,
+    )
+  }
 
   private val iCacheReqFire  = icReqValid && icReqReady
   private val iCacheRespFire = icRespValid && icRespReady
   if (iCacheOn) {
     val iOutstandingReg = RegInit(0.U(4.W))
-    when(iCacheReqFire || iCacheRespFire) {
+    when(iFlushAccept) {
+      // A cache flush discards every in-flight response; only a request
+      // accepted in the redirect cycle remains outstanding.
+      iOutstandingReg := iCacheReqFire.asUInt
+    }.elsewhen(iCacheReqFire || iCacheRespFire) {
       iOutstandingReg :=
         iOutstandingReg + iCacheReqFire.asUInt - iCacheRespFire.asUInt
     }
@@ -255,7 +298,8 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
       }
     }
     is(mWaitI) {
-      when(icacheIdle && !ufetch.io.busy && iOutstanding === 0.U) {
+      when(icacheIdle && !ufetch.io.busy && !uPending &&
+        iOutstanding === 0.U) {
         mState := mInvalidateI
       }
     }

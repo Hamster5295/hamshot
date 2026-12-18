@@ -68,6 +68,8 @@ class FetchUnitIO(implicit p: HamshotParameter) extends Bundle {
   val bpuRasCheckpoint = Input(
     Vec(2, UInt(p.Branch.RetAddrStack.PtrWidth.W)),
   )
+  val l1Flush      = Output(Bool())
+  val l1FlushReady = Input(Bool())
 }
 
 /**
@@ -390,13 +392,18 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     firstLen + secondLen,
     Mux(pop0Seq, firstLen, 0.U(4.W)),
   )
-  val popHalf    = popBytesSeq >> 1
+  val popHalf = popBytesSeq >> 1
+  // Compute the three sequential PCs with independent adders so the +2/+4
+  // offsets do not sit behind the pop-length adder's carry chain.
   val seqPc      = (streamPc + popBytesSeq)(31, 0)
-  val seqPcPlus2 = (seqPc + 2.U)(31, 0)
-  val seqPcPlus4 = (seqPc + 4.U)(31, 0)
+  val seqPcPlus2 = (streamPc + (popBytesSeq + 2.U)(3, 0))(31, 0)
+  val seqPcPlus4 = (streamPc + (popBytesSeq + 4.U)(3, 0))(31, 0)
 
-  val flush      = io.redirect.valid || predRedirect
-  val redirectPc =
+  val flush   = io.redirect.valid || predRedirect
+  val cacheOn = p.L1Cache.I.Enabled
+  io.l1Flush := flush
+  val flushGranted = cacheOn.B && flush && io.l1FlushReady
+  val redirectPc   =
     Mux(io.redirect.valid, io.redirect.bits.pc, predRedirectTarget)
   val redirectAligned     = Cat(redirectPc(31, 3), 0.U(3.W))
   val externalAlignedNext =
@@ -404,12 +411,12 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val redirectAlignedNext =
     Mux(io.redirect.valid, externalAlignedNext, predRedirectAlignedNext)
   val redirectSkip = Cat(0.U(1.W), redirectPc(2, 1))
-  val metaHasSpace = metaCount < 4.U || respFire
-  val reqAddr      = Mux(flush, redirectAligned, nextReqAddr)
-  val reqSkip      = Mux(flush, redirectSkip, nextReqSkip)
-  val reqPossible  = metaHasSpace &&
+  val metaHasSpace =
+    flushGranted || metaCount < 4.U || io.imem.resp.valid
+  val reqAddr     = Mux(flush, redirectAligned, nextReqAddr)
+  val reqSkip     = Mux(flush, redirectSkip, nextReqSkip)
+  val reqPossible = metaHasSpace &&
     (flush || (!haltFetch && projectedHalfwords <= 16.U))
-  val reqNextAddr = Mux(flush, redirectAlignedNext, (nextReqAddr + 8.U)(31, 0))
   io.imem.req.valid     := reqPossible
   io.imem.req.bits.addr := reqAddr
   val reqFire     = reqPossible && io.imem.req.ready
@@ -433,31 +440,61 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   }
 
   // Metadata FIFO and halfword FIFO updates.
-  when(reqFire) {
-    metaTail    := (metaTail + 1.U)(1, 0)
-    nextReqAddr := reqNextAddr
-    nextReqSkip := 0.U
-  }
-  when(respFire) {
-    metaHead := (metaHead + 1.U)(1, 0)
-  }
-  metaCount := metaCount - respFire.asUInt + reqFire.asUInt
-
-  for (i <- 0 until 4) {
-    when(flush) {
-      metaEntries(i).stale := true.B
+  if (cacheOn) {
+    when(flushGranted) {
+      metaHead  := 0.U
+      metaTail  := Mux(reqFire, 1.U(2.W), 0.U)
+      metaCount := Mux(reqFire, 1.U(3.W), 0.U)
+      for (i <- 0 until 4) {
+        metaEntries(i).stale := true.B
+      }
+      when(reqFire) {
+        metaEntries(0).stale := false.B
+        metaEntries(0).skip  := reqSkip
+      }
+    }.otherwise {
+      when(reqFire) {
+        metaTail := (metaTail + 1.U)(1, 0)
+      }
+      when(respFire) {
+        metaHead := (metaHead + 1.U)(1, 0)
+      }
+      metaCount := metaCount - respFire.asUInt + reqFire.asUInt
+      for (i <- 0 until 4) {
+        when(flush) {
+          metaEntries(i).stale := true.B
+        }
+        when(reqFire && metaTail === i.U) {
+          metaEntries(i).stale := false.B
+          metaEntries(i).skip  := reqSkip
+        }
+      }
     }
-    when(reqFire && metaTail === i.U) {
-      metaEntries(i).stale := false.B
-      metaEntries(i).skip  := reqSkip
+  } else {
+    when(reqFire) {
+      metaTail := (metaTail + 1.U)(1, 0)
+    }
+    when(respFire) {
+      metaHead := (metaHead + 1.U)(1, 0)
+    }
+    metaCount := metaCount - respFire.asUInt + reqFire.asUInt
+    for (i <- 0 until 4) {
+      when(flush) {
+        metaEntries(i).stale := true.B
+      }
+      when(reqFire && metaTail === i.U) {
+        metaEntries(i).stale := false.B
+        metaEntries(i).skip  := reqSkip
+      }
     }
   }
 
-  val flushReqFire     = metaHasSpace && io.imem.req.ready
+  // In a redirect cycle reqPossible reduces to metaHasSpace, so reqFire is
+  // the same as a flush-only fire decision.
   val redirectNextAddr =
-    Mux(flushReqFire, redirectAlignedNext, redirectAligned)
-  val redirectNextSkip    = Mux(flushReqFire, 0.U(3.W), redirectSkip)
-  val redirectOutstanding = Mux(flushReqFire, 1.U(3.W), 0.U(3.W))
+    Mux(reqFire, redirectAlignedNext, redirectAligned)
+  val redirectNextSkip    = Mux(reqFire, 0.U(3.W), redirectSkip)
+  val redirectOutstanding = Mux(reqFire, 1.U(3.W), 0.U(3.W))
 
   val nextStreamPc = Mux(
     io.redirect.valid,
@@ -495,6 +532,10 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     hwTail          := (hwTail + addCount)(3, 0)
     hwCount         := nextHwCount
     liveOutstanding := liveOutstanding + reqFire.asUInt - respCurrent.asUInt
+    when(reqFire) {
+      nextReqAddr := (nextReqAddr + 8.U)(31, 0)
+      nextReqSkip := 0.U
+    }
     when(respAppend && io.imem.resp.bits.fault) {
       haltFetch := true.B
     }

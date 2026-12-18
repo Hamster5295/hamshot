@@ -45,6 +45,8 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
 
   val stallFetchEmpty = Output(Bool())
   val stallRobFull    = Output(Bool())
+  val l1Flush         = Output(Bool())
+  val l1FlushReady    = Input(Bool())
 }
 
 class FrontendSlot(implicit p: HamshotParameter) extends Bundle {
@@ -74,6 +76,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   bpu.io.fetchUpdate         := fetchUnit.io.bpuFetchUpdate
   bpu.io.recover             := io.bpuRecover
   io.imem <> fetchUnit.io.imem
+  fetchUnit.io.l1FlushReady := io.l1FlushReady
+  io.l1Flush                := fetchUnit.io.l1Flush
 
   def usesFpState(info: DecodeInfo): Bool =
     info.opClass === OpClass.fp || info.writeFpRd ||
