@@ -5,12 +5,14 @@ import chisel3.util._
 import hamshot.HamshotParameter
 
 class RenameIO(implicit p: HamshotParameter) extends Bundle {
-  val alloc      = Input(Vec(2, Valid(new DispatchEntry)))
-  val tail       = Input(UInt(RobConfig.IdxWidth.W))
-  val token      = Output(Vec(2, new IssueToken))
-  val record     = Output(Vec(2, new RenameRecord))
-  val retire     = Input(Vec(2, Valid(new RenameRecord)))
-  val undo       = Input(Vec(4, Valid(new RenameRecord)))
+  val alloc   = Input(Vec(2, Valid(new DispatchEntry)))
+  val tail    = Input(UInt(RobConfig.IdxWidth.W))
+  val token   = Output(Vec(2, new IssueToken))
+  val waitSrc = Output(Vec(2, Vec(if (p.ExtF) 3 else 2, UInt(p.PhysWidth.W))))
+  val rawDep  = Output(Vec(2, Vec(if (p.ExtF) 3 else 2, Bool())))
+  val record  = Output(Vec(2, new RenameRecord))
+  val retire  = Input(Vec(2, Valid(new RenameRecord)))
+  val undo    = Input(Vec(4, Valid(new RenameRecord)))
   val recovering = Input(Bool())
   val trapValid  = Input(Bool())
 }
@@ -31,6 +33,10 @@ class Rename(implicit p: HamshotParameter) extends Module {
   val ratWrValid                 = Wire(Vec(4, Bool()))
   val ratWrAddr                  = Wire(Vec(4, UInt(p.ArchWidth.W)))
   val ratWrData                  = Wire(Vec(4, UInt(p.PhysWidth.W)))
+  val d0                         = io.alloc(0).bits.info
+  val dst0                       = arch(d0.rd, d0.writeFpRd)
+  val writes0                    = io.alloc(0).valid && !io.alloc(0).bits.exc &&
+    (d0.writeRd || d0.writeFpRd) && dst0 =/= 0.U
   for (i <- 0 until 2) {
     val a      = io.alloc(i)
     val d      = a.bits.info
@@ -56,6 +62,19 @@ class Rename(implicit p: HamshotParameter) extends Module {
     t.src(1) :=
       Mux(d.useRs2 || d.useFpRs2, lookup(arch(d.rs2, d.useFpRs2)), 0.U)
     if (p.ExtF) t.src(2) := Mux(d.useFpRs3, lookup(arch(d.rs3, true.B)), 0.U)
+    // Sources of slot 1 used for dependency checking avoid the slot-0 grant
+    // mux: a same-pair RAW is known from typed architectural indices, while
+    // older-map sources come directly from the registered RAT.
+    val srcInfo = Seq(
+      (d.useRs1 || d.useFpRs1, arch(d.rs1, d.useFpRs1)),
+      (d.useRs2 || d.useFpRs2, arch(d.rs2, d.useFpRs2)),
+    ) ++ (if (p.ExtF) Seq((d.useFpRs3, arch(d.rs3, true.B))) else Nil)
+    for (j <- 0 until (if (p.ExtF) 3 else 2)) {
+      val (use, sArch) = srcInfo(j)
+      io.waitSrc(i)(j) := Mux(use, rat(sArch), 0.U)
+      io.rawDep(i)(j)  :=
+        (if (i == 1) writes0 && use && sArch === dst0 else false.B)
+    }
     val u = io.undo(i)
     ratWrValid(i) := Mux(
       io.recovering,

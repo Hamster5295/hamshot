@@ -129,9 +129,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mulS1Op     = RegInit(0.U(3.W))
   val mulHead     = mulPending(0)
   val mulComplete = mulHead.valid && !io.lsuCompBusy
-  val mulNeedPop  =
-    mulPending(1).valid || mulPending(0).valid
-  val mulSpace    = !mulNeedPop || mulComplete
+  // Reserve space using only the registered queue occupancy. Letting the
+  // current LSU completion combinationally free a slot would feed the L1D
+  // response state into execute-stage hold and the next memory request.
+  val mulSpace    = !(mulPending(0).valid && mulPending(1).valid)
   val bypassV     = RegInit(false.B)
   val bypassIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
   val bypassPd    = RegInit(0.U(p.PhysWidth.W))
@@ -305,7 +306,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val s0Fp       = stageValid0 && tok0.fp
   val s1Load     = stageValid1 && tok1.load
   val s1Store    = stageValid1 && tok1.store
-  val lsuOnSlot1 = s1Load || s1Store
+  // The operand/address mux only depends on the registered active tokens;
+  // kill comparison is kept on the valid path so it cannot feed the AGU/MMU.
+  val slot0Mem   = activeValid(0) && (tok0.load || tok0.store)
+  val slot1Mem   = activeValid(1) && (tok1.load || tok1.store)
+  val lsuOnSlot1 = !slot0Mem && slot1Mem
 
   def mispredict(e: ExecuteEntry, taken: Bool): Bool = {
     val isBr          = e.info.opClass === OpClass.branch
@@ -353,7 +358,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   }
   val fpuReqFire = fpStart && fpuReqReady
 
-  val activeMem    = s0Load || s0Store || lsuOnSlot1
+  val activeMem    = s0Load || s0Store || s1Load || s1Store
   val activeMemIdx = Mux(lsuOnSlot1, issIdx1, issIdx0)
   val activeMemPd  = Mux(lsuOnSlot1, issPd1, issPd0)
   val memSrc1Val   = Mux(lsuOnSlot1, e1.src1Val, e0.src1Val)

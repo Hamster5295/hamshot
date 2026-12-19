@@ -385,29 +385,23 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   io.bpuFetchUpdate(1).bits.isBranch := true.B
   io.bpuFetchUpdate(1).bits.taken    := pred1Taken
 
-  val predRedirect0      = pred0Taken
-  val predRedirect1      = pred1Taken
-  val predRedirect       = predRedirect0 || predRedirect1
-  val predRedirectTarget = Mux(
-    predRedirect0,
-    pred0.target,
-    pred1.target,
+  // Speculative fetch redirect only needs to know which instructions will be
+  // presented and whether they fit. Faulting instructions are still enqueued
+  // with their fault and will trap in order; speculative fetches after the
+  // redirect are discarded by that trap. Removing the fault-select muxes and
+  // serial enq0 path shortens the response-to-redirect cone.
+  val predRedirect = haveFirst && enqSpace0 && (
+    pred0.taken ||
+      (haveSecond && enqSpace1 && pred1.taken)
   )
-  val predRedirectPlus2 = Mux(
-    predRedirect0,
-    pred0.targetPlus2,
-    pred1.targetPlus2,
-  )
-  val predRedirectPlus4 = Mux(
-    predRedirect0,
-    pred0.targetPlus4,
-    pred1.targetPlus4,
-  )
-  val predRedirectAlignedNext = Mux(
-    predRedirect0,
-    pred0.targetAlignedNext,
-    pred1.targetAlignedNext,
-  )
+  val pred0Wins          = pred0.taken
+  val predRedirectTarget = Mux(pred0Wins, pred0.target, pred1.target)
+  val predRedirectPlus2  =
+    Mux(pred0Wins, pred0.targetPlus2, pred1.targetPlus2)
+  val predRedirectPlus4 =
+    Mux(pred0Wins, pred0.targetPlus4, pred1.targetPlus4)
+  val predRedirectAlignedNext =
+    Mux(pred0Wins, pred0.targetAlignedNext, pred1.targetAlignedNext)
   // Sequential PC candidates can be computed without the TAGE result or the
   // redirect select: redirect paths override them when either is active.
   val pop0Seq      = enq0
@@ -419,11 +413,17 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     Mux(pop0Seq, firstLen, 0.U(4.W)),
   )
   val popHalf = popBytesSeq >> 1
-  // Compute the three sequential PCs with independent adders so the +2/+4
-  // offsets do not sit behind the pop-length adder's carry chain.
-  val seqPc      = (streamPc + popBytesSeq)(31, 0)
-  val seqPcPlus2 = (streamPc + (popBytesSeq + 2.U)(3, 0))(31, 0)
-  val seqPcPlus4 = (streamPc + (popBytesSeq + 4.U)(3, 0))(31, 0)
+  // The response-valid path can arrive late. Precompute all possible
+  // sequential PC offsets from the registered stream PC, then select with the
+  // short pop-length result instead of putting a 32-bit carry chain behind it.
+  val pcOffset = (0 to 6).map(i => (streamPc + (2 * i).U)(31, 0))
+  def seqPcFor(extra: Int): UInt = {
+    val choices = (0 to 4).map(i => (2 * i).U(4.W) -> pcOffset(i + extra / 2))
+    MuxLookup(popBytesSeq, pcOffset(extra / 2))(choices)
+  }
+  val seqPc      = seqPcFor(0)
+  val seqPcPlus2 = seqPcFor(2)
+  val seqPcPlus4 = seqPcFor(4)
 
   val flush   = io.redirect.valid || predRedirect
   val cacheOn = p.L1Cache.I.Enabled
@@ -437,12 +437,17 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val redirectAlignedNext =
     Mux(io.redirect.valid, externalAlignedNext, predRedirectAlignedNext)
   val redirectSkip = Cat(0.U(1.W), redirectPc(2, 1))
-  val metaHasSpace =
-    flushGranted || metaCount < 4.U || io.imem.resp.valid
-  val reqAddr     = Mux(flush, redirectAligned, nextReqAddr)
-  val reqSkip     = Mux(flush, redirectSkip, nextReqSkip)
-  val reqPossible = metaHasSpace &&
-    (flush || (!haltFetch && projectedHalfwords <= 16.U))
+  val metaSpace    = metaCount < 4.U || io.imem.resp.valid
+  val reqAddr      = Mux(flush, redirectAligned, nextReqAddr)
+  val reqSkip      = Mux(flush, redirectSkip, nextReqSkip)
+  // On a redirect the normal occupancy check is replaced by the redirect
+  // availability check; select between the two precomputed conditions instead
+  // of serializing flush through grant/space logic into reqFire.
+  val flushPossible =
+    if (cacheOn) io.l1FlushReady || metaSpace else metaSpace
+  val normalPossible =
+    metaSpace && !haltFetch && projectedHalfwords <= 16.U
+  val reqPossible = Mux(flush, flushPossible, normalPossible)
   io.imem.req.valid     := reqPossible
   io.imem.req.bits.addr := reqAddr
   val reqFire     = reqPossible && io.imem.req.ready

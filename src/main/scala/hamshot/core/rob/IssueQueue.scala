@@ -8,6 +8,9 @@ import hamshot.isa.OpClass
 class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
   val alloc   = Input(Vec(2, Valid(new DispatchEntry)))
   val token   = Input(Vec(2, new IssueToken))
+  val waitSrc =
+    Input(Vec(2, Vec(if (p.ExtF) 3 else 2, UInt(p.PhysWidth.W))))
+  val rawDep  = Input(Vec(2, Vec(if (p.ExtF) 3 else 2, Bool())))
   val dest    = Input(Vec(2, UInt(p.PhysWidth.W)))
   val wake    = Input(Vec(6, Valid(UInt(p.PhysWidth.W))))
   val head    = Input(UInt(RobConfig.IdxWidth.W))
@@ -66,10 +69,11 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     s.ctrl := op === OpClass.branch || op === OpClass.jal || op === OpClass.jalr
     val enqueue = a.valid && !a.bits.exc && op =/= OpClass.system &&
       op =/= OpClass.csr && op =/= OpClass.atomic
-    val waits = VecInit(s.token.src.map { src =>
-      val raw  = if (i == 1) src.orR && src === io.dest(0) else false.B
+    val waits = VecInit((0 until s.token.src.size).map { j =>
+      val raw  = if (i == 1) io.rawDep(i)(j) else false.B
+      val src  = if (i == 1) io.waitSrc(i)(j) else s.token.src(j)
       val woke = hitLate(src) || (!io.hold && hitEarly(src))
-      raw || (busy(src) && !woke)
+      raw || (src.orR && busy(src) && !woke)
     })
     (Mux(enqueue, grants(i), 0.U), s, waits)
   }

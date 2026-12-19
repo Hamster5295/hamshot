@@ -130,6 +130,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
   rename.io.trapValid  := io.trapValid
   iq.io.alloc          := io.alloc
   iq.io.token          := rename.io.token
+  iq.io.waitSrc        := rename.io.waitSrc
+  iq.io.rawDep         := rename.io.rawDep
   iq.io.dest           := rename.io.record.map(_.pd)
   iq.io.head           := head
   iq.io.flush.valid    := io.branchFlush
