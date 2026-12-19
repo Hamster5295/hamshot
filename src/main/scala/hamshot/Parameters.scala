@@ -54,6 +54,37 @@ case class L1CacheParameters(
     val D: CacheParameters = CacheParameters(),
 )
 
+/** Shared L2 cache geometry. Line size must match the coherent L1 line size. */
+case class L2CacheParameters(
+    val CapacityBytes: Int = 16384,
+    val Ways:          Int = 2,
+    val LineBytes:     Int = 32,
+) {
+  require(CapacityBytes >= 64, "L2 cache capacity must be at least 64 bytes")
+  require(
+    LineBytes >= 8 && (LineBytes & (LineBytes - 1)) == 0,
+    "L2 cache line size must be a power of two and at least 8 bytes",
+  )
+  require(
+    Ways >= 1 && (Ways & (Ways - 1)) == 0,
+    "L2 cache ways must be a power of two",
+  )
+  require(CapacityBytes % (LineBytes * Ways) == 0, "invalid L2 cache geometry")
+  require(LineBytes <= 64, "L2 cache line must fit in a 4-bit beat length")
+
+  val OffsetWidth: Int = log2Ceil(LineBytes)
+  val Sets:        Int = CapacityBytes / (LineBytes * Ways)
+  val IndexWidth:  Int = log2Ceil(Sets)
+  val LineWords:   Int = LineBytes / 4
+  val TagBits:     Int = 32 - IndexWidth - OffsetWidth
+  val WayWidth:    Int = math.max(1, log2Ceil(Ways))
+  val SetWidth:    Int = log2Ceil(Sets)
+  require(
+    Sets >= 2 && (Sets & (Sets - 1)) == 0,
+    "L2 set count must be a power of two and at least two",
+  )
+}
+
 /** Static address attributes. Base/Size use hexadecimal strings, e.g. "x80000000". */
 case class PmaRegion(
     val Base:      String,
@@ -108,6 +139,7 @@ object PmaRegion {
 case class HamshotParameter(
     val Sim:         Boolean = false,
     val Fpga:        Boolean = false,
+    val HartId:      Int = 0,
     val IssueDepth:  Int = 9,
     val XLEN:        Int = 32,
     val AddrWidth:   Int = 32,
@@ -122,8 +154,9 @@ case class HamshotParameter(
     // Floating-point unit
     val Fpu: FpuParameters = FpuParameters(),
 
-    // L1 caches and static PMA map
+    // L1 caches, shared L2 cache and static PMA map
     val L1Cache: L1CacheParameters = L1CacheParameters(),
+    val L2Cache: L2CacheParameters = L2CacheParameters(),
     val Pma:     List[PmaRegion] = PmaRegion.Defaults,
 
     // Bus interface unit: "simple" exposes the internal Decoupled port,
@@ -136,6 +169,7 @@ case class HamshotParameter(
   require(XLEN == 32, "XLEN is limited to 32")
   require(AddrWidth == 32, "AddrWidth is limited to 32")
   require(IssueDepth >= 4 && IssueDepth <= 16)
+  require(HartId >= 0 && HartId < 1024, "HartId out of range")
 
   // Unified rename namespace. p0 is immutable, including for the initial
   // mappings of all architectural registers. f0 may acquire a nonzero mapping.

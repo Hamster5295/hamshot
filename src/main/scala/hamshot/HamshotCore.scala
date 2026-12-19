@@ -26,6 +26,7 @@ import hamshot.isa.TrapCause
 class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
   val imem       = new FetchPort
   val dmem       = new DataPort
+  val hartId     = Input(UInt(32.W))
   val interrupts = Input(new InterruptInputs)
   val sim        = if (p.Sim) Some(Output(new SimPort)) else None
 
@@ -278,6 +279,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   }
 
   csr.io.mret                := mretExec && !trapValid
+  csr.io.hartId              := io.hartId
   csr.io.interrupts.software := io.interrupts.software
   csr.io.interrupts.timer    := io.interrupts.timer
   csr.io.interrupts.external := io.interrupts.external

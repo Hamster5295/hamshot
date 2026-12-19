@@ -30,6 +30,11 @@ class Hamshot(implicit p: HamshotParameter) extends Module {
 
   core.io.imem <> mem.io.imem
   core.io.dmem <> mem.io.dmem
+  core.io.hartId           := p.HartId.U(32.W)
+  mem.io.iSnoop.valid      := false.B
+  mem.io.iSnoop.bits.addr  := 0.U
+  mem.io.dSnoop.valid      := false.B
+  mem.io.dSnoop.bits.addr  := 0.U
   mem.io.ifetchFlush       := core.io.ifetchFlush
   core.io.ifetchFlushReady := mem.io.ifetchFlushReady
   core.io.cacheMaint <> mem.io.maint

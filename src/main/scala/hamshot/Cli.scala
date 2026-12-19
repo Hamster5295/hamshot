@@ -2,6 +2,7 @@ package hamshot
 
 import com.gu.spy._
 import hammer._
+import hamshot.soc.HamshotDual
 import org.rogach.scallop._
 import os.Path
 import toml.derivation.auto._
@@ -15,7 +16,17 @@ class CliConf(args: Seq[String]) extends ScallopConf(args) {
       short = 'o',
       descr = "The output dir of Hamshot.sv",
     )
+  val core =
+    opt[String](
+      "core",
+      default = Some("single"),
+      descr = "Core system to elaborate: single or dual",
+    )
   verify()
+  require(
+    Seq("single", "dual").contains(core()),
+    s"--core must be single or dual, got '${core()}'",
+  )
 }
 
 object Cli extends App {
@@ -61,7 +72,10 @@ object Cli extends App {
 
   println()
 
-  println("> Generating SystemVerilog...")
-  Export(new Hamshot()(conf), wrappedArgs, firOpts)
+  println(s"> Generating SystemVerilog (${cli.core()})...")
+  cli.core() match {
+    case "dual" => Export(new HamshotDual()(conf), wrappedArgs, firOpts)
+    case _      => Export(new Hamshot()(conf), wrappedArgs, firOpts)
+  }
   println(s"> Generated SystemVerilog in ${Path(out, os.pwd).toString()}")
 }

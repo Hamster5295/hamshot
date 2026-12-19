@@ -14,6 +14,7 @@ class L1DCacheIO(implicit p: HamshotParameter) extends Bundle {
   val biu       = new BiuClient
   val prefetch  = Flipped(Decoupled(new CachePrefetchReq))
   val flushReq  = Input(Bool())
+  val snoop     = Flipped(Decoupled(new CacheSnoopReq))
   val flushDone = Output(Bool())
   val idle      = Output(Bool())
   val stats     = Output(new CacheStats)
@@ -169,6 +170,10 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     opState === sFlushCheck
   private val tagRdSet  = Mux(flushTagRead, flushSet, candSet)
   private val tagLookup = VecInit((0 until ways).map(w => tagMem(w)(tagRdSet)))
+  private val snoopSet  = setOf(io.snoop.bits.addr)
+  private val snoopTag  = tagOf(io.snoop.bits.addr)
+  private val snoopTags = VecInit((0 until ways).map(w => tagMem(w)(snoopSet)))
+  io.snoop.ready := true.B
 
   private val candWayHit = VecInit((0 until ways).map { w =>
     valid(w)(candSet) && tagLookup(w) === candTag
@@ -573,6 +578,21 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
       }
     }
     opState := sIdle
+  }
+
+  // Remote coherence invalidation. A clean write-through line can simply be
+  // dropped; no dirty data needs to be returned to the directory.
+  when(io.snoop.fire) {
+    for (w <- 0 until ways) {
+      when(valid(w)(snoopSet) && snoopTags(w) === snoopTag) {
+        valid(w)(snoopSet) := false.B
+        dirty(w)(snoopSet) := false.B
+      }
+    }
+    when(lastWriteValid &&
+      lastWriteAddr(31, offW) === io.snoop.bits.addr(31, offW)) {
+      lastWriteValid := false.B
+    }
   }
 
   // Cache flush scan.
