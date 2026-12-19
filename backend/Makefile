@@ -14,3 +14,4 @@ clean:
 	@rm -rf $(BUILD)
 	@$(MAKE) -C asic clean
 	@$(MAKE) -C fpga clean
+	@$(MAKE) -C depth clean

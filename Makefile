@@ -17,6 +17,7 @@ FPGA_DIR = $(BACKEND_DIR)/fpga
 
 .PHONY: verilog verilog-sim verilog-synth verilog-asic verilog-fpga init-fpga \
         sim wave header gdb-server gdb synth fpga-synth asic fpga backend arch-test arch-test-f \
+        depth-fpga depth-asic depth \
         test-all test test-wave format lib sonatype clean
 
 # Generate / Tests
@@ -120,6 +121,16 @@ fpga-synth: verilog-fpga
 	@$(MAKE) -C $(FPGA_DIR) synth
 
 backend: fpga asic
+
+# Logic Depth Lint
+
+depth-fpga: verilog-fpga
+	@$(MAKE) -C $(BACKEND_DIR)/depth fpga
+
+depth-asic: verilog-asic
+	@$(MAKE) -C $(BACKEND_DIR)/depth asic
+
+depth: depth-fpga depth-asic
 
 arch-test: verilog-sim
 	@$(MAKE) -C sim/app/arch-test run-all

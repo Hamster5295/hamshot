@@ -357,6 +357,8 @@ backend/asic/report
 backend/fpga/rtl
 backend/fpga/report
 backend/fpga/vivado
+backend/depth/build
+backend/depth/report
 *.fst
 
 # Spike build artifacts

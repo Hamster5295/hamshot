@@ -1,6 +1,6 @@
 Sim = false
 Fpga = true
-FirOpts = ["--lowering-options=mitigateVivadoArrayIndexConstPropBug"]
+FirOpts = ["--lowering-options=disallowLocalVariables,disallowPackedArrays,mitigateVivadoArrayIndexConstPropBug"]
 
 [Branch]
 TageDepth = 512
