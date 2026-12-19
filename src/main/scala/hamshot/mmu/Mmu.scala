@@ -232,7 +232,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
 
   val wLiveBase  = !wAborted && !io.sfence && !io.walkAbort
   val wLiveData  = wLiveBase && !wOwnerFetch
-  val wLiveFetch = wLiveBase && wOwnerFetch && !io.fetchFlush
+  val wLiveFetch = wLiveBase && wOwnerFetch
   val wLive      = wLiveData || wLiveFetch
   val wReadLive  = wReadResp && wLive
   val wWriteLive = wWriteResp && wLive
@@ -548,7 +548,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
     }
   }
   when(wTerminal && wOwnerFetch && fPendValid &&
-    fPendEpoch === wEpoch) {
+    fPendEpoch === wEpoch && !io.fetchFlush) {
     fPendWalkReq := false.B
     when(wSuccess) {
       fPendForward := true.B
