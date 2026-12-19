@@ -33,10 +33,13 @@ struct EmuStats {
   uint64_t branch_miss_jalr   = 0;
   uint64_t stall_struct       = 0;
   uint64_t stall_src_empty    = 0;
-  uint64_t imem_reqs         = 0;
-  uint64_t imem_resps        = 0;
-  uint64_t dmem_reqs         = 0;
-  uint64_t dmem_resps        = 0;
+  uint64_t icache_hits       = 0;
+  uint64_t icache_misses     = 0;
+  uint64_t dcache_hits       = 0;
+  uint64_t dcache_misses     = 0;
+  uint64_t biu_reqs          = 0;
+  uint64_t biu_wdata_beats   = 0;
+  uint64_t biu_resp_beats    = 0;
 };
 
 bool emu_init(const std::string &trace_path, std::string &error);

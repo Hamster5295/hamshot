@@ -80,7 +80,7 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   * store queue and forwarding, data-port state machine and load response
   * assembly. It returns a single slot completion for memory operations.
   */
-class Lsu(implicit p: HamshotParameter) extends Module {
+class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val io = IO(new LsuIO)
 
   val memIdle    = 0.U(3.W)

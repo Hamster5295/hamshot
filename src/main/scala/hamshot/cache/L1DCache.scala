@@ -1,0 +1,634 @@
+package hamshot.cache
+
+import chisel3._
+import chisel3.util._
+import hamshot.DataPort
+import hamshot.DataReq
+import hamshot.DataResp
+import hamshot.HamshotParameter
+import hamshot.biu.BiuClient
+import hamshot.biu.BiuWriteData
+
+class L1DCacheIO(implicit p: HamshotParameter) extends Bundle {
+  val dmem      = Flipped(new DataPort)
+  val biu       = new BiuClient
+  val prefetch  = Flipped(Decoupled(new CachePrefetchReq))
+  val flushReq  = Input(Bool())
+  val flushDone = Output(Bool())
+  val idle      = Output(Bool())
+  val stats     = Output(new CacheStats)
+}
+
+/**
+  * BRAM-based write-back/write-through L1 data cache.
+  *
+  * The incoming request is looked up combinationally in the tag/distributed
+  * directory in its request cycle; hit/way/victim are registered together
+  * with the synchronous data-RAM read address. The response is then available
+  * one cycle after acceptance with a registered hit decision. Demand hits can
+  * still be accepted every cycle. Mutating misses, dirty writebacks and
+  * write-through/no-allocate stores run in one blocking state machine.
+  *
+  * `flushReq` scans the tags, writes back dirty lines and returns a one-cycle
+  * `flushDone` pulse. The prefetch port shares lookup/refill and is reserved
+  * for a future prefetcher.
+  */
+class L1DCache(implicit p: HamshotParameter) extends Module {
+  val io = IO(new L1DCacheIO)
+
+  private val c              = p.L1Cache.D
+  private val sets           = c.Sets
+  private val ways           = c.Ways
+  private val tagBits        = c.TagBits
+  private val lineWords      = c.LineWords
+  private val offW           = c.OffsetWidth
+  private val idxW           = c.SetWidth
+  private val wayW           = c.WayWidth
+  private val wordW          = log2Ceil(lineWords)
+  private val writeThrough   = c.WriteThrough
+  private val writeAllocate  = c.WriteAllocate
+  private val writeThroughB  = writeThrough.B
+  private val writeAllocateB = writeAllocate.B
+
+  private val tagMem  = Seq.fill(ways)(Mem(sets, UInt(tagBits.W)))
+  private val dataMem = Seq.fill(ways)(
+    SyncReadMem(sets * lineWords, UInt(32.W)),
+  )
+  private val valid = RegInit(
+    VecInit(Seq.fill(ways)(VecInit(Seq.fill(sets)(false.B)))),
+  )
+  private val dirty = RegInit(
+    VecInit(Seq.fill(ways)(VecInit(Seq.fill(sets)(false.B)))),
+  )
+  private val rr = RegInit(
+    VecInit(Seq.fill(sets)(0.U(wayW.W))),
+  )
+
+  private val respQ = Module(new Queue(new DataResp, 4, flow = true))
+
+  private val s0Valid    = RegInit(false.B)
+  private val s0Prefetch = RegInit(false.B)
+  private val s0Req      = RegInit(0.U.asTypeOf(new DataReq))
+
+  private val s1Valid       = RegInit(false.B)
+  private val s1Fresh       = RegInit(false.B)
+  private val s1Prefetch    = RegInit(false.B)
+  private val s1Req         = RegInit(0.U.asTypeOf(new DataReq))
+  private val s1Hit         = RegInit(false.B)
+  private val s1Way         = RegInit(0.U(wayW.W))
+  private val s1Set         = RegInit(0.U(idxW.W))
+  private val s1Tag         = RegInit(0.U(tagBits.W))
+  private val s1Word        = RegInit(0.U(wordW.W))
+  private val s1Victim      = RegInit(0.U(wayW.W))
+  private val s1VictimTag   = RegInit(0.U(tagBits.W))
+  private val s1VictimValid = RegInit(false.B)
+  private val s1VictimDirty = RegInit(false.B)
+
+  private def setOf(addr: UInt): UInt =
+    addr(offW + idxW - 1, offW)
+  private def tagOf(addr: UInt): UInt =
+    addr(31, offW + idxW)
+  private def wordOf(addr: UInt): UInt = (addr >> 2)(wordW - 1, 0)
+  private def mergeBytes(old: UInt, data: UInt, strb: UInt): UInt = {
+    val bytes = (0 until 4).map { i =>
+      Mux(strb(i), data(8 * i + 7, 8 * i), old(8 * i + 7, 8 * i))
+    }
+    Cat(bytes(3), bytes(2), bytes(1), bytes(0))
+  }
+  private def dataAddr(set: UInt, word: UInt): UInt = Cat(set, word)
+
+  private val lastWriteValid = RegInit(false.B)
+  private val lastWriteAddr  = RegInit(0.U(32.W))
+  private val lastWriteData  = RegInit(0.U(32.W))
+
+  // Unified operation FSM.
+  private val sIdle       = 0.U(4.W)
+  private val sWbReq      = 1.U(4.W)
+  private val sWbSend     = 2.U(4.W)
+  private val sWbResp     = 3.U(4.W)
+  private val sFillReq    = 4.U(4.W)
+  private val sFillRecv   = 5.U(4.W)
+  private val sBypassReq  = 6.U(4.W)
+  private val sBypassData = 7.U(4.W)
+  private val sBypassResp = 8.U(4.W)
+  private val sFlushRead  = 9.U(4.W)
+  private val sFlushCheck = 10.U(4.W)
+
+  private val opState     = RegInit(sIdle)
+  private val opActive    = opState =/= sIdle
+  private val opPrefetch  = RegInit(false.B)
+  private val opNeedResp  = RegInit(false.B)
+  private val opIsStore   = RegInit(false.B)
+  private val opFlush     = RegInit(false.B)
+  private val opWT        = RegInit(false.B)
+  private val opAddr      = RegInit(0.U(32.W))
+  private val opWdata     = RegInit(0.U(32.W))
+  private val opWstrb     = RegInit(0.U(4.W))
+  private val opMerged    = RegInit(0.U(32.W))
+  private val opSet       = RegInit(0.U(idxW.W))
+  private val opTag       = RegInit(0.U(tagBits.W))
+  private val opWord      = RegInit(0.U(wordW.W))
+  private val opVictim    = RegInit(0.U(wayW.W))
+  private val opVictimTag = RegInit(0.U(tagBits.W))
+  private val opBeatIdx   = RegInit(0.U(wordW.W))
+  private val opWbIdx     = RegInit(0.U(wordW.W))
+  private val opFillFault = RegInit(false.B)
+  private val opCapData   = RegInit(0.U(32.W))
+  private val wbDataReady = RegInit(false.B)
+
+  private val flushServed  = RegInit(false.B)
+  private val flushDoneReg = RegInit(false.B)
+  private val flushWay     = RegInit(0.U(wayW.W))
+  private val flushSet     = RegInit(0.U(idxW.W))
+  flushDoneReg := false.B
+
+  // Incoming request selected for capture into the input register stage.
+  private val inputReq = Wire(new DataReq)
+  inputReq.write := Mux(
+    io.dmem.req.valid,
+    io.dmem.req.bits.write,
+    false.B,
+  )
+  inputReq.addr := Mux(
+    io.dmem.req.valid,
+    io.dmem.req.bits.addr,
+    io.prefetch.bits.addr,
+  )
+  inputReq.wdata := Mux(io.dmem.req.valid, io.dmem.req.bits.wdata, 0.U)
+  inputReq.wstrb := Mux(io.dmem.req.valid, io.dmem.req.bits.wstrb, 0.U)
+
+  // Combinational lookup for the registered input request.
+  private val candSet      = setOf(s0Req.addr)
+  private val candTag      = tagOf(s0Req.addr)
+  private val candWord     = wordOf(s0Req.addr)
+  private val candDataAddr = dataAddr(candSet, candWord)
+  private val s1DataAddr   = dataAddr(s1Set, s1Word)
+
+  // Tag directory read: candidate lookup or flush scan.
+  private val flushTagRead = opState === sFlushRead ||
+    opState === sFlushCheck
+  private val tagRdSet  = Mux(flushTagRead, flushSet, candSet)
+  private val tagLookup = VecInit((0 until ways).map(w => tagMem(w)(tagRdSet)))
+
+  private val candWayHit = VecInit((0 until ways).map { w =>
+    valid(w)(candSet) && tagLookup(w) === candTag
+  })
+  private val candHit        = candWayHit.asUInt.orR
+  private val candWay        = PriorityEncoder(candWayHit.asUInt)
+  private val candInvalidWay = VecInit(
+    (0 until ways).map(w => !valid(w)(candSet)),
+  )
+  private val candVictim = Mux(
+    candInvalidWay.asUInt.orR,
+    PriorityEncoder(candInvalidWay.asUInt),
+    rr(candSet),
+  )
+  private val candVictimValid = VecInit(
+    (0 until ways).map(w => valid(w)(candSet) && candVictim === w.U),
+  ).asUInt.orR
+  private val candVictimDirty = VecInit(
+    (0 until ways).map(w => dirty(w)(candSet) && candVictim === w.U),
+  ).asUInt.orR
+  private val candVictimTag = tagLookup(candVictim)
+
+  private val dataRead   = Wire(Vec(ways, UInt(32.W)))
+  private val hitRawData = dataRead(s1Way)
+  private val hitData    = Mux(
+    lastWriteValid && s1Req.addr === lastWriteAddr,
+    lastWriteData,
+    hitRawData,
+  )
+  private val wtStoreHit = s1Valid && s1Hit && s1Req.write &&
+    writeThroughB && !s1Prefetch
+
+  private val simpleHit    = s1Valid && s1Hit && !wtStoreHit
+  private val stageHitDone = simpleHit && (s1Prefetch || respQ.io.enq.ready)
+  private val stageHold    = simpleHit && !stageHitDone
+  private val s1MissStart  = s1Valid && !s1Hit && !opActive
+  private val s1CanTake    = !s1Valid || stageHitDone
+  private val s0Advance    = s0Valid && !opActive && !s1MissStart && s1CanTake
+  private val canAccept = (!s0Valid || s0Advance) && !opActive && !io.flushReq
+
+  io.dmem.req.ready := canAccept
+  io.prefetch.ready := canAccept && !io.dmem.req.valid
+
+  private val acceptDemand   = io.dmem.req.fire
+  private val acceptPrefetch =
+    !io.dmem.req.valid && io.prefetch.valid && canAccept
+  private val s0Load             = acceptDemand || acceptPrefetch
+  private val acceptPrefetchFlag = !acceptDemand && acceptPrefetch
+
+  // Data RAM read port: candidate lookup, held stage, or writeback data.
+  private val wbLast       = opWbIdx === (lineWords - 1).U
+  private val wbIssueFirst = opState === sWbReq && io.biu.req.fire
+  private val wbIssueNext  = opState === sWbSend &&
+    io.biu.wdata.fire && !wbLast
+  private val wbReadEn  = wbIssueFirst || wbIssueNext
+  private val wbReadIdx = Mux(
+    opState === sWbReq,
+    0.U(wordW.W),
+    (opWbIdx + 1.U)(wordW - 1, 0),
+  )
+  private val wbHold     = opState === sWbSend && wbDataReady && !wbIssueNext
+  private val dataRdEn   = s0Advance || wbReadEn || wbHold || stageHold
+  private val dataRdAddr = Mux(
+    wbReadEn,
+    dataAddr(opSet, wbReadIdx),
+    Mux(
+      wbHold,
+      dataAddr(opSet, opWbIdx),
+      Mux(s0Advance, candDataAddr, s1DataAddr),
+    ),
+  )
+  for (w <- 0 until ways) {
+    dataRead(w) := dataMem(w).read(dataRdAddr, dataRdEn)
+  }
+  private val wbData = dataRead(opVictim)
+
+  // Response sources.
+  private val hitRespValid  = s1Valid && s1Hit && !s1Prefetch && !wtStoreHit
+  private val fillLast      = opBeatIdx === (lineWords - 1).U
+  private val fillRespValid = opState === sFillRecv &&
+    io.biu.resp.valid && fillLast && opNeedResp
+  private val bypassRespValid = opState === sBypassResp &&
+    io.biu.resp.valid && opNeedResp
+
+  private val fillFinalFault =
+    opFillFault || io.biu.resp.bits.fault
+  private val fillLoadData = Mux(
+    opWord === opBeatIdx,
+    io.biu.resp.bits.data,
+    opCapData,
+  )
+
+  respQ.io.enq.valid :=
+    hitRespValid || fillRespValid || bypassRespValid
+  when(hitRespValid) {
+    respQ.io.enq.bits.rdata := Mux(s1Req.write, 0.U, hitData)
+    respQ.io.enq.bits.fault := false.B
+  }.elsewhen(fillRespValid) {
+    respQ.io.enq.bits.rdata := Mux(opIsStore, 0.U, fillLoadData)
+    respQ.io.enq.bits.fault := fillFinalFault
+  }.otherwise {
+    respQ.io.enq.bits.rdata := 0.U
+    respQ.io.enq.bits.fault := io.biu.resp.bits.fault
+  }
+
+  io.dmem.resp.valid := respQ.io.deq.valid
+  io.dmem.resp.bits  := respQ.io.deq.bits
+  respQ.io.deq.ready := io.dmem.resp.ready
+
+  io.stats.hit  := s1Valid && s1Fresh && !s1Prefetch && s1Hit
+  io.stats.miss := s1Valid && s1Fresh && !s1Prefetch && !s1Hit
+
+  // BIU request mux.
+  io.biu.req.valid      := false.B
+  io.biu.req.bits.write := false.B
+  io.biu.req.bits.addr  := 0.U
+  io.biu.req.bits.len   := 0.U
+  when(opState === sWbReq) {
+    io.biu.req.valid      := true.B
+    io.biu.req.bits.write := true.B
+    io.biu.req.bits.addr  := Cat(opVictimTag, opSet, 0.U(offW.W))
+    io.biu.req.bits.len   := (lineWords - 1).U(4.W)
+  }.elsewhen(opState === sFillReq) {
+    io.biu.req.valid      := true.B
+    io.biu.req.bits.write := false.B
+    io.biu.req.bits.addr  := Cat(opTag, opSet, 0.U(offW.W))
+    io.biu.req.bits.len   := (lineWords - 1).U(4.W)
+  }.elsewhen(opState === sBypassReq) {
+    io.biu.req.valid      := true.B
+    io.biu.req.bits.write := true.B
+    io.biu.req.bits.addr  := opAddr
+    io.biu.req.bits.len   := 0.U
+  }
+
+  // BIU write-data mux.
+  io.biu.wdata.valid := false.B
+  io.biu.wdata.bits  := 0.U.asTypeOf(new BiuWriteData)
+  when(opState === sWbSend && wbDataReady) {
+    io.biu.wdata.valid     := true.B
+    io.biu.wdata.bits.data := wbData
+    io.biu.wdata.bits.strb := "b1111".U
+    io.biu.wdata.bits.last := wbLast
+  }.elsewhen(opState === sBypassData) {
+    io.biu.wdata.valid     := true.B
+    io.biu.wdata.bits.data := opWdata
+    io.biu.wdata.bits.strb := opWstrb
+    io.biu.wdata.bits.last := true.B
+  }
+
+  // BIU response ready.
+  io.biu.resp.ready := false.B
+  when(opState === sWbResp) {
+    io.biu.resp.ready := true.B
+  }.elsewhen(opState === sBypassResp) {
+    io.biu.resp.ready := opNeedResp && respQ.io.enq.ready
+  }.elsewhen(opState === sFillRecv) {
+    io.biu.resp.ready := !fillLast || !opNeedResp ||
+      respQ.io.enq.ready
+  }
+
+  // Input register stage.
+  when(s0Load) {
+    s0Valid    := true.B
+    s0Prefetch := acceptPrefetchFlag
+    s0Req      := inputReq
+  }.elsewhen(s0Advance) {
+    s0Valid := false.B
+  }
+
+  // Lookup-result stage handling.
+  when(s0Advance) {
+    s1Valid       := true.B
+    s1Fresh       := true.B
+    s1Prefetch    := s0Prefetch
+    s1Req         := s0Req
+    s1Hit         := candHit
+    s1Way         := candWay
+    s1Set         := candSet
+    s1Tag         := candTag
+    s1Word        := candWord
+    s1Victim      := candVictim
+    s1VictimTag   := candVictimTag
+    s1VictimValid := candVictimValid
+    s1VictimDirty := candVictimDirty
+  }.otherwise {
+    when(s1Valid && s1Fresh) {
+      s1Fresh := false.B
+    }
+    when(stageHitDone || wtStoreHit || s1MissStart) {
+      s1Valid := false.B
+    }
+  }
+
+  // Hit side effects and replacement state.
+  private val storeHitFire = s1Valid && s1Hit && s1Req.write &&
+    !writeThroughB && !s1Prefetch && respQ.io.enq.ready
+  private val storeMerged = mergeBytes(hitData, s1Req.wdata, s1Req.wstrb)
+
+  // Single data-RAM write port shared by store hits, refill beats and
+  // write-through hit updates.
+  private val fillWriteEn = opState === sFillRecv && io.biu.resp.fire
+  private val wtWriteEn   = opState === sBypassResp && io.biu.resp.fire &&
+    !io.biu.resp.bits.fault && opWT
+  private val dataWrEn      = storeHitFire || fillWriteEn || wtWriteEn
+  private val fillWriteData = Mux(
+    opIsStore && opBeatIdx === opWord,
+    mergeBytes(io.biu.resp.bits.data, opWdata, opWstrb),
+    io.biu.resp.bits.data,
+  )
+  private val dataWrAddr = Mux(
+    storeHitFire,
+    s1DataAddr,
+    Mux(fillWriteEn, dataAddr(opSet, opBeatIdx), dataAddr(opSet, opWord)),
+  )
+  private val dataWrData = Mux(
+    storeHitFire,
+    storeMerged,
+    Mux(fillWriteEn, fillWriteData, opMerged),
+  )
+  private val dataWrWay = Mux(storeHitFire, s1Way, opVictim)
+  for (w <- 0 until ways) {
+    when(dataWrEn && dataWrWay === w.U) {
+      dataMem(w).write(dataWrAddr, dataWrData)
+    }
+  }
+
+  when(s1Valid && s1Hit && !s1Prefetch) {
+    rr(s1Set) := (s1Way + 1.U)(wayW - 1, 0)
+    when(storeHitFire) {
+      for (w <- 0 until ways) {
+        when(s1Way === w.U) {
+          dirty(w)(s1Set) := true.B
+        }
+      }
+    }
+  }
+  lastWriteValid := storeHitFire
+  when(storeHitFire) {
+    lastWriteAddr := s1Req.addr
+    lastWriteData := storeMerged
+  }
+
+  // Start a miss or write-through operation when the stage is not a simple hit.
+  private val bypassStore = s1Req.write &&
+    (writeThroughB || !writeAllocateB)
+  private val startMiss  = s1MissStart
+  private val startWtHit = wtStoreHit
+
+  when(startMiss) {
+    when(bypassStore) {
+      opState    := sBypassReq
+      opPrefetch := false.B
+      opNeedResp := true.B
+      opIsStore  := true.B
+      opFlush    := false.B
+      opWT       := false.B
+      opAddr     := s1Req.addr
+      opWdata    := s1Req.wdata
+      opWstrb    := s1Req.wstrb
+      opSet      := s1Set
+      opWord     := s1Word
+    }.otherwise {
+      opPrefetch  := s1Prefetch
+      opNeedResp  := !s1Prefetch
+      opIsStore   := s1Req.write && !s1Prefetch
+      opFlush     := false.B
+      opWT        := false.B
+      opAddr      := s1Req.addr
+      opWdata     := s1Req.wdata
+      opWstrb     := s1Req.wstrb
+      opSet       := s1Set
+      opTag       := s1Tag
+      opWord      := s1Word
+      opVictim    := s1Victim
+      opVictimTag := s1VictimTag
+      opBeatIdx   := 0.U
+      opFillFault := false.B
+      opCapData   := 0.U
+      for (w <- 0 until ways) {
+        when(s1Victim === w.U) {
+          valid(w)(s1Set) := false.B
+          dirty(w)(s1Set) := false.B
+        }
+      }
+      when(s1VictimValid && s1VictimDirty) {
+        opState := sWbReq
+      }.otherwise {
+        opState := sFillReq
+      }
+    }
+  }
+
+  when(startWtHit) {
+    opState    := sBypassReq
+    opPrefetch := false.B
+    opNeedResp := true.B
+    opIsStore  := true.B
+    opFlush    := false.B
+    opWT       := true.B
+    opAddr     := s1Req.addr
+    opWdata    := s1Req.wdata
+    opWstrb    := s1Req.wstrb
+    opMerged   := mergeBytes(hitData, s1Req.wdata, s1Req.wstrb)
+    opSet      := s1Set
+    opWord     := s1Word
+    opVictim   := s1Way
+  }
+
+  // Writeback data issue/advance.
+  when(wbReadEn) {
+    wbDataReady := true.B
+  }.elsewhen(opState === sWbSend && io.biu.wdata.fire && wbLast) {
+    wbDataReady := false.B
+  }
+  when(opState === sWbReq && io.biu.req.fire) {
+    opWbIdx := 0.U
+    opState := sWbSend
+  }
+
+  // Main operation FSM.
+  when(opState === sWbSend && io.biu.wdata.fire) {
+    when(wbLast) {
+      opState := sWbResp
+    }.otherwise {
+      opWbIdx := opWbIdx + 1.U
+    }
+  }
+
+  when(opState === sWbResp && io.biu.resp.fire) {
+    when(opFlush) {
+      for (w <- 0 until ways) {
+        when(opVictim === w.U) {
+          valid(w)(opSet) := false.B
+          dirty(w)(opSet) := false.B
+        }
+      }
+      val lastEntry =
+        flushWay === (ways - 1).U && flushSet === (sets - 1).U
+      when(lastEntry) {
+        opState      := sIdle
+        opFlush      := false.B
+        flushServed  := true.B
+        flushDoneReg := true.B
+      }.otherwise {
+        flushWay := Mux(
+          flushWay === (ways - 1).U,
+          0.U(wayW.W),
+          (flushWay + 1.U)(wayW - 1, 0),
+        )
+        when(flushWay === (ways - 1).U) {
+          flushSet := (flushSet + 1.U)(idxW - 1, 0)
+        }
+        opState := sFlushRead
+      }
+    }.otherwise {
+      opState := sFillReq
+    }
+  }
+
+  when(opState === sFillReq && io.biu.req.fire) {
+    opState     := sFillRecv
+    opBeatIdx   := 0.U
+    opFillFault := false.B
+  }
+
+  when(opState === sFillRecv && io.biu.resp.fire) {
+    opFillFault := fillFinalFault
+    when(opBeatIdx === opWord && !opIsStore) {
+      opCapData := io.biu.resp.bits.data
+    }
+    when(fillLast) {
+      when(!fillFinalFault) {
+        for (w <- 0 until ways) {
+          when(opVictim === w.U) {
+            tagMem(w).write(opSet, opTag)
+            valid(w)(opSet) := true.B
+            dirty(w)(opSet) := opIsStore
+          }
+        }
+        rr(opSet) := (opVictim + 1.U)(wayW - 1, 0)
+      }
+      opState := sIdle
+    }.otherwise {
+      opBeatIdx := opBeatIdx + 1.U
+    }
+  }
+
+  when(opState === sBypassReq && io.biu.req.fire) {
+    opState := sBypassData
+  }
+
+  when(opState === sBypassData && io.biu.wdata.fire) {
+    opState := sBypassResp
+  }
+
+  when(opState === sBypassResp && io.biu.resp.fire) {
+    when(!io.biu.resp.bits.fault && opWT) {
+      for (w <- 0 until ways) {
+        when(opVictim === w.U) {
+          dirty(w)(opSet) := false.B
+        }
+      }
+    }
+    opState := sIdle
+  }
+
+  // Cache flush scan.
+  when(!io.flushReq) {
+    flushServed := false.B
+  }
+
+  val flushStart = io.flushReq && !opActive && !flushServed &&
+    !s0Valid && !s1Valid && !respQ.io.deq.valid
+  when(flushStart) {
+    opState      := sFlushRead
+    opFlush      := true.B
+    flushWay     := 0.U
+    flushSet     := 0.U
+    flushDoneReg := false.B
+  }
+
+  when(opState === sFlushRead) {
+    opState := sFlushCheck
+  }
+
+  when(opState === sFlushCheck) {
+    val entryValid = VecInit(
+      (0 until ways).map(w => valid(w)(flushSet) && flushWay === w.U),
+    ).asUInt.orR
+    val entryDirty = VecInit(
+      (0 until ways).map(w => dirty(w)(flushSet) && flushWay === w.U),
+    ).asUInt.orR
+    when(entryValid && entryDirty) {
+      opVictim    := flushWay
+      opSet       := flushSet
+      opVictimTag := tagLookup(flushWay)
+      opWbIdx     := 0.U
+      opState     := sWbReq
+    }.otherwise {
+      val lastEntry =
+        flushWay === (ways - 1).U && flushSet === (sets - 1).U
+      when(lastEntry) {
+        opState      := sIdle
+        opFlush      := false.B
+        flushServed  := true.B
+        flushDoneReg := true.B
+      }.otherwise {
+        flushWay := Mux(
+          flushWay === (ways - 1).U,
+          0.U(wayW.W),
+          (flushWay + 1.U)(wayW - 1, 0),
+        )
+        when(flushWay === (ways - 1).U) {
+          flushSet := (flushSet + 1.U)(idxW - 1, 0)
+        }
+        opState := sFlushRead
+      }
+    }
+  }
+
+  io.flushDone := flushDoneReg
+  io.idle      := !s0Valid && !s1Valid && !opActive && !respQ.io.deq.valid
+}
