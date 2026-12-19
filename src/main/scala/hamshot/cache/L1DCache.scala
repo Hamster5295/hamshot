@@ -264,14 +264,17 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   respQ.io.enq.valid :=
     hitRespValid || fillRespValid || bypassRespValid
   when(hitRespValid) {
-    respQ.io.enq.bits.rdata := Mux(s1Req.write, 0.U, hitData)
-    respQ.io.enq.bits.fault := false.B
+    respQ.io.enq.bits.rdata     := Mux(s1Req.write, 0.U, hitData)
+    respQ.io.enq.bits.fault     := false.B
+    respQ.io.enq.bits.pageFault := false.B
   }.elsewhen(fillRespValid) {
-    respQ.io.enq.bits.rdata := Mux(opIsStore, 0.U, fillLoadData)
-    respQ.io.enq.bits.fault := fillFinalFault
+    respQ.io.enq.bits.rdata     := Mux(opIsStore, 0.U, fillLoadData)
+    respQ.io.enq.bits.fault     := fillFinalFault
+    respQ.io.enq.bits.pageFault := false.B
   }.otherwise {
-    respQ.io.enq.bits.rdata := 0.U
-    respQ.io.enq.bits.fault := io.biu.resp.bits.fault
+    respQ.io.enq.bits.rdata     := 0.U
+    respQ.io.enq.bits.fault     := io.biu.resp.bits.fault
+    respQ.io.enq.bits.pageFault := false.B
   }
 
   io.dmem.resp.valid := respQ.io.deq.valid

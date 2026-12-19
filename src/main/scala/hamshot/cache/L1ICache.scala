@@ -259,6 +259,7 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     missFinalFault,
     false.B,
   )
+  respEnq.bits.pageFault := false.B
 
   // Fill the L0 word buffer from cache responses and prefetch hits.
   private val l0FillHit  = hitWantsResp && respEnq.ready && !io.flush

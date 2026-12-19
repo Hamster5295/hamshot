@@ -7,12 +7,13 @@ import hamshot.HamshotParameter
 
 /** Expanded instruction emitted by the fetch unit. `len` is 2 or 4 bytes. */
 class FetchInst(implicit p: HamshotParameter) extends Bundle {
-  val pc    = UInt(32.W)
-  val inst  = UInt(32.W)
-  val raw   = UInt(16.W)
-  val len   = UInt(3.W)
-  val legal = Bool()
-  val fault = Bool()
+  val pc        = UInt(32.W)
+  val inst      = UInt(32.W)
+  val raw       = UInt(16.W)
+  val len       = UInt(3.W)
+  val legal     = Bool()
+  val fault     = Bool()
+  val faultPage = Bool()
 
   val predTaken    = Bool()
   val predTarget   = UInt(32.W)
@@ -28,8 +29,9 @@ class FetchRedirect extends Bundle {
 }
 
 class Halfword extends Bundle {
-  val data  = UInt(16.W)
-  val fault = Bool()
+  val data      = UInt(16.W)
+  val fault     = Bool()
+  val pageFault = Bool()
 }
 
 class FetchMeta extends Bundle {
@@ -136,9 +138,10 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val metaFront = metaEntries(metaHead)
   val metaSkip  = Wire(UInt(3.W))
   metaSkip := metaFront.skip
-  val respCurrent = respFire && !metaFront.stale
-  val respAppend  = respCurrent
-  val respHalf    = Wire(Vec(4, UInt(16.W)))
+  val respCurrent   = respFire && !metaFront.stale
+  val respAppend    = respCurrent
+  val respPageFault = io.imem.resp.bits.fault && io.imem.resp.bits.pageFault
+  val respHalf      = Wire(Vec(4, UInt(16.W)))
   for (j <- 0 until 4) {
     respHalf(j) := io.imem.resp.bits.inst(16 * j + 15, 16 * j)
   }
@@ -182,6 +185,11 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
       bufHalf(i).fault,
       inResp && io.imem.resp.bits.fault,
     )
+    h.pageFault := Mux(
+      inBuf,
+      bufHalf(i).pageFault,
+      inResp && respPageFault,
+    )
     h
   }
 
@@ -200,16 +208,22 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     bufHalf(0).fault,
     h0FromResp && io.imem.resp.bits.fault,
   )
+  h0.pageFault := Mux(
+    hwCount =/= 0.U,
+    bufHalf(0).pageFault,
+    h0FromResp && respPageFault,
+  )
   val h1 = effHalf(1)
   val h2 = effHalf(2)
   val h3 = effHalf(3)
 
   rvc0.io.inst := h0.data
 
-  val first32    = h0.data(1, 0) === "b11".U
-  val firstNeed  = Mux(first32, 2.U(3.W), 1.U(3.W))
-  val haveFirst  = hwCountEff >= firstNeed
-  val faultFirst = Mux(first32, h0.fault || h1.fault, h0.fault)
+  val first32        = h0.data(1, 0) === "b11".U
+  val firstNeed      = Mux(first32, 2.U(3.W), 1.U(3.W))
+  val haveFirst      = hwCountEff >= firstNeed
+  val faultFirst     = Mux(first32, h0.fault || h1.fault, h0.fault)
+  val pageFaultFirst = Mux(first32, h0.pageFault || h1.pageFault, h0.pageFault)
 
   val secondData = Mux(first32, h2.data, h1.data)
   rvc1.io.inst := secondData
@@ -221,6 +235,11 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     second32,
     Mux(first32, h2.fault || h3.fault, h1.fault || h2.fault),
     Mux(first32, h2.fault, h1.fault),
+  )
+  val pageFaultSecond = Mux(
+    second32,
+    Mux(first32, h2.pageFault || h3.pageFault, h1.pageFault || h2.pageFault),
+    Mux(first32, h2.pageFault, h1.pageFault),
   )
 
   val firstLen  = Mux(first32, 4.U(4.W), 2.U(4.W))
@@ -286,7 +305,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
       out0.legal := rvc0.io.legal
     }
   }.otherwise {
-    out0.fault := true.B
+    out0.fault     := true.B
+    out0.faultPage := pageFaultFirst
   }
   val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
   out1.pc := Mux(first32, streamPcPlus4, streamPcPlus2)
@@ -306,7 +326,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
       out1.legal := rvc1.io.legal
     }
   }.otherwise {
-    out1.fault := true.B
+    out1.fault     := true.B
+    out1.faultPage := pageFaultSecond
   }
 
   // Enqueue extracted instructions independently of Frontend backpressure.
@@ -433,8 +454,9 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     val data = Mux(respFault, 0.U(16.W), respHalf(j(1, 0)))
     for (r <- 0 until 4) {
       when(wr && row === r.U) {
-        hwBanks(b)(r).data  := data
-        hwBanks(b)(r).fault := respFault
+        hwBanks(b)(r).data      := data
+        hwBanks(b)(r).fault     := respFault
+        hwBanks(b)(r).pageFault := respFault && respPageFault
       }
     }
   }

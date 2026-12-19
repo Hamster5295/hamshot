@@ -8,6 +8,7 @@ import hamshot.core.rob.DispatchEntry
 import hamshot.core.rob.RobConfig
 import hamshot.isa.DecodeInfo
 import hamshot.isa.OpClass
+import hamshot.isa.Priv
 import hamshot.isa.SystemOp
 import hamshot.isa.TrapCause
 
@@ -22,6 +23,7 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
 
   val csrMstatusFS = Input(UInt(2.W))
   val csrFrm       = Input(UInt(3.W))
+  val csrPriv      = Input(UInt(2.W))
   val irqValid     = Input(Bool())
 
   val trapRedirect      = Input(Bool())
@@ -210,27 +212,40 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   )
   def dispatch(f: FetchInst, di: DecodeInfo): DispatchEntry = {
     val e = WireDefault(0.U.asTypeOf(new DispatchEntry))
-    e.pc           := f.pc
-    e.inst         := (if (p.Sim) f.inst else 0.U)
-    e.len          := f.len
-    e.info         := di
-    e.predTaken    := f.predTaken
-    e.targetAddr   := Mux(di.opClass === OpClass.csr, rawInst(f), f.predTarget)
+    e.pc         := f.pc
+    e.inst       := (if (p.Sim) f.inst else 0.U)
+    e.len        := f.len
+    e.info       := di
+    e.predTaken  := f.predTaken
+    e.targetAddr := Mux(
+      di.opClass === OpClass.csr || di.opClass === OpClass.system,
+      rawInst(f),
+      f.predTarget,
+    )
     e.predBhtIndex := f.predBhtIndex
     e.predRasPtr   := f.predRasPtr
     e
   }
   val entry0 = dispatch(f0, di0)
-  entry0.tval  := initialTval
-  entry0.exc   := firstExc
+  entry0.tval := initialTval
+  entry0.exc  := firstExc
+  val ecallCause = Mux(
+    io.csrPriv === Priv.U,
+    TrapCause.EcallFromU.U,
+    Mux(io.csrPriv === Priv.S, TrapCause.EcallFromS.U, TrapCause.EcallFromM.U),
+  )
   entry0.cause := Mux(
     f0.fault,
-    TrapCause.InstructionAccessFault.U,
+    Mux(
+      f0.faultPage,
+      TrapCause.InstructionPageFault.U,
+      TrapCause.InstructionAccessFault.U,
+    ),
     Mux(
       firstSysTrap,
       Mux(
         di0.systemOp === SystemOp.ecall,
-        TrapCause.EcallFromM.U,
+        ecallCause,
         TrapCause.Breakpoint.U,
       ),
       TrapCause.IllegalInstruction.U,

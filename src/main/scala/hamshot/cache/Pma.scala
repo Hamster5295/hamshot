@@ -13,6 +13,9 @@ class PmaIO extends Bundle {
   val dWrite     = Input(Bool())
   val dAllowed   = Output(Bool())
   val dCacheable = Output(Bool())
+
+  val pAddr    = Input(UInt(32.W))
+  val pAllowed = Output(Bool())
 }
 
 /**
@@ -34,6 +37,7 @@ class Pma(implicit p: HamshotParameter) extends Module {
 
   private val iMatches = matches(io.iAddr)
   private val dMatches = matches(io.dAddr)
+  private val pMatches = matches(io.pAddr)
 
   io.iExec := (iMatches zip p.Pma)
     .map { case (m, r) => m && r.Execute.B }
@@ -52,6 +56,11 @@ class Pma(implicit p: HamshotParameter) extends Module {
     .getOrElse(false.B)
   io.dCacheable := (dMatches zip p.Pma)
     .map { case (m, r) => m && r.Cacheable.B }
+    .reduceOption(_ || _)
+    .getOrElse(false.B)
+
+  io.pAllowed := (pMatches zip p.Pma)
+    .map { case (m, r) => m && r.Read.B }
     .reduceOption(_ || _)
     .getOrElse(false.B)
 }

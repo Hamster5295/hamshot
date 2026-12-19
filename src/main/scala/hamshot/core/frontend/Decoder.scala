@@ -433,6 +433,10 @@ class Decoder(implicit p: HamshotParameter) extends Module {
             info.legal    := true.B
             info.systemOp := SystemOp.ebreak
           }
+          is("h10200073".U) {
+            info.legal    := true.B
+            info.systemOp := SystemOp.sret
+          }
           is("h30200073".U) {
             info.legal    := true.B
             info.systemOp := SystemOp.mret
@@ -441,6 +445,10 @@ class Decoder(implicit p: HamshotParameter) extends Module {
             info.legal    := true.B
             info.systemOp := SystemOp.wfi
           }
+        }
+        when(rd === 0.U && funct7 === "b0001001".U) {
+          info.legal    := true.B
+          info.systemOp := SystemOp.sfenceVma
         }
       }.otherwise {
         val csrOp = funct3 =/= "b100".U
