@@ -72,6 +72,11 @@ private class RobTable[T <: Data](
   }
 }
 
+class RobException extends Bundle {
+  val cause = UInt(6.W)
+  val tval  = UInt(32.W)
+}
+
 /** Retirement is driven only by the head pair, the completion bit vector and
   * the oldest outstanding exception. Dispatch is stopped during rollback;
   * execution of survivors and outstanding responses can continue. Undo walks
@@ -84,20 +89,28 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val iq     = Module(new IssueQueue)
   val prf    = Module(new PhysicalRegFile)
   prf.io.fwd := io.mulBypass
-  val head            = RegInit(0.U(IdxWidth.W))
-  val tail            = RegInit(0.U(IdxWidth.W))
-  val count           = RegInit(0.U(CountWidth.W))
-  val archPc          = RegInit(p.ResetValue.U(32.W))
-  val done            = RegInit(0.U(Depth.W))
-  val serial          = RegInit(false.B)
-  val serialId        = Reg(UInt(IdxWidth.W))
-  val serialSrc       = Reg(UInt(p.PhysWidth.W))
-  val undoTail        = Reg(UInt(IdxWidth.W))
-  val undoCount       = RegInit(0.U(CountWidth.W))
-  val recovering      = undoCount.orR
-  val excBits         = RegInit(VecInit(Seq.fill(Depth)(false.B)))
-  val excCause        = RegInit(VecInit(Seq.fill(Depth)(0.U(6.W))))
-  val excTval         = RegInit(VecInit(Seq.fill(Depth)(0.U(32.W))))
+  val head       = RegInit(0.U(IdxWidth.W))
+  val tail       = RegInit(0.U(IdxWidth.W))
+  val count      = RegInit(0.U(CountWidth.W))
+  val archPc     = RegInit(p.ResetValue.U(32.W))
+  val done       = RegInit(0.U(Depth.W))
+  val serial     = RegInit(false.B)
+  val serialId   = Reg(UInt(IdxWidth.W))
+  val serialSrc  = Reg(UInt(p.PhysWidth.W))
+  val undoTail   = Reg(UInt(IdxWidth.W))
+  val undoCount  = RegInit(0.U(CountWidth.W))
+  val recovering = undoCount.orR
+  // Exception metadata is split by producer so each source owns one write
+  // port and the cause/tval payload stays in distributed RAM. The tag table
+  // records which source (if any) holds the exception for each ROB entry.
+  val excSrcNone      = 0.U(2.W)
+  val excSrcDispatch  = 1.U(2.W)
+  val excSrcComp2     = 2.U(2.W)
+  val excSrcComp3     = 3.U(2.W)
+  val excTag          = RegInit(VecInit(Seq.fill(Depth)(0.U(2.W))))
+  val excDispatch     = Mem(Depth, new RobException)
+  val excComp2        = Mem(Depth, new RobException)
+  val excComp3        = Mem(Depth, new RobException)
   val taken           = Reg(UInt(Depth.W))
   val patched         = RegInit(0.U(Depth.W))
   val targets         = Mem(Depth, UInt(32.W))
@@ -223,39 +236,74 @@ class Rob(implicit p: HamshotParameter) extends Module {
   if (p.ExtF)
     when(io.comp(0).valid)(flags.get.write(io.comp(0).idx, io.comp(0).fflags))
 
+  def exceptionInfo(cause: UInt, tval: UInt): RobException = {
+    val info = Wire(new RobException)
+    info.cause := cause
+    info.tval  := tval
+    info
+  }
+  val alloc0Exc = io.alloc(0).valid && io.alloc(0).bits.exc
+  val comp2Exc  = io.comp(2).valid && io.comp(2).exc
+  val comp3Exc  = io.comp(3).valid && io.comp(3).exc
+  if (p.Sim) {
+    // Frontend serializes dispatch-time exceptions into slot 0, and the core
+    // only produces execution exceptions on completion ports 2 and 3.
+    assert(!(io.alloc(1).valid && io.alloc(1).bits.exc))
+    assert(!(io.comp(0).valid && io.comp(0).exc))
+    assert(!(io.comp(1).valid && io.comp(1).exc))
+  }
+  when(alloc0Exc) {
+    excDispatch.write(
+      tail,
+      exceptionInfo(io.alloc(0).bits.cause, io.alloc(0).bits.tval),
+    )
+  }
+  when(comp2Exc) {
+    excComp2.write(
+      io.comp(2).idx,
+      exceptionInfo(io.comp(2).cause, io.comp(2).tval),
+    )
+  }
+  when(comp3Exc) {
+    excComp3.write(
+      io.comp(3).idx,
+      exceptionInfo(io.comp(3).cause, io.comp(3).tval),
+    )
+  }
   when(io.alloc(0).valid) {
-    excBits(tail) := io.alloc(0).bits.exc
-    when(io.alloc(0).bits.exc) {
-      excCause(tail) := io.alloc(0).bits.cause
-      excTval(tail)  := io.alloc(0).bits.tval
-    }
+    excTag(tail) := Mux(io.alloc(0).bits.exc, excSrcDispatch, excSrcNone)
   }
   when(io.alloc(1).valid) {
-    excBits(tail + 1.U) := io.alloc(1).bits.exc
-    when(io.alloc(1).bits.exc) {
-      excCause(tail + 1.U) := io.alloc(1).bits.cause
-      excTval(tail + 1.U)  := io.alloc(1).bits.tval
-    }
+    excTag(tail + 1.U) := excSrcNone
   }
-  for (c <- io.comp) {
-    when(c.valid && c.exc) {
-      excBits(c.idx)  := true.B
-      excCause(c.idx) := c.cause
-      excTval(c.idx)  := c.tval
-    }
+  when(comp2Exc) {
+    excTag(io.comp(2).idx) := excSrcComp2
+  }
+  when(comp3Exc) {
+    excTag(io.comp(3).idx) := excSrcComp3
   }
 
   for (i <- 0 until 2) {
-    val idx  = head + i.U
-    val data = if (i == 0) first else payload.read(idx)
-    val e    = io.retire(i)
+    val idx          = head + i.U
+    val data         = if (i == 0) first else payload.read(idx)
+    val e            = io.retire(i)
+    val tag          = excTag(idx)
+    val dispatchInfo = excDispatch(idx)
+    val comp2Info    = excComp2(idx)
+    val comp3Info    = excComp3(idx)
+    val info         = WireDefault(0.U.asTypeOf(new RobException))
+    switch(tag) {
+      is(excSrcDispatch)(info := dispatchInfo)
+      is(excSrcComp2)(info    := comp2Info)
+      is(excSrcComp3)(info    := comp3Info)
+    }
     e.waiveAs[DispatchEntry](_.valid, _.done, _.result, _.taken, _.fflags) :<=
       data
     e.valid  := count > i.U
     e.done   := done(idx)
-    e.exc    := excBits(idx)
-    e.cause  := excCause(idx)
-    e.result := excTval(idx)
+    e.exc    := tag =/= excSrcNone
+    e.cause  := info.cause
+    e.result := info.tval
     e.taken  := taken(idx)
     e.fflags := (if (p.ExtF) flags.get.read(idx) else 0.U)
     val update = mapping.read(idx)
