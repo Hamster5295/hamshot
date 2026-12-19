@@ -32,10 +32,13 @@ class FetchPort extends Bundle {
 
 /** Word-aligned 32-bit data request with byte write strobes. */
 class DataReq extends Bundle {
-  val write = Bool()
-  val addr  = UInt(32.W)
-  val wdata = UInt(32.W)
-  val wstrb = UInt(4.W)
+  val write     = Bool()
+  val addr      = UInt(32.W)
+  val wdata     = UInt(32.W)
+  val wstrb     = UInt(4.W)
+  val atomic    = Bool()
+  val atomicOp  = UInt(4.W)
+  val atomicSrc = UInt(32.W)
 }
 
 /** 32-bit data response returning the aligned word containing `addr`. */

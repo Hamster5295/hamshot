@@ -9,6 +9,7 @@ import hamshot.FetchPort
 import hamshot.FetchReq
 import hamshot.FetchResp
 import hamshot.HamshotParameter
+import hamshot.isa.AtomicOp
 import hamshot.isa.Priv
 
 /** Cached leaf permission bits stored in the unified TLB. */
@@ -17,13 +18,15 @@ class TlbFlags extends Bundle {
   val w = Bool()
   val x = Bool()
   val u = Bool()
+  val g = Bool()
   val d = Bool()
 }
 
 class TlbLookup extends Bundle {
-  val hit   = Bool()
-  val flags = new TlbFlags
-  val ppn   = UInt(20.W)
+  val hit       = Bool()
+  val superpage = Bool()
+  val flags     = new TlbFlags
+  val ppn       = UInt(20.W)
 }
 
 /**
@@ -48,7 +51,10 @@ class MmuIO(implicit p: HamshotParameter) extends Bundle {
   val priv       = Input(UInt(2.W))
   val satp       = Input(UInt(32.W))
   val mstatus    = Input(UInt(32.W))
-  val tlbFlush   = Input(Bool())
+  val sfence     = Input(Bool())
+  val sfenceVa   = Input(UInt(32.W))
+  val sfenceAsid = Input(UInt(9.W))
+  val walkAbort  = Input(Bool())
   val fetchFlush = Input(Bool())
 }
 
@@ -60,8 +66,11 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   private val tlbVpn     = Reg(Vec(tlbEntries, UInt(20.W)))
   private val tlbPpn     = Reg(Vec(tlbEntries, UInt(20.W)))
   private val tlbFlags   = Reg(Vec(tlbEntries, new TlbFlags))
+  private val tlbAsid    = Reg(Vec(tlbEntries, UInt(9.W)))
+  private val tlbSuper   = Reg(Vec(tlbEntries, Bool()))
   private val tlbValid   = RegInit(0.U(tlbEntries.W))
   private val tlbRepl    = RegInit(0.U(tlbIdxW.W))
+  private val curAsid    = io.satp(30, 22)
 
   val priv     = io.priv
   val privM    = priv === Priv.M
@@ -74,16 +83,32 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   def lookup(va: UInt): TlbLookup = {
     val res  = Wire(new TlbLookup)
     val vpn  = va(31, 12)
-    val hits =
-      VecInit((0 until tlbEntries).map(i => tlbValid(i) && tlbVpn(i) === vpn))
+    val hits = VecInit((0 until tlbEntries).map { i =>
+      val vpnHit = Mux(
+        tlbSuper(i),
+        tlbVpn(i)(19, 10) === vpn(19, 10),
+        tlbVpn(i) === vpn,
+      )
+      tlbValid(i) && vpnHit && (tlbFlags(i).g || tlbAsid(i) === curAsid)
+    })
     val idx = PriorityEncoder(hits.asUInt)
-    res.hit   := hits.asUInt.orR
-    res.flags := tlbFlags(idx)
-    res.ppn   := tlbPpn(idx)
+    res.hit       := hits.asUInt.orR
+    res.superpage := tlbSuper(idx)
+    res.flags     := tlbFlags(idx)
+    res.ppn       := tlbPpn(idx)
     res
   }
 
-  def checkPerm(
+  def tlbPhys(tlb: TlbLookup, va: UInt): UInt = {
+    val ppn = Mux(
+      tlb.superpage,
+      Cat(tlb.ppn(19, 10), va(21, 12)),
+      tlb.ppn,
+    )
+    Cat(ppn, va(11, 0))
+  }
+
+  def checkPermBase(
       flags:   TlbFlags,
       ctxPriv: UInt,
       ctxSum:  Bool,
@@ -103,10 +128,21 @@ class Mmu(implicit p: HamshotParameter) extends Module {
     val accessOk = Mux(
       isFetch,
       flags.x,
-      Mux(isWrite, flags.w && flags.d, flags.r || (ctxMxr && flags.x)),
+      Mux(isWrite, flags.w, flags.r || (ctxMxr && flags.x)),
     )
     userOk && accessOk
   }
+
+  def checkPerm(
+      flags:   TlbFlags,
+      ctxPriv: UInt,
+      ctxSum:  Bool,
+      ctxMxr:  Bool,
+      isFetch: Bool,
+      isWrite: Bool,
+  ): Bool =
+    checkPermBase(flags, ctxPriv, ctxSum, ctxMxr, isFetch, isWrite) &&
+      (!isWrite || flags.d)
 
   // ---------------------------------------------------------------------------
   // Shared page-table walker
@@ -116,6 +152,8 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   private val wWait1      = 2.U(3.W)
   private val wReq0       = 3.U(3.W)
   private val wWait0      = 4.U(3.W)
+  private val wWrReq      = 5.U(3.W)
+  private val wWrWait     = 6.U(3.W)
   private val wState      = RegInit(wIdle)
   private val wOwnerFetch = RegInit(false.B)
   private val wEpoch      = RegInit(0.U(4.W))
@@ -127,27 +165,33 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   private val wIsWrite    = RegInit(false.B)
   private val wIsFetch    = RegInit(false.B)
   private val wAddr       = RegInit(0.U(32.W))
+  private val wAsid       = RegInit(0.U(9.W))
+  private val wSavedPte   = RegInit(0.U(32.W))
+  private val wSavedFlags = RegInit(0.U.asTypeOf(new TlbFlags))
+  private val wSavedPhys  = RegInit(0.U(32.W))
+  private val wSavedPpn   = RegInit(0.U(20.W))
+  private val wSavedSuper = RegInit(false.B)
 
-  val wIsRootResp   = wState === wWait1
-  val wIsLeafResp   = wState === wWait0
-  val wAtResponse   = wIsRootResp || wIsLeafResp
-  val wRespPte      = io.ptw.resp.bits.rdata
-  val wPteV         = wRespPte(0)
-  val wPteR         = wRespPte(1)
-  val wPteW         = wRespPte(2)
-  val wPteX         = wRespPte(3)
-  val wPteU         = wRespPte(4)
-  val wPteA         = wRespPte(6)
-  val wPteD         = wRespPte(7)
-  val wPteLeaf      = wPteR || wPteX
-  val wPteBadRW     = !wPteV || (!wPteR && wPteW)
-  val wRootLeafBad  = wPteLeaf && ((wRespPte(19, 10) =/= 0.U) || !wPteA)
-  val wRootPtrBad   = !wPteLeaf && (wPteD || wPteA || wPteU)
-  val wLeafBad      = !wPteLeaf || !wPteA
-  val wPtePageFault = Mux(
+  val wIsRootResp = wState === wWait1
+  val wIsLeafResp = wState === wWait0
+  val wReadResp   = (wIsRootResp || wIsLeafResp) && io.ptw.resp.valid
+  val wWriteResp  = wState === wWrWait && io.ptw.resp.valid
+  val wRespPte    = io.ptw.resp.bits.rdata
+  val wPteV       = wRespPte(0)
+  val wPteR       = wRespPte(1)
+  val wPteW       = wRespPte(2)
+  val wPteX       = wRespPte(3)
+  val wPteU       = wRespPte(4)
+  val wPteG       = wRespPte(5)
+  val wPteA       = wRespPte(6)
+  val wPteD       = wRespPte(7)
+  val wPteLeaf    = wPteR || wPteX
+  val wPteBadRW   = !wPteV || (!wPteR && wPteW)
+  val wPteInvalid = Mux(
     wIsRootResp,
-    wPteBadRW || Mux(wPteLeaf, wRootLeafBad, wRootPtrBad),
-    wPteBadRW || wLeafBad,
+    wPteBadRW || (wPteLeaf && wRespPte(19, 10) =/= 0.U) ||
+      (!wPteLeaf && (wPteD || wPteA || wPteU)),
+    wPteBadRW || !wPteLeaf,
   )
   val wPteAccessFault = io.ptw.resp.bits.fault
   val wPteFlags       = Wire(new TlbFlags)
@@ -155,8 +199,9 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   wPteFlags.w := wPteW
   wPteFlags.x := wPteX
   wPteFlags.u := wPteU
+  wPteFlags.g := wPteG
   wPteFlags.d := wPteD
-  val wPtePermOk = checkPerm(
+  val wPtePermOk = checkPermBase(
     wPteFlags,
     wPriv,
     wSum,
@@ -171,39 +216,64 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   )
   val wPtePpn20 = Mux(
     wIsRootResp,
-    Cat(wRespPte(29, 20), wVa(21, 12)),
+    Cat(wRespPte(29, 20), 0.U(10.W)),
     wRespPte(29, 10),
   )
   val wPteNextAddr = Cat(wRespPte(29, 10), wVa(21, 12), 0.U(2.W))
+  val wPteUpdated  = wRespPte | "h00000040".U |
+    Mux(wIsWrite, "h00000080".U, 0.U)
+  val wUpdatedFlags = Wire(new TlbFlags)
+  wUpdatedFlags.r := wPteR
+  wUpdatedFlags.w := wPteW
+  wUpdatedFlags.x := wPteX
+  wUpdatedFlags.u := wPteU
+  wUpdatedFlags.g := wPteG
+  wUpdatedFlags.d := wPteD || wIsWrite
 
-  val wDoneResp      = wAtResponse && io.ptw.resp.valid
-  val wLiveBase      = wDoneResp && !wAborted && !io.tlbFlush
-  val wLiveData      = wLiveBase && !wOwnerFetch
-  val wLiveFetch     = wLiveBase && wOwnerFetch && !io.fetchFlush
-  val wLive          = wLiveData || wLiveFetch
-  val wPteOkLeaf     = !wPteAccessFault && !wPtePageFault && wPteLeaf
-  val wPteCont       = !wPteAccessFault && !wPtePageFault && !wPteLeaf
-  val wLeafValid     = wLive && wPteOkLeaf
-  val wLeafValidData = wLiveData && wPteOkLeaf
-  val wSuccess       = wLeafValid && wPtePermOk
-  val wSuccessData   = wLeafValidData && wPtePermOk
-  val wFaultPage     = wLive && !wPteAccessFault &&
-    (wPtePageFault || (wPteOkLeaf && !wPtePermOk))
-  val wFaultPageData = wLiveData && !wPteAccessFault &&
-    (wPtePageFault || (wPteOkLeaf && !wPtePermOk))
-  val wFaultAccess     = wLive && wPteAccessFault
-  val wFaultAccessData = wLiveData && wPteAccessFault
-  val wContinue        = wLive && wPteCont
-  val wTerminal        = wLive && !wPteCont
-  val wTerminalData    = wLiveData && !wPteCont
-  val wFillEn          = wLeafValid
+  val wLiveBase  = !wAborted && !io.sfence && !io.walkAbort
+  val wLiveData  = wLiveBase && !wOwnerFetch
+  val wLiveFetch = wLiveBase && wOwnerFetch && !io.fetchFlush
+  val wLive      = wLiveData || wLiveFetch
+  val wReadLive  = wReadResp && wLive
+  val wWriteLive = wWriteResp && wLive
 
-  io.ptw.req.valid      := (wState === wReq1) || (wState === wReq0)
-  io.ptw.req.bits.write := false.B
+  val wReadFaultAccess =
+    wReadLive && wPteAccessFault
+  val wReadFaultPage = wReadLive && !wPteAccessFault &&
+    (wPteInvalid || (wPteLeaf && !wPtePermOk))
+  val wReadNonLeafCont = wReadLive && !wPteAccessFault &&
+    !wPteInvalid && !wPteLeaf
+  val wReadLeafOk = wReadLive && !wPteAccessFault && !wPteInvalid &&
+    wPteLeaf && wPtePermOk
+  val wNeedAd          = !wPteA || (wIsWrite && !wPteD)
+  val wReadStartWrite  = wReadLeafOk && wNeedAd
+  val wReadLeafSuccess = wReadLeafOk && !wNeedAd
+
+  val wWriteFaultAccess = wWriteLive && io.ptw.resp.bits.fault
+  val wWriteSuccess     = wWriteLive && !io.ptw.resp.bits.fault
+
+  val wTerminal = wReadFaultAccess || wReadFaultPage ||
+    wReadLeafSuccess || wWriteFaultAccess || wWriteSuccess
+  val wSuccess   = wReadLeafSuccess || wWriteSuccess
+  val wFaultPage = wReadFaultPage
+  val wPhys      = Mux(wState === wWrWait, wSavedPhys, wPtePhys)
+  val wFillEn    = wReadLeafSuccess || wWriteSuccess
+  val wFillFlags = Mux(wState === wWrWait, wSavedFlags, wPteFlags)
+  val wFillPpn   = Mux(wState === wWrWait, wSavedPpn, wPtePpn20)
+  val wFillSuper = Mux(wState === wWrWait, wSavedSuper, wIsRootResp)
+
+  io.ptw.req.valid :=
+    (wState === wReq1) || (wState === wReq0) || (wState === wWrReq)
+  io.ptw.req.bits.write := wState === wWrReq
   io.ptw.req.bits.addr  := wAddr
-  io.ptw.req.bits.wdata := 0.U
-  io.ptw.req.bits.wstrb := 0.U
-  io.ptw.resp.ready     := wAtResponse
+  io.ptw.req.bits.wdata := wSavedPte
+  io.ptw.req.bits.wstrb :=
+    Mux(wState === wWrReq, "b1111".U(4.W), 0.U(4.W))
+  io.ptw.req.bits.atomic    := false.B
+  io.ptw.req.bits.atomicOp  := 0.U
+  io.ptw.req.bits.atomicSrc := 0.U
+  io.ptw.resp.ready         :=
+    wIsRootResp || wIsLeafResp || wState === wWrWait
 
   // ---------------------------------------------------------------------------
   // Fetch port
@@ -231,7 +301,14 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val fPendFaultReady = fPendValid && fPendFault && fOutstandingZero
   val fLookupTlb      = lookup(fLookupVa)
   val fLookupTlbOk    = fLookupTlb.hit &&
-    checkPerm(fLookupTlb.flags, fLookupPriv, false.B, false.B, true.B, false.B)
+    checkPermBase(
+      fLookupTlb.flags,
+      fLookupPriv,
+      false.B,
+      false.B,
+      true.B,
+      false.B,
+    )
   val fLookupActive = fLookupValid && !io.fetchFlush
 
   io.imem.req.ready := !fBlock &&
@@ -273,6 +350,9 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val dPendWrite       = RegInit(false.B)
   val dPendWdata       = RegInit(0.U(32.W))
   val dPendWstrb       = RegInit(0.U(4.W))
+  val dPendAtomic      = RegInit(false.B)
+  val dPendAtomicOp    = RegInit(0.U(4.W))
+  val dPendAtomicSrc   = RegInit(0.U(32.W))
   val dPendPriv        = RegInit(0.U(2.W))
   val dPendSum         = RegInit(false.B)
   val dPendMxr         = RegInit(false.B)
@@ -281,21 +361,24 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val dOutstanding     = RegInit(0.U(5.W))
   val dOutstandingZero = RegInit(true.B)
 
-  val dLookupValid = RegInit(false.B)
-  val dLookupVa    = RegInit(0.U(32.W))
-  val dLookupWrite = RegInit(false.B)
-  val dLookupWdata = RegInit(0.U(32.W))
-  val dLookupWstrb = RegInit(0.U(4.W))
-  val dLookupPriv  = RegInit(0.U(2.W))
-  val dLookupSum   = RegInit(false.B)
-  val dLookupMxr   = RegInit(false.B)
+  val dLookupValid     = RegInit(false.B)
+  val dLookupVa        = RegInit(0.U(32.W))
+  val dLookupWrite     = RegInit(false.B)
+  val dLookupWdata     = RegInit(0.U(32.W))
+  val dLookupWstrb     = RegInit(0.U(4.W))
+  val dLookupAtomic    = RegInit(false.B)
+  val dLookupAtomicOp  = RegInit(0.U(4.W))
+  val dLookupAtomicSrc = RegInit(0.U(32.W))
+  val dLookupPriv      = RegInit(0.U(2.W))
+  val dLookupSum       = RegInit(false.B)
+  val dLookupMxr       = RegInit(false.B)
 
   val dNeedTranslate  = dataPriv =/= Priv.M && io.satp(31)
   val dBlock          = dPendValid || dLookupValid
   val dPendCanForward = dPendValid && dPendForward
   val dPendFaultReady = dPendValid && dPendFault && dOutstandingZero
   val dLookupTlb      = lookup(dLookupVa)
-  val dLookupTlbOk    = dLookupTlb.hit && checkPerm(
+  val dLookupTlbOk    = dLookupTlb.hit && checkPermBase(
     dLookupTlb.flags,
     dLookupPriv,
     dLookupSum,
@@ -303,6 +386,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
     false.B,
     dLookupWrite,
   )
+  val dLookupNeedD = dLookupWrite && !dLookupTlb.flags.d
 
   io.dmem.req.ready := !dBlock &&
     (dNeedTranslate || io.dmemPhys.req.ready)
@@ -313,11 +397,21 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   io.dmemPhys.req.bits.addr :=
     Mux(dPendCanForward, dPendPhys, io.dmem.req.bits.addr)
   io.dmemPhys.req.bits.write :=
-    Mux(dPendCanForward, dPendWrite, io.dmem.req.bits.write)
+    Mux(
+      dPendCanForward,
+      dPendWrite && !dPendAtomic,
+      io.dmem.req.bits.write && !io.dmem.req.bits.atomic,
+    )
   io.dmemPhys.req.bits.wdata :=
     Mux(dPendCanForward, dPendWdata, io.dmem.req.bits.wdata)
   io.dmemPhys.req.bits.wstrb :=
     Mux(dPendCanForward, dPendWstrb, io.dmem.req.bits.wstrb)
+  io.dmemPhys.req.bits.atomic :=
+    Mux(dPendCanForward, dPendAtomic, io.dmem.req.bits.atomic)
+  io.dmemPhys.req.bits.atomicOp :=
+    Mux(dPendCanForward, dPendAtomicOp, io.dmem.req.bits.atomicOp)
+  io.dmemPhys.req.bits.atomicSrc :=
+    Mux(dPendCanForward, dPendAtomicSrc, io.dmem.req.bits.atomicSrc)
   val dPhysReqFire = io.dmemPhys.req.valid && io.dmemPhys.req.ready
 
   io.dmem.resp.valid          := io.dmemPhys.resp.valid || dPendFaultReady
@@ -354,6 +448,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
       wMxr        := dPendMxr
       wIsWrite    := dPendWrite
       wIsFetch    := false.B
+      wAsid       := curAsid
       wAddr       := rootAddr + Cat(0.U(20.W), dPendVa(31, 22), 0.U(2.W))
       wState      := wReq1
     }.elsewhen(startFetch) {
@@ -365,11 +460,12 @@ class Mmu(implicit p: HamshotParameter) extends Module {
       wMxr        := false.B
       wIsWrite    := false.B
       wIsFetch    := true.B
+      wAsid       := curAsid
       wAddr       := rootAddr + Cat(0.U(20.W), fPendVa(31, 22), 0.U(2.W))
       wState      := wReq1
     }
   }.otherwise {
-    when(io.tlbFlush || (wOwnerFetch && io.fetchFlush)) {
+    when(io.sfence || io.walkAbort || (wOwnerFetch && io.fetchFlush)) {
       wAborted := true.B
     }
   }
@@ -380,13 +476,26 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   when(wState === wReq0 && io.ptw.req.ready) {
     wState := wWait0
   }
-  when(wAtResponse && io.ptw.resp.valid) {
-    when(wContinue) {
+  when(wState === wWrReq && io.ptw.req.ready) {
+    wState := wWrWait
+  }
+  when(wReadResp) {
+    when(wReadNonLeafCont) {
       wAddr  := wPteNextAddr
       wState := wReq0
+    }.elsewhen(wReadStartWrite) {
+      wSavedPte   := wPteUpdated
+      wSavedFlags := wUpdatedFlags
+      wSavedPhys  := wPtePhys
+      wSavedPpn   := wPtePpn20
+      wSavedSuper := wIsRootResp
+      wState      := wWrReq
     }.otherwise {
       wState := wIdle
     }
+  }
+  when(wWriteResp) {
+    wState := wIdle
   }
 
   // Fetch pending state update.
@@ -430,7 +539,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
       fPendForward   := true.B
       fPendFault     := false.B
       fPendPageFault := false.B
-      fPendPhys      := Cat(fLookupTlb.ppn, fLookupVa(11, 0))
+      fPendPhys      := tlbPhys(fLookupTlb, fLookupVa)
     }.otherwise {
       fPendWalkReq   := false.B
       fPendForward   := false.B
@@ -443,7 +552,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
     fPendWalkReq := false.B
     when(wSuccess) {
       fPendForward := true.B
-      fPendPhys    := wPtePhys
+      fPendPhys    := wPhys
     }.otherwise {
       fPendFault     := true.B
       fPendPageFault := wFaultPage
@@ -463,63 +572,103 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   when(dLookupFire) {
     dLookupValid := true.B
     dLookupVa    := io.dmem.req.bits.addr
-    dLookupWrite := io.dmem.req.bits.write
-    dLookupWdata := io.dmem.req.bits.wdata
-    dLookupWstrb := io.dmem.req.bits.wstrb
-    dLookupPriv  := dataPriv
-    dLookupSum   := sum
-    dLookupMxr   := mxr
+    dLookupWrite := io.dmem.req.bits.write ||
+      (io.dmem.req.bits.atomic &&
+        io.dmem.req.bits.atomicOp =/= AtomicOp.lr.asUInt)
+    dLookupWdata     := io.dmem.req.bits.wdata
+    dLookupWstrb     := io.dmem.req.bits.wstrb
+    dLookupAtomic    := io.dmem.req.bits.atomic
+    dLookupAtomicOp  := io.dmem.req.bits.atomicOp
+    dLookupAtomicSrc := io.dmem.req.bits.atomicSrc
+    dLookupPriv      := dataPriv
+    dLookupSum       := sum
+    dLookupMxr       := mxr
   }
   when(dLookupValid) {
-    dLookupValid := false.B
-    dPendValid   := true.B
-    dPendVa      := dLookupVa
-    dPendWrite   := dLookupWrite
-    dPendWdata   := dLookupWdata
-    dPendWstrb   := dLookupWstrb
-    dPendPriv    := dLookupPriv
-    dPendSum     := dLookupSum
-    dPendMxr     := dLookupMxr
-    dPendEpoch   := dEpoch + 1.U
-    dEpoch       := dEpoch + 1.U
+    dLookupValid   := false.B
+    dPendValid     := true.B
+    dPendVa        := dLookupVa
+    dPendWrite     := dLookupWrite
+    dPendWdata     := dLookupWdata
+    dPendWstrb     := dLookupWstrb
+    dPendAtomic    := dLookupAtomic
+    dPendAtomicOp  := dLookupAtomicOp
+    dPendAtomicSrc := dLookupAtomicSrc
+    dPendPriv      := dLookupPriv
+    dPendSum       := dLookupSum
+    dPendMxr       := dLookupMxr
+    dPendEpoch     := dEpoch + 1.U
+    dEpoch         := dEpoch + 1.U
     when(!dLookupTlb.hit) {
       dPendWalkReq   := true.B
       dPendForward   := false.B
       dPendFault     := false.B
       dPendPageFault := false.B
-    }.elsewhen(dLookupTlbOk) {
-      dPendWalkReq   := false.B
-      dPendForward   := true.B
-      dPendFault     := false.B
-      dPendPageFault := false.B
-      dPendPhys      := Cat(dLookupTlb.ppn, dLookupVa(11, 0))
-    }.otherwise {
+    }.elsewhen(!dLookupTlbOk) {
       dPendWalkReq   := false.B
       dPendForward   := false.B
       dPendFault     := true.B
       dPendPageFault := true.B
+    }.elsewhen(dLookupNeedD) {
+      dPendWalkReq   := true.B
+      dPendForward   := false.B
+      dPendFault     := false.B
+      dPendPageFault := false.B
+    }.otherwise {
+      dPendWalkReq   := false.B
+      dPendForward   := true.B
+      dPendFault     := false.B
+      dPendPageFault := false.B
+      dPendPhys      := tlbPhys(dLookupTlb, dLookupVa)
     }
   }
-  when(wTerminalData && dPendValid && dPendEpoch === wEpoch) {
+  when(wTerminal && !wOwnerFetch && dPendValid && dPendEpoch === wEpoch) {
     dPendWalkReq := false.B
-    when(wSuccessData) {
+    when(wSuccess) {
       dPendForward := true.B
-      dPendPhys    := wPtePhys
+      dPendPhys    := wPhys
     }.otherwise {
       dPendFault     := true.B
-      dPendPageFault := wFaultPageData
+      dPendPageFault := wFaultPage
     }
   }
 
-  // TLB fill and invalidation have priority over walker results.
-  when(io.tlbFlush) {
-    tlbValid := 0.U
+  // TLB fill and selective SFENCE.VMA invalidation.
+  val fillMatch = VecInit((0 until tlbEntries).map { i =>
+    val vpnMatch = Mux(
+      wFillSuper,
+      tlbVpn(i)(19, 10) === wVa(31, 22),
+      tlbVpn(i) === wVa(31, 12),
+    )
+    val asidMatch = Mux(
+      tlbFlags(i).g || wFillFlags.g,
+      tlbFlags(i).g && wFillFlags.g,
+      tlbAsid(i) === wAsid,
+    )
+    tlbValid(i) && tlbSuper(i) === wFillSuper && vpnMatch && asidMatch
+  })
+  val fillExisting = fillMatch.asUInt.orR
+  val fillIdx = Mux(fillExisting, PriorityEncoder(fillMatch.asUInt), tlbRepl)
+  val sfenceClear = VecInit((0 until tlbEntries).map { i =>
+    val vaHit = io.sfenceVa === 0.U || Mux(
+      tlbSuper(i),
+      tlbVpn(i)(19, 10) === io.sfenceVa(31, 22),
+      tlbVpn(i) === io.sfenceVa(31, 12),
+    )
+    val asidHit = io.sfenceAsid === 0.U ||
+      (!tlbFlags(i).g && tlbAsid(i) === io.sfenceAsid)
+    tlbValid(i) && vaHit && asidHit
+  }).asUInt
+  when(io.sfence) {
+    tlbValid := tlbValid & ~sfenceClear
     tlbRepl  := 0.U
   }.elsewhen(wFillEn) {
-    tlbVpn(tlbRepl)   := wVa(31, 12)
-    tlbPpn(tlbRepl)   := wPtePpn20
-    tlbFlags(tlbRepl) := wPteFlags
-    tlbValid          := tlbValid | (1.U(tlbEntries.W) << tlbRepl)
-    tlbRepl           := tlbRepl + 1.U
+    tlbVpn(fillIdx)   := wVa(31, 12)
+    tlbPpn(fillIdx)   := wFillPpn
+    tlbFlags(fillIdx) := wFillFlags
+    tlbAsid(fillIdx)  := wAsid
+    tlbSuper(fillIdx) := wFillSuper
+    tlbValid          := tlbValid | (1.U(tlbEntries.W) << fillIdx)
+    tlbRepl           := Mux(fillExisting, tlbRepl, tlbRepl + 1.U)
   }
 }

@@ -295,12 +295,15 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   io.stats.miss := s1Valid && s1Fresh && !s1Prefetch && !s1Hit
 
   // Bus request/response wiring for the refill state machine.
-  io.biu.req.valid      := missActive && missState === mReq
-  io.biu.req.bits.write := false.B
-  io.biu.req.bits.addr  := Cat(missAddr(31, offW), 0.U(offW.W))
-  io.biu.req.bits.len   := (lineWords - 1).U(4.W)
-  io.biu.wdata.valid    := false.B
-  io.biu.wdata.bits     := 0.U.asTypeOf(new BiuWriteData)
+  io.biu.req.valid          := missActive && missState === mReq
+  io.biu.req.bits.write     := false.B
+  io.biu.req.bits.addr      := Cat(missAddr(31, offW), 0.U(offW.W))
+  io.biu.req.bits.len       := (lineWords - 1).U(4.W)
+  io.biu.req.bits.atomic    := false.B
+  io.biu.req.bits.atomicOp  := 0.U
+  io.biu.req.bits.atomicSrc := 0.U
+  io.biu.wdata.valid        := false.B
+  io.biu.wdata.bits         := 0.U.asTypeOf(new BiuWriteData)
 
   private val fillLast      = beatIdx === (lineWords - 1).U
   private val fillCanFinish =

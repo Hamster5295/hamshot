@@ -15,6 +15,7 @@ object CsrAddr {
   val Stvec         = "h105".U(12.W)
   val Scounteren    = "h106".U(12.W)
   val Senvcfg       = "h10a".U(12.W)
+  val Senvcfgh      = "h11a".U(12.W)
   val Sscratch      = "h140".U(12.W)
   val Sepc          = "h141".U(12.W)
   val Scause        = "h142".U(12.W)
@@ -29,6 +30,7 @@ object CsrAddr {
   val Mtvec         = "h305".U(12.W)
   val Mcounteren    = "h306".U(12.W)
   val Menvcfg       = "h30a".U(12.W)
+  val Menvcfgh      = "h31a".U(12.W)
   val Mstatush      = "h310".U(12.W)
   val Mcountinhibit = "h320".U(12.W)
   val Mscratch      = "h340".U(12.W)
@@ -161,7 +163,10 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   val mcounterenReg = RegInit(0.U(32.W))
   val scounterenReg = RegInit(0.U(32.W))
   val menvcfgReg    = RegInit(0.U(32.W))
+  val menvcfghReg   = RegInit(0.U(32.W))
   val senvcfgReg    = RegInit(0.U(32.W))
+  val senvcfghReg   = RegInit(0.U(32.W))
+  val timeReg       = RegInit(0.U(64.W))
   val satpReg       = RegInit(0.U(32.W))
   val ssipReg       = RegInit(false.B)
   val stipReg       = RegInit(false.B)
@@ -330,6 +335,11 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
         readValid := true.B
         readWrite := true.B
       }
+      is(CsrAddr.Senvcfgh) {
+        readData  := senvcfghReg
+        readValid := true.B
+        readWrite := true.B
+      }
       is(CsrAddr.Sscratch) {
         readData  := sscratch
         readValid := true.B
@@ -400,6 +410,11 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
         readValid := true.B
         readWrite := true.B
       }
+      is(CsrAddr.Menvcfgh) {
+        readData  := menvcfghReg
+        readValid := true.B
+        readWrite := true.B
+      }
       is(CsrAddr.Mstatush) {
         readData  := 0.U
         readValid := true.B
@@ -464,11 +479,11 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
         readValid := true.B
       }
       is(CsrAddr.Time) {
-        readData  := 0.U
+        readData  := timeReg(31, 0)
         readValid := true.B
       }
       is(CsrAddr.Timeh) {
-        readData  := 0.U
+        readData  := timeReg(63, 32)
         readValid := true.B
       }
       is(CsrAddr.Instret) {
@@ -585,6 +600,9 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
       is(CsrAddr.Senvcfg) {
         senvcfgReg := wdata & "h00000001".U
       }
+      is(CsrAddr.Senvcfgh) {
+        senvcfghReg := wdata
+      }
       is(CsrAddr.Sscratch) {
         sscratch := wdata
       }
@@ -612,7 +630,7 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
       }
       is(CsrAddr.Misa) {}
       is(CsrAddr.Medeleg) {
-        medelegReg := wdata & "h0000b3fe".U
+        medelegReg := wdata & "h0000b3ff".U
       }
       is(CsrAddr.Mideleg) {
         midelegReg := wdata & "h00000222".U
@@ -629,6 +647,9 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
       }
       is(CsrAddr.Menvcfg) {
         menvcfgReg := wdata & "h00000001".U
+      }
+      is(CsrAddr.Menvcfgh) {
+        menvcfghReg := wdata
       }
       is(CsrAddr.Mstatush) {}
       is(CsrAddr.Mcountinhibit) {}
@@ -667,6 +688,7 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
 
   mcycle   := nextMcycle
   minstret := nextMinstret
+  timeReg  := timeReg + 1.U
 
   io.state.mstatus  := mstatus
   io.state.misa     := misaValue

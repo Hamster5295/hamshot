@@ -10,13 +10,14 @@ import hamshot.biu.BiuClient
 import hamshot.biu.BiuWriteData
 
 class L1DCacheIO(implicit p: HamshotParameter) extends Bundle {
-  val dmem      = Flipped(new DataPort)
-  val biu       = new BiuClient
-  val prefetch  = Flipped(Decoupled(new CachePrefetchReq))
-  val flushReq  = Input(Bool())
-  val flushDone = Output(Bool())
-  val idle      = Output(Bool())
-  val stats     = Output(new CacheStats)
+  val dmem       = Flipped(new DataPort)
+  val biu        = new BiuClient
+  val prefetch   = Flipped(Decoupled(new CachePrefetchReq))
+  val flushReq   = Input(Bool())
+  val invalidate = Input(Valid(UInt(32.W)))
+  val flushDone  = Output(Bool())
+  val idle       = Output(Bool())
+  val stats      = Output(new CacheStats)
 }
 
 /**
@@ -113,6 +114,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val sBypassResp = 8.U(4.W)
   private val sFlushRead  = 9.U(4.W)
   private val sFlushCheck = 10.U(4.W)
+  private val sAtomicReq  = 11.U(4.W)
+  private val sAtomicResp = 12.U(4.W)
 
   private val opState     = RegInit(sIdle)
   private val opActive    = opState =/= sIdle
@@ -134,6 +137,9 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val opWbIdx     = RegInit(0.U(wordW.W))
   private val opFillFault = RegInit(false.B)
   private val opCapData   = RegInit(0.U(32.W))
+  private val opAtomicOp  = RegInit(0.U(4.W))
+  private val opAtomicSrc = RegInit(0.U(32.W))
+  private val opAfterWb   = RegInit(false.B)
   private val wbDataReady = RegInit(false.B)
 
   private val flushServed  = RegInit(false.B)
@@ -154,8 +160,11 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     io.dmem.req.bits.addr,
     io.prefetch.bits.addr,
   )
-  inputReq.wdata := Mux(io.dmem.req.valid, io.dmem.req.bits.wdata, 0.U)
-  inputReq.wstrb := Mux(io.dmem.req.valid, io.dmem.req.bits.wstrb, 0.U)
+  inputReq.wdata     := Mux(io.dmem.req.valid, io.dmem.req.bits.wdata, 0.U)
+  inputReq.wstrb     := Mux(io.dmem.req.valid, io.dmem.req.bits.wstrb, 0.U)
+  inputReq.atomic    := io.dmem.req.valid && io.dmem.req.bits.atomic
+  inputReq.atomicOp  := io.dmem.req.bits.atomicOp
+  inputReq.atomicSrc := io.dmem.req.bits.atomicSrc
 
   // Combinational lookup for the registered input request.
   private val candSet      = setOf(s0Req.addr)
@@ -169,6 +178,12 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     opState === sFlushCheck
   private val tagRdSet  = Mux(flushTagRead, flushSet, candSet)
   private val tagLookup = VecInit((0 until ways).map(w => tagMem(w)(tagRdSet)))
+  private val atomicInvValid = opState === sAtomicReq && io.biu.req.fire
+  private val invValid       = io.invalidate.valid || atomicInvValid
+  private val invAddr = Mux(io.invalidate.valid, io.invalidate.bits, opAddr)
+  private val invSet  = setOf(invAddr)
+  private val invTag  = tagOf(invAddr)
+  private val invTags = VecInit((0 until ways).map(w => tagMem(w)(invSet)))
 
   private val candWayHit = VecInit((0 until ways).map { w =>
     valid(w)(candSet) && tagLookup(w) === candTag
@@ -191,6 +206,16 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   ).asUInt.orR
   private val candVictimTag = tagLookup(candVictim)
 
+  private val atomSet    = setOf(io.dmem.req.bits.addr)
+  private val atomTag    = tagOf(io.dmem.req.bits.addr)
+  private val atomTags   = VecInit((0 until ways).map(w => tagMem(w)(atomSet)))
+  private val atomHitVec = VecInit((0 until ways).map { w =>
+    valid(w)(atomSet) && atomTags(w) === atomTag
+  })
+  private val atomWay      = PriorityEncoder(atomHitVec.asUInt)
+  private val atomHit      = atomHitVec.asUInt.orR
+  private val atomWayDirty = atomHit && dirty(atomWay)(atomSet)
+
   private val dataRead   = Wire(Vec(ways, UInt(32.W)))
   private val hitRawData = dataRead(s1Way)
   private val hitData    = Mux(
@@ -208,11 +233,14 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val s1CanTake    = !s1Valid || stageHitDone
   private val s0Advance    = s0Valid && !opActive && !s1MissStart && s1CanTake
   private val canAccept = (!s0Valid || s0Advance) && !opActive && !io.flushReq
+  private val atomicIn  = io.dmem.req.valid && io.dmem.req.bits.atomic
+  private val atomicCanAccept = !s0Valid && !s1Valid && !opActive &&
+    !io.flushReq
 
-  io.dmem.req.ready := canAccept
+  io.dmem.req.ready := Mux(atomicIn, atomicCanAccept, canAccept)
   io.prefetch.ready := canAccept && !io.dmem.req.valid
 
-  private val acceptDemand   = io.dmem.req.fire
+  private val acceptDemand   = io.dmem.req.fire && !io.dmem.req.bits.atomic
   private val acceptPrefetch =
     !io.dmem.req.valid && io.prefetch.valid && canAccept
   private val s0Load             = acceptDemand || acceptPrefetch
@@ -261,8 +289,10 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     opCapData,
   )
 
+  private val atomicRespValid =
+    opState === sAtomicResp && io.biu.resp.valid
   respQ.io.enq.valid :=
-    hitRespValid || fillRespValid || bypassRespValid
+    hitRespValid || fillRespValid || bypassRespValid || atomicRespValid
   when(hitRespValid) {
     respQ.io.enq.bits.rdata     := Mux(s1Req.write, 0.U, hitData)
     respQ.io.enq.bits.fault     := false.B
@@ -270,6 +300,10 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   }.elsewhen(fillRespValid) {
     respQ.io.enq.bits.rdata     := Mux(opIsStore, 0.U, fillLoadData)
     respQ.io.enq.bits.fault     := fillFinalFault
+    respQ.io.enq.bits.pageFault := false.B
+  }.elsewhen(atomicRespValid) {
+    respQ.io.enq.bits.rdata     := io.biu.resp.bits.data
+    respQ.io.enq.bits.fault     := io.biu.resp.bits.fault
     respQ.io.enq.bits.pageFault := false.B
   }.otherwise {
     respQ.io.enq.bits.rdata     := 0.U
@@ -285,10 +319,13 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   io.stats.miss := s1Valid && s1Fresh && !s1Prefetch && !s1Hit
 
   // BIU request mux.
-  io.biu.req.valid      := false.B
-  io.biu.req.bits.write := false.B
-  io.biu.req.bits.addr  := 0.U
-  io.biu.req.bits.len   := 0.U
+  io.biu.req.valid          := false.B
+  io.biu.req.bits.write     := false.B
+  io.biu.req.bits.addr      := 0.U
+  io.biu.req.bits.len       := 0.U
+  io.biu.req.bits.atomic    := false.B
+  io.biu.req.bits.atomicOp  := 0.U
+  io.biu.req.bits.atomicSrc := 0.U
   when(opState === sWbReq) {
     io.biu.req.valid      := true.B
     io.biu.req.bits.write := true.B
@@ -304,6 +341,14 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     io.biu.req.bits.write := true.B
     io.biu.req.bits.addr  := opAddr
     io.biu.req.bits.len   := 0.U
+  }.elsewhen(opState === sAtomicReq) {
+    io.biu.req.valid          := true.B
+    io.biu.req.bits.write     := false.B
+    io.biu.req.bits.addr      := opAddr
+    io.biu.req.bits.len       := 0.U
+    io.biu.req.bits.atomic    := true.B
+    io.biu.req.bits.atomicOp  := opAtomicOp
+    io.biu.req.bits.atomicSrc := opAtomicSrc
   }
 
   // BIU write-data mux.
@@ -330,6 +375,40 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   }.elsewhen(opState === sFillRecv) {
     io.biu.resp.ready := !fillLast || !opNeedResp ||
       respQ.io.enq.ready
+  }.elsewhen(opState === sAtomicResp) {
+    io.biu.resp.ready := respQ.io.enq.ready
+  }
+
+  // Atomic bypass request: make older copies coherent, then issue directly to
+  // the BIU without cache allocation.
+  when(atomicIn && io.dmem.req.ready) {
+    opAddr      := io.dmem.req.bits.addr
+    opAtomicOp  := io.dmem.req.bits.atomicOp
+    opAtomicSrc := io.dmem.req.bits.atomicSrc
+    opNeedResp  := true.B
+    opPrefetch  := false.B
+    opIsStore   := false.B
+    opFlush     := false.B
+    opWT        := false.B
+    when(atomWayDirty) {
+      opVictim    := atomWay
+      opSet       := atomSet
+      opVictimTag := atomTags(atomWay)
+      opWbIdx     := 0.U
+      wbDataReady := false.B
+      opAfterWb   := true.B
+      opState     := sWbReq
+    }.otherwise {
+      when(atomHit) {
+        for (w <- 0 until ways) {
+          when(atomWay === w.U) {
+            valid(w)(atomSet) := false.B
+            dirty(w)(atomSet) := false.B
+          }
+        }
+      }
+      opState := sAtomicReq
+    }
   }
 
   // Input register stage.
@@ -501,7 +580,16 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   }
 
   when(opState === sWbResp && io.biu.resp.fire) {
-    when(opFlush) {
+    when(opAfterWb) {
+      for (w <- 0 until ways) {
+        when(opVictim === w.U) {
+          valid(w)(opSet) := false.B
+          dirty(w)(opSet) := false.B
+        }
+      }
+      opAfterWb := false.B
+      opState   := sAtomicReq
+    }.elsewhen(opFlush) {
       for (w <- 0 until ways) {
         when(opVictim === w.U) {
           valid(w)(opSet) := false.B
@@ -576,6 +664,26 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
       }
     }
     opState := sIdle
+  }
+  when(opState === sAtomicReq && io.biu.req.fire) {
+    opState := sAtomicResp
+  }
+  when(opState === sAtomicResp && io.biu.resp.fire) {
+    opState := sIdle
+  }
+
+  // Physical page-table A/D write invalidation from the PTW port.
+  when(invValid) {
+    for (w <- 0 until ways) {
+      when(valid(w)(invSet) && invTags(w) === invTag) {
+        valid(w)(invSet) := false.B
+        dirty(w)(invSet) := false.B
+      }
+    }
+    when(lastWriteValid &&
+      lastWriteAddr(31, offW) === invAddr(31, offW)) {
+      lastWriteValid := false.B
+    }
   }
 
   // Cache flush scan.

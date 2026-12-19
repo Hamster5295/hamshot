@@ -192,8 +192,11 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
       Mux(selFast, fastWord, wordAddr),
     ),
   )
-  io.dmem.req.bits.wdata := Mux(selStore, io.headStore.result, 0.U)
-  io.dmem.req.bits.wstrb := Mux(selStore, io.headStore.stStrb, 0.U)
+  io.dmem.req.bits.wdata     := Mux(selStore, io.headStore.result, 0.U)
+  io.dmem.req.bits.wstrb     := Mux(selStore, io.headStore.stStrb, 0.U)
+  io.dmem.req.bits.atomic    := false.B
+  io.dmem.req.bits.atomicOp  := 0.U
+  io.dmem.req.bits.atomicSrc := 0.U
 
   private val reqFire  = issueValid && io.dmem.req.fire
   private val metaPush = reqFire

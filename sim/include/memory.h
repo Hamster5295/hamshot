@@ -23,6 +23,8 @@ public:
   uint32_t read(uint32_t addr, bool &fault);
   bool write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
              int &result);
+  uint32_t atomic(uint32_t addr, uint32_t op, uint32_t src, bool &fault,
+                  bool &stop, int &result);
 
   bool isRam(uint32_t addr) const;
   bool isClint(uint32_t addr) const;
@@ -41,4 +43,6 @@ private:
   std::vector<uint8_t> ram_;
   std::vector<uint8_t> clint_;
   uint8_t irqPending_ = 0;
+  bool resvValid_ = false;
+  uint32_t resvAddr_ = 0;
 };

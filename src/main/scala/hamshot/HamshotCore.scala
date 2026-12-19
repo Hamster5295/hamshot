@@ -156,6 +156,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val aWait       = 2.U(2.W)
   val atomicState = RegInit(aIdle)
   val atomicAddr  = RegInit(0.U(32.W))
+  val sfencePhase = RegInit(false.B)
+  val sfenceVaReg = RegInit(0.U(32.W))
   val atomicHead  =
     serialAtHead && headEntry.info.opClass === OpClass.atomic
   val atomicReq = WireDefault(0.U.asTypeOf(new AtomicReq))
@@ -165,7 +167,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   atomic.io.req.valid :=
     atomicState === aRead && atomicHead && !trapValid
   atomic.io.req.bits        := atomicReq
-  robUnit.io.serialReadSel2 := atomicState === aRead
+  robUnit.io.serialReadSel2 := (atomicState === aRead) || sfencePhase
 
   when(trapValid) {
     atomicState := aIdle
@@ -258,10 +260,13 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val mretNow       = sysExecNow && sysOp === SystemOp.mret && privM
   val sretNow       = sysExecNow && sysOp === SystemOp.sret &&
     !privU && !(privS && mstatusTsr)
-  val xretNow       = mretNow || sretNow
-  val fenceNow      = sysExecNow && sysOp === SystemOp.fence
-  val fenceiNow     = sysExecNow && sysOp === SystemOp.fencei
-  val sfenceVmaNow  = sysExecNow && sysOp === SystemOp.sfenceVma
+  val xretNow     = mretNow || sretNow
+  val fenceNow    = sysExecNow && sysOp === SystemOp.fence
+  val fenceiNow   = sysExecNow && sysOp === SystemOp.fencei
+  val sfenceOpNow = sysExecNow && sysOp === SystemOp.sfenceVma &&
+    !sysPrivIllegal
+  val sfenceWaiting = sfenceOpNow && !sfencePhase
+  val sfenceVmaNow  = sfenceOpNow && sfencePhase
   val sysNeedsMaint = fenceNow || fenceiNow || sfenceVmaNow
   val sysNopNow     = WireDefault(false.B)
 
@@ -277,7 +282,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       csrSatpWrite && !csrSatpMaintDone && !maintBusy
 
     sysNopNow := sysExecNow && !sysIllegalNow && !xretNow &&
-      (!sysNeedsMaint || sysMaintDone)
+      !sfenceWaiting && (!sysNeedsMaint || sysMaintDone)
 
     io.cacheMaint.valid            := maintBusy && !maintSent
     io.cacheMaint.bits.flushD      := true.B
@@ -301,10 +306,21 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   } else {
     // With no cache instantiated fence/fence.i keep their original immediate
     // serialized completion and do not pay a maintenance handshake.
-    sysNopNow                      := sysExecNow && !sysIllegalNow && !xretNow
+    sysNopNow := sysExecNow && !sysIllegalNow && !xretNow && !sfenceWaiting
     io.cacheMaint.valid            := false.B
     io.cacheMaint.bits.flushD      := false.B
     io.cacheMaint.bits.invalidateI := false.B
+  }
+
+  when(trapValid || sysIllegalNow) {
+    sfencePhase := false.B
+  }.otherwise {
+    when(sfenceWaiting) {
+      sfenceVaReg := robUnit.io.csrSource
+      sfencePhase := true.B
+    }.elsewhen(sfenceVmaNow && sysNopNow) {
+      sfencePhase := false.B
+    }
   }
 
   val csrDeliver        = csrPending && !robUnit.io.draining
@@ -379,7 +395,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val fenceiFlushQ   = RegInit(false.B)
   val fencePcQ       = RegInit(0.U(32.W))
   val sfenceComplete = sysNopNow && sysOp === SystemOp.sfenceVma
-  val tlbFlushPulse  = satpWriteComplete || sfenceComplete
   val sysFlushNow    = sysNopNow &&
     (sysOp === SystemOp.fencei || sysOp === SystemOp.sfenceVma)
   val pipelineFlushNow   = sysFlushNow || satpWriteComplete
@@ -583,7 +598,10 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   mmu.io.priv              := csr.io.state.priv
   mmu.io.satp              := csr.io.state.satp
   mmu.io.mstatus           := csr.io.state.mstatus
-  mmu.io.tlbFlush          := tlbFlushPulse
+  mmu.io.sfence            := sfenceComplete
+  mmu.io.sfenceVa          := sfenceVaReg
+  mmu.io.sfenceAsid        := robUnit.io.csrSource(8, 0)
+  mmu.io.walkAbort         := satpWriteComplete
   frontend.io.l1FlushReady := io.ifetchFlushReady
   io.ifetchFlush           := frontend.io.l1Flush
   mmu.io.fetchFlush        := frontend.io.l1Flush && io.ifetchFlushReady &&

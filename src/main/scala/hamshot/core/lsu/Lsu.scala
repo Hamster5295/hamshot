@@ -342,9 +342,12 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
       Mux(fastStart, fastWord, directLoadAddr),
     ),
   )
-  io.dmem.req.bits.wdata := Mux(storeReq, io.headStore.result, 0.U)
-  io.dmem.req.bits.wstrb := Mux(storeReq, io.headStore.stStrb, 0.U)
-  io.dmem.resp.ready     := memState === memDrain ||
+  io.dmem.req.bits.wdata     := Mux(storeReq, io.headStore.result, 0.U)
+  io.dmem.req.bits.wstrb     := Mux(storeReq, io.headStore.stStrb, 0.U)
+  io.dmem.req.bits.atomic    := false.B
+  io.dmem.req.bits.atomicOp  := 0.U
+  io.dmem.req.bits.atomicSrc := 0.U
+  io.dmem.resp.ready         := memState === memDrain ||
     memState === memLoadRsp || (memState === memStoRsp && !io.branchFlush)
 
   val nextMemState = WireDefault(memState)

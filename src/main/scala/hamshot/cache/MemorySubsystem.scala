@@ -85,6 +85,7 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   pma.io.dAddr  := io.dmem.req.bits.addr
   pma.io.dWrite := io.dmem.req.bits.write
   pma.io.pAddr  := io.ptw.req.bits.addr
+  pma.io.pWrite := io.ptw.req.bits.write
 
   private val iAllowed   = pma.io.iExec
   private val iCacheable = pma.io.iCacheable && iCacheOn.B
@@ -126,7 +127,11 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   io.ifetchFlushReady :=
     iCacheOn.B && iFlushReady && !maintBlock && !ufetch.io.busy && !uPending
   iFlushAccept := io.ifetchFlush && io.ifetchFlushReady
+  private val ptwWriteFire =
+    io.ptw.req.valid && io.ptw.req.ready && io.ptw.req.bits.write
   dcache.foreach { c =>
+    c.io.invalidate.valid   := ptwWriteFire
+    c.io.invalidate.bits    := io.ptw.req.bits.addr
     c.io.flushReq           := mState === mFlushD
     dcacheIdle              := c.io.idle
     dcacheFlushDone         := c.io.flushDone

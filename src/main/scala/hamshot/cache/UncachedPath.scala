@@ -39,13 +39,16 @@ class UncachedFetch(implicit p: HamshotParameter) extends Module {
   io.req.ready := state === sIdle
   io.busy      := state =/= sIdle
 
-  io.biu.req.valid      := state === sReq
-  io.biu.req.bits.write := false.B
-  io.biu.req.bits.addr  := addrReg
-  io.biu.req.bits.len   := 1.U
-  io.biu.wdata.valid    := false.B
-  io.biu.wdata.bits     := 0.U.asTypeOf(new BiuWriteData)
-  io.biu.resp.ready     := state === sWait
+  io.biu.req.valid          := state === sReq
+  io.biu.req.bits.write     := false.B
+  io.biu.req.bits.addr      := addrReg
+  io.biu.req.bits.len       := 1.U
+  io.biu.req.bits.atomic    := false.B
+  io.biu.req.bits.atomicOp  := 0.U
+  io.biu.req.bits.atomicSrc := 0.U
+  io.biu.wdata.valid        := false.B
+  io.biu.wdata.bits         := 0.U.asTypeOf(new BiuWriteData)
+  io.biu.resp.ready         := state === sWait
 
   io.resp.valid          := state === sResp
   io.resp.bits.inst      := respData
@@ -114,15 +117,18 @@ class UncachedData(implicit p: HamshotParameter) extends Module {
   io.req.ready := state === tIdle
   io.busy      := state =/= tIdle
 
-  io.biu.req.valid       := state === tReq
-  io.biu.req.bits.write  := reqReg.write
-  io.biu.req.bits.addr   := reqReg.addr
-  io.biu.req.bits.len    := 0.U
-  io.biu.wdata.valid     := state === tData
-  io.biu.wdata.bits.data := reqReg.wdata
-  io.biu.wdata.bits.strb := reqReg.wstrb
-  io.biu.wdata.bits.last := true.B
-  io.biu.resp.ready      := state === tWait
+  io.biu.req.valid          := state === tReq
+  io.biu.req.bits.write     := reqReg.write && !reqReg.atomic
+  io.biu.req.bits.addr      := reqReg.addr
+  io.biu.req.bits.len       := 0.U
+  io.biu.req.bits.atomic    := reqReg.atomic
+  io.biu.req.bits.atomicOp  := reqReg.atomicOp
+  io.biu.req.bits.atomicSrc := reqReg.atomicSrc
+  io.biu.wdata.valid        := state === tData && !reqReg.atomic
+  io.biu.wdata.bits.data    := reqReg.wdata
+  io.biu.wdata.bits.strb    := reqReg.wstrb
+  io.biu.wdata.bits.last    := true.B
+  io.biu.resp.ready         := state === tWait
 
   io.resp.valid          := state === tResp
   io.resp.bits.rdata     := respData
@@ -141,7 +147,7 @@ class UncachedData(implicit p: HamshotParameter) extends Module {
   }
 
   when(state === tReq && io.biu.req.fire) {
-    state := Mux(reqReg.write, tData, tWait)
+    state := Mux(reqReg.write && !reqReg.atomic, tData, tWait)
   }
 
   when(state === tData && io.biu.wdata.fire) {
@@ -149,7 +155,11 @@ class UncachedData(implicit p: HamshotParameter) extends Module {
   }
 
   when(state === tWait && io.biu.resp.fire) {
-    respData  := Mux(reqReg.write, 0.U, io.biu.resp.bits.data)
+    respData := Mux(
+      reqReg.atomic,
+      io.biu.resp.bits.data,
+      Mux(reqReg.write, 0.U, io.biu.resp.bits.data),
+    )
     respFault := io.biu.resp.bits.fault
     state     := tResp
   }

@@ -109,6 +109,9 @@ bool Memory::write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
       return true;
   }
 
+  if (resvValid_ && (addr & ~3u) == resvAddr_)
+    resvValid_ = false;
+
   for (int i = 0; i < 4; i++) {
     if (((strb >> i) & 1u) == 0)
       continue;
@@ -135,4 +138,78 @@ bool Memory::write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
     }
   }
   return false;
+}
+
+uint32_t Memory::atomic(uint32_t addr, uint32_t op, uint32_t src,
+                        bool &fault, bool &stop, int &result) {
+  fault = false;
+  stop = false;
+  result = 0;
+  const uint32_t wordAddr = addr & ~3u;
+  if (!isRam(wordAddr) || !isRam(wordAddr + 3)) {
+    fault = true;
+    return 0;
+  }
+  auto readWord = [&]() -> uint32_t {
+    const auto off = wordAddr - kResetVector;
+    return static_cast<uint32_t>(ram_[off]) |
+           (static_cast<uint32_t>(ram_[off + 1]) << 8) |
+           (static_cast<uint32_t>(ram_[off + 2]) << 16) |
+           (static_cast<uint32_t>(ram_[off + 3]) << 24);
+  };
+  auto writeWord = [&](uint32_t value) {
+    const auto off = wordAddr - kResetVector;
+    ram_[off] = static_cast<uint8_t>(value);
+    ram_[off + 1] = static_cast<uint8_t>(value >> 8);
+    ram_[off + 2] = static_cast<uint8_t>(value >> 16);
+    ram_[off + 3] = static_cast<uint8_t>(value >> 24);
+  };
+  const uint32_t old = readWord();
+  switch (op) {
+  case 0: // lr
+    resvValid_ = true;
+    resvAddr_ = wordAddr;
+    return old;
+  case 1: { // sc
+    const bool ok = resvValid_ && resvAddr_ == wordAddr;
+    resvValid_ = false;
+    if (!ok)
+      return 1;
+    writeWord(src);
+    return 0;
+  }
+  case 2: // swap
+    writeWord(src);
+    break;
+  case 3: // add
+    writeWord(old + src);
+    break;
+  case 4: // xor
+    writeWord(old ^ src);
+    break;
+  case 5: // and
+    writeWord(old & src);
+    break;
+  case 6: // or
+    writeWord(old | src);
+    break;
+  case 7: // min
+    writeWord(static_cast<int32_t>(old) < static_cast<int32_t>(src) ? old : src);
+    break;
+  case 8: // max
+    writeWord(static_cast<int32_t>(old) > static_cast<int32_t>(src) ? old : src);
+    break;
+  case 9: // minu
+    writeWord(old < src ? old : src);
+    break;
+  case 10: // maxu
+    writeWord(old > src ? old : src);
+    break;
+  default:
+    fault = true;
+    return 0;
+  }
+  if (resvValid_ && resvAddr_ == wordAddr)
+    resvValid_ = false;
+  return old;
 }

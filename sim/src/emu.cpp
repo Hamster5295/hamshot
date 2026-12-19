@@ -277,6 +277,9 @@ struct Emulator {
     const bool sampled_req_write = top->io_biu_req_bits_write;
     const uint32_t sampled_req_addr = top->io_biu_req_bits_addr;
     const uint32_t sampled_req_len = top->io_biu_req_bits_len;
+    const bool sampled_req_atomic = top->io_biu_req_bits_atomic;
+    const uint32_t sampled_req_atomic_op = top->io_biu_req_bits_atomicOp;
+    const uint32_t sampled_req_atomic_src = top->io_biu_req_bits_atomicSrc;
     const uint32_t sampled_wdata_data = top->io_biu_wdata_bits_data;
     const uint8_t sampled_wdata_strb =
         static_cast<uint8_t>(top->io_biu_wdata_bits_strb);
@@ -353,14 +356,22 @@ struct Emulator {
     // before the rising edge.
     if (biu_req_fire) {
       bus_busy        = true;
-      bus_write       = sampled_req_write;
+      bus_write       = sampled_req_write && !sampled_req_atomic;
       bus_addr        = sampled_req_addr;
       bus_len         = sampled_req_len;
       bus_beat        = 0;
       bus_tx_fault    = false;
       bus_phase_wdata = bus_write;
-      bus_resp_pending = !bus_write;
-      if (!bus_write) {
+      bus_resp_pending = true;
+      if (sampled_req_atomic) {
+        bool fault = false;
+        bus_resp_data = memory.atomic(
+            sampled_req_addr, sampled_req_atomic_op, sampled_req_atomic_src,
+            fault, stop, result);
+        bus_resp_fault = fault;
+        bus_resp_last  = true;
+        bus_phase_wdata = false;
+      } else if (!bus_write) {
         bool fault = false;
         bus_resp_data  = memory.read(bus_addr, fault);
         bus_resp_fault = fault;
@@ -369,6 +380,7 @@ struct Emulator {
         bus_resp_data  = 0;
         bus_resp_fault = false;
         bus_resp_last  = false;
+        bus_resp_pending = false;
       }
     } else if (biu_wdata_fire) {
       const uint32_t beat_addr = bus_addr + 4u * bus_beat;

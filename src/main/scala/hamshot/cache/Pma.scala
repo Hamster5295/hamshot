@@ -15,6 +15,7 @@ class PmaIO extends Bundle {
   val dCacheable = Output(Bool())
 
   val pAddr    = Input(UInt(32.W))
+  val pWrite   = Input(Bool())
   val pAllowed = Output(Bool())
 }
 
@@ -60,7 +61,7 @@ class Pma(implicit p: HamshotParameter) extends Module {
     .getOrElse(false.B)
 
   io.pAllowed := (pMatches zip p.Pma)
-    .map { case (m, r) => m && r.Read.B }
+    .map { case (m, r) => m && Mux(io.pWrite, r.Write.B, r.Read.B) }
     .reduceOption(_ || _)
     .getOrElse(false.B)
 }

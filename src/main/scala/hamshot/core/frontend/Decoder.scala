@@ -514,6 +514,8 @@ class Decoder(implicit p: HamshotParameter) extends Module {
         }
         when(rd === 0.U && funct7 === "b0001001".U) {
           info.legal    := true.B
+          info.useRs1   := true.B
+          info.useRs2   := true.B
           info.systemOp := SystemOp.sfenceVma
         }
       }.otherwise {

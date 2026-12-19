@@ -59,13 +59,14 @@ class AxiBiu(implicit p: HamshotParameter) extends Biu {
   override protected def makeIo(): BiuBaseIO = new AxiBiuIO
   private val aio = io.asInstanceOf[AxiBiuIO]
 
-  private val sIdle = 0.U(3.W)
-  private val sAr   = 1.U(3.W)
-  private val sR    = 2.U(3.W)
-  private val sAw   = 3.U(3.W)
-  private val sW    = 4.U(3.W)
-  private val sB    = 5.U(3.W)
-  private val state = RegInit(sIdle)
+  private val sIdle      = 0.U(3.W)
+  private val sAr        = 1.U(3.W)
+  private val sR         = 2.U(3.W)
+  private val sAw        = 3.U(3.W)
+  private val sW         = 4.U(3.W)
+  private val sB         = 5.U(3.W)
+  private val sAtomicErr = 6.U(3.W)
+  private val state      = RegInit(sIdle)
 
   private val reqAddr = RegInit(0.U(32.W))
   private val reqLen  = RegInit(0.U(4.W))
@@ -74,7 +75,11 @@ class AxiBiu(implicit p: HamshotParameter) extends Biu {
   when(busReq.fire) {
     reqAddr := busReq.bits.addr
     reqLen  := busReq.bits.len
-    state   := Mux(busReq.bits.write, sAw, sAr)
+    state   := Mux(
+      busReq.bits.atomic,
+      sAtomicErr,
+      Mux(busReq.bits.write, sAw, sAr),
+    )
   }
 
   // Read address channel.
@@ -96,6 +101,17 @@ class AxiBiu(implicit p: HamshotParameter) extends Biu {
   aio.axi.r.ready    := state === sR && busResp.ready
   when(aio.axi.r.fire && aio.axi.r.bits.last) {
     state := sIdle
+  }
+
+  // AXI has no native atomic operation in this master; fail atomics cleanly.
+  when(state === sAtomicErr) {
+    busResp.valid      := true.B
+    busResp.bits.data  := 0.U
+    busResp.bits.fault := true.B
+    busResp.bits.last  := true.B
+    when(busResp.fire) {
+      state := sIdle
+    }
   }
 
   // Write address and data channels.

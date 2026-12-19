@@ -12,9 +12,12 @@ import hamshot.HamshotParameter
   * beats and return a single completion response beat with `last` set.
   */
 class BiuRequest extends Bundle {
-  val write = Bool()
-  val addr  = UInt(32.W)
-  val len   = UInt(4.W)
+  val write     = Bool()
+  val addr      = UInt(32.W)
+  val len       = UInt(4.W)
+  val atomic    = Bool()
+  val atomicOp  = UInt(4.W)
+  val atomicSrc = UInt(32.W)
 }
 
 class BiuWriteData extends Bundle {
