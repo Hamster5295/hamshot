@@ -334,14 +334,12 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val enqSpace0  = outCount =/= 4.U
   val enqSpace1  = outCount <= 2.U
   val enq0       = !io.redirect.valid && haveFirst && enqSpace0
-  val firstCtrl  = enq0 && !faultFirst && (q0Cond || q0Jal || q0Jalr)
-  val pred0Taken = firstCtrl && io.bpuPrediction(0).taken
+  val pred0Taken = enq0 && !faultFirst && io.bpuPrediction(0).taken
   val enq1       = enq0 && !faultFirst && haveSecond && !pred0Taken && enqSpace1
 
   val pred0      = io.bpuPrediction(0)
   val pred1      = Mux(first32, io.bpuPrediction(2), io.bpuPrediction(1))
-  val secondCtrl = enq1 && !faultSecond && (q1Cond || q1Jal || q1Jalr)
-  val pred1Taken = secondCtrl && pred1.taken
+  val pred1Taken = enq1 && !faultSecond && pred1.taken
 
   out0.predTaken    := pred0Taken
   out0.predTarget   := pred0.target

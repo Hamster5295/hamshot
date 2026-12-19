@@ -583,14 +583,14 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   frontend.io.imem <> mmu.io.imem
   io.imem <> mmu.io.imemPhys
   io.ptw <> mmu.io.ptw
-  mmu.io.priv       := csr.io.state.priv
-  mmu.io.satp       := csr.io.state.satp
-  mmu.io.mstatus    := csr.io.state.mstatus
-  mmu.io.tlbFlush   := tlbFlushPulse
-  mmu.io.fetchFlush := frontend.io.l1Flush && frontend.io.l1FlushReady &&
+  mmu.io.priv              := csr.io.state.priv
+  mmu.io.satp              := csr.io.state.satp
+  mmu.io.mstatus           := csr.io.state.mstatus
+  mmu.io.tlbFlush          := tlbFlushPulse
+  frontend.io.l1FlushReady := io.ifetchFlushReady
+  io.ifetchFlush           := frontend.io.l1Flush
+  mmu.io.fetchFlush        := frontend.io.l1Flush && io.ifetchFlushReady &&
     (if (p.L1Cache.I.Enabled) true.B else false.B)
-  frontend.io.l1FlushReady      := io.ifetchFlushReady
-  io.ifetchFlush                := frontend.io.l1Flush
   frontend.io.issueSpace        := robUnit.io.issueSpace
   frontend.io.storeSpace        := lsu.io.storeSpace
   frontend.io.fencePc           := fencePcQ

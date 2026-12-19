@@ -216,35 +216,29 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val fLookupPriv  = RegInit(0.U(2.W))
 
   val fNeedTranslate  = !privM && io.satp(31)
-  val fBlock          = (fPendValid || fLookupValid) && !io.fetchFlush
-  val fPendCanForward = fPendValid && fPendForward && !io.fetchFlush
+  val fBlock          = fPendValid || fLookupValid
+  val fPendCanForward = fPendValid && fPendForward
   val fPendFaultReady = fPendValid && fPendFault &&
     (fOutstanding === 0.U)
-  val fDirectForward = !fBlock && !fNeedTranslate
-  val fCanLookup     = !fBlock && fNeedTranslate
-  val fLookupFire    = fCanLookup && io.imem.req.valid
-  val fLookupTlb     = lookup(fLookupVa)
-  val fLookupTlbOk   = fLookupTlb.hit &&
+  val fLookupTlb   = lookup(fLookupVa)
+  val fLookupTlbOk = fLookupTlb.hit &&
     checkPerm(fLookupTlb.flags, fLookupPriv, false.B, false.B, true.B, false.B)
   val fLookupActive = fLookupValid && !io.fetchFlush
 
-  io.imemPhys.req.valid := fPendCanForward ||
-    (fDirectForward && io.imem.req.valid)
+  io.imem.req.ready := !fBlock && io.imemPhys.req.ready
+  val fReqFire    = io.imem.req.valid && io.imem.req.ready
+  val fLookupFire = fReqFire && fNeedTranslate
+  io.imemPhys.req.valid := (fPendCanForward && !io.fetchFlush) ||
+    (fReqFire && !fNeedTranslate)
   io.imemPhys.req.bits.addr :=
     Mux(fPendCanForward, fPendPhys, io.imem.req.bits.addr)
-  io.imem.req.ready := Mux(
-    fBlock,
-    false.B,
-    Mux(fNeedTranslate, true.B, io.imemPhys.req.ready),
-  )
   val fPhysReqFire = io.imemPhys.req.valid && io.imemPhys.req.ready
 
-  val fFaultBits = WireDefault(0.U.asTypeOf(new FetchResp))
-  fFaultBits.inst      := 0.U
-  fFaultBits.fault     := true.B
-  fFaultBits.pageFault := fPendPageFault
-  io.imem.resp.valid   := Mux(fPendFaultReady, true.B, io.imemPhys.resp.valid)
-  io.imem.resp.bits := Mux(fPendFaultReady, fFaultBits, io.imemPhys.resp.bits)
+  io.imem.resp.valid          := io.imemPhys.resp.valid || fPendFaultReady
+  io.imem.resp.bits.inst      := io.imemPhys.resp.bits.inst
+  io.imem.resp.bits.fault     := io.imemPhys.resp.bits.fault || fPendFaultReady
+  io.imem.resp.bits.pageFault :=
+    Mux(fPendFaultReady, fPendPageFault, io.imemPhys.resp.bits.pageFault)
   io.imemPhys.resp.ready := !fPendFaultReady && io.imem.resp.ready
   val fPhysRespFire  = io.imemPhys.resp.valid && io.imemPhys.resp.ready
   val fFaultRespFire = fPendFaultReady && io.imem.resp.ready
@@ -289,9 +283,6 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val dBlock          = dPendValid || dLookupValid
   val dPendCanForward = dPendValid && dPendForward
   val dPendFaultReady = dPendValid && dPendFault && (dOutstanding === 0.U)
-  val dDirectForward  = !dBlock && !dNeedTranslate
-  val dCanLookup      = !dBlock && dNeedTranslate
-  val dLookupFire     = dCanLookup && io.dmem.req.valid
   val dLookupTlb      = lookup(dLookupVa)
   val dLookupTlbOk    = dLookupTlb.hit && checkPerm(
     dLookupTlb.flags,
@@ -302,8 +293,10 @@ class Mmu(implicit p: HamshotParameter) extends Module {
     dLookupWrite,
   )
 
-  io.dmemPhys.req.valid := dPendCanForward ||
-    (dDirectForward && io.dmem.req.valid)
+  io.dmem.req.ready := !dBlock && io.dmemPhys.req.ready
+  val dReqFire    = io.dmem.req.valid && io.dmem.req.ready
+  val dLookupFire = dReqFire && dNeedTranslate
+  io.dmemPhys.req.valid     := dPendCanForward || (dReqFire && !dNeedTranslate)
   io.dmemPhys.req.bits      := io.dmem.req.bits
   io.dmemPhys.req.bits.addr :=
     Mux(dPendCanForward, dPendPhys, io.dmem.req.bits.addr)
@@ -313,20 +306,13 @@ class Mmu(implicit p: HamshotParameter) extends Module {
     Mux(dPendCanForward, dPendWdata, io.dmem.req.bits.wdata)
   io.dmemPhys.req.bits.wstrb :=
     Mux(dPendCanForward, dPendWstrb, io.dmem.req.bits.wstrb)
-
-  io.dmem.req.ready := Mux(
-    dBlock,
-    false.B,
-    Mux(dNeedTranslate, true.B, io.dmemPhys.req.ready),
-  )
   val dPhysReqFire = io.dmemPhys.req.valid && io.dmemPhys.req.ready
 
-  val dFaultBits = WireDefault(0.U.asTypeOf(new DataResp))
-  dFaultBits.rdata     := 0.U
-  dFaultBits.fault     := true.B
-  dFaultBits.pageFault := dPendPageFault
-  io.dmem.resp.valid   := Mux(dPendFaultReady, true.B, io.dmemPhys.resp.valid)
-  io.dmem.resp.bits := Mux(dPendFaultReady, dFaultBits, io.dmemPhys.resp.bits)
+  io.dmem.resp.valid          := io.dmemPhys.resp.valid || dPendFaultReady
+  io.dmem.resp.bits.rdata     := io.dmemPhys.resp.bits.rdata
+  io.dmem.resp.bits.fault     := io.dmemPhys.resp.bits.fault || dPendFaultReady
+  io.dmem.resp.bits.pageFault :=
+    Mux(dPendFaultReady, dPendPageFault, io.dmemPhys.resp.bits.pageFault)
   io.dmemPhys.resp.ready := !dPendFaultReady && io.dmem.resp.ready
   val dPhysRespFire  = io.dmemPhys.resp.valid && io.dmemPhys.resp.ready
   val dFaultRespFire = dPendFaultReady && io.dmem.resp.ready
