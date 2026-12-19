@@ -38,7 +38,7 @@ public:
   uint64_t fetch(uint32_t addr, bool &fault);
   uint32_t read(uint32_t addr, bool &fault);
   bool write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
-             int &result);
+             int &result, bool writeback = false);
   uint32_t atomic(uint32_t addr, uint32_t op, uint32_t src, bool &fault,
                   bool &stop, int &result);
   void tick();

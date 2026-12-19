@@ -134,7 +134,7 @@ uint32_t Memory::read(uint32_t addr, bool &fault) {
 }
 
 bool Memory::write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
-                   int &result) {
+                   int &result, bool writeback) {
   auto mapped = [&](uint32_t byteAddr) {
     return isRam(byteAddr) || isClint(byteAddr) || isPlic(byteAddr) ||
            isUart(byteAddr) || isTestFinisher(byteAddr) ||
@@ -148,8 +148,29 @@ bool Memory::write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
       return true;
   }
 
-  if (resvValid_ && (addr & ~3u) == resvAddr_)
-    resvValid_ = false;
+  if (resvValid_ && (addr & ~3u) == resvAddr_) {
+    if (!writeback) {
+      resvValid_ = false;
+    } else {
+      const auto off = (addr & ~3u) - kResetVector;
+      uint32_t oldWord = 0;
+      if (isRam((addr & ~3u))) {
+        oldWord = static_cast<uint32_t>(ram_[off]) |
+                  (static_cast<uint32_t>(ram_[off + 1]) << 8) |
+                  (static_cast<uint32_t>(ram_[off + 2]) << 16) |
+                  (static_cast<uint32_t>(ram_[off + 3]) << 24);
+      }
+      uint32_t newWord = oldWord;
+      for (int i = 0; i < 4; i++) {
+        if (((strb >> i) & 1u) == 0)
+          continue;
+        const uint32_t mask = ~(0xffu << (8 * i));
+        newWord = (newWord & mask) | (((data >> (8 * i)) & 0xffu) << (8 * i));
+      }
+      if (newWord != oldWord)
+        resvValid_ = false;
+    }
+  }
   if (isUart(addr)) {
     uart_.writeWord(addr - kUartBase, data, strb);
     syncPeripherals();

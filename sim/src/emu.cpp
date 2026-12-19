@@ -254,7 +254,7 @@ struct Emulator {
       const uint32_t beat_addr = bus_addr + 4u * bus_beat;
       bool fault = false;
       memory.write(beat_addr, sampled_wdata_data, sampled_wdata_strb, stop,
-                   result);
+                   result, bus_len != 0);
       bus_tx_fault = bus_tx_fault || fault;
       if (sampled_wdata_last || bus_beat == bus_len) {
         bus_phase_wdata = false;

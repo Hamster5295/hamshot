@@ -52,14 +52,18 @@ class AtomicUnit(implicit p: HamshotParameter) extends Module {
   private val sResp = 3
   private def stateBit(i: Int): UInt = 1.U(4.W) << i
 
-  private val state    = RegInit(stateBit(sIdle))
-  private val opReg    = RegInit(AtomicOp.lr)
-  private val addrReg  = RegInit(0.U(32.W))
-  private val src2Reg  = RegInit(0.U(32.W))
-  private val resReg   = RegInit(0.U(32.W))
-  private val excReg   = RegInit(false.B)
-  private val causeReg = RegInit(0.U(6.W))
-  private val tvalReg  = RegInit(0.U(32.W))
+  private val state        = RegInit(stateBit(sIdle))
+  private val opReg        = RegInit(AtomicOp.lr)
+  private val addrReg      = RegInit(0.U(32.W))
+  private val src2Reg      = RegInit(0.U(32.W))
+  private val resReg       = RegInit(0.U(32.W))
+  private val excReg       = RegInit(false.B)
+  private val causeReg     = RegInit(0.U(6.W))
+  private val tvalReg      = RegInit(0.U(32.W))
+  private val resvValid    = RegInit(false.B)
+  private val resvAddr     = RegInit(0.U(30.W))
+  private val storeRetireQ = RegNext(io.storeRetire, false.B)
+  private val storeAddrQ   = RegNext(io.storeAddr(31, 2))
 
   private val wordAddr  = Cat(addrReg(31, 2), 0.U(2.W))
   private val isAligned = io.req.bits.addr(1, 0) === 0.U
@@ -91,6 +95,8 @@ class AtomicUnit(implicit p: HamshotParameter) extends Module {
       src2Reg := io.req.bits.src2
       excReg  := false.B
       resReg  := 0.U
+      val resvHit =
+        resvValid && resvAddr === io.req.bits.addr(31, 2)
       when(!isAligned) {
         excReg   := true.B
         causeReg := Mux(
@@ -100,7 +106,15 @@ class AtomicUnit(implicit p: HamshotParameter) extends Module {
         )
         tvalReg := io.req.bits.addr
         state   := stateBit(sResp)
+      }.elsewhen(io.req.bits.op === AtomicOp.sc && !resvHit) {
+        // A locally failed SC does not issue a bus transaction.
+        resvValid := false.B
+        resReg    := 1.U
+        state     := stateBit(sResp)
       }.otherwise {
+        when(io.req.bits.op =/= AtomicOp.lr) {
+          resvValid := false.B
+        }
         state := stateBit(sReq)
       }
     }
@@ -138,6 +152,10 @@ class AtomicUnit(implicit p: HamshotParameter) extends Module {
         resReg  := 0.U
       }.otherwise {
         resReg := io.dmem.resp.bits.rdata
+        when(opReg === AtomicOp.lr) {
+          resvValid := true.B
+          resvAddr  := addrReg(31, 2)
+        }
       }
       state := stateBit(sResp)
     }
@@ -145,7 +163,15 @@ class AtomicUnit(implicit p: HamshotParameter) extends Module {
     state := stateBit(sIdle)
   }
 
+  // Same-word stores that retire in program order invalidate the reservation.
+  // Register the retire event so the LSU store-address path stays off the
+  // reservation comparator; atomics are serialized at ROB head, so the one
+  // cycle delayed invalidation still precedes any younger SC evaluation.
+  when(storeRetireQ && resvValid && storeAddrQ === resvAddr) {
+    resvValid := false.B
+  }
   when(io.branchFlush || io.trapValid) {
-    state := stateBit(sIdle)
+    resvValid := false.B
+    state     := stateBit(sIdle)
   }
 }
