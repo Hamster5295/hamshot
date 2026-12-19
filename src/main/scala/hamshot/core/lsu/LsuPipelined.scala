@@ -344,6 +344,8 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   io.storeFault         := storeFaultWire
   io.storeFaultPage     := storeFaultWire && io.dmem.resp.bits.pageFault
   io.loadFull           := lqFull || draining
+  io.idle               := metaEmpty && lqEmpty && !storeInFlight &&
+    !draining && !fastReplayPending
 
   // Load queue bookkeeping.
   private val lqHeadNext = (lqHead + 1.U)(lqPtrW - 1, 0)

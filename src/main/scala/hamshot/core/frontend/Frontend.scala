@@ -121,9 +121,10 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     (di0.systemOp === SystemOp.ecall || di0.systemOp === SystemOp.ebreak)
   val firstExc    = out0Valid && (firstFetchExc || firstSysTrap)
   val firstSerial = firstExc || di0.opClass === OpClass.csr ||
-    di0.opClass === OpClass.system
+    di0.opClass === OpClass.system || di0.opClass === OpClass.atomic
   val secondOk = out1Valid && !f1.fault && f1.legal && di1.legal &&
-    fpLegal1 && di1.opClass =/= OpClass.csr && di1.opClass =/= OpClass.system
+    fpLegal1 && di1.opClass =/= OpClass.csr &&
+    di1.opClass =/= OpClass.system && di1.opClass =/= OpClass.atomic
   val secondEligible = secondOk
 
   val redirectValid = io.trapRedirect || io.branchFlush ||

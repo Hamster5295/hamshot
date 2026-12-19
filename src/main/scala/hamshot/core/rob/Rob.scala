@@ -29,6 +29,7 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val operands          = Output(Vec(2, new ExecuteEntry))
   val draining          = Output(Bool())
   val csrSource         = Output(UInt(32.W))
+  val serialReadSel2    = Input(Bool())
   val headPd            = Output(UInt(p.PhysWidth.W))
   val retire            = Output(Vec(2, new RetireEntry))
   val head              = Output(UInt(RobConfig.IdxWidth.W))
@@ -95,6 +96,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val serial     = RegInit(false.B)
   val serialId   = Reg(UInt(IdxWidth.W))
   val serialSrc  = Reg(UInt(p.PhysWidth.W))
+  val serialSrc2 = RegInit(0.U(p.PhysWidth.W))
   val undoTail   = Reg(UInt(IdxWidth.W))
   val undoCount  = RegInit(0.U(CountWidth.W))
   val recovering = undoCount.orR
@@ -147,9 +149,11 @@ class Rob(implicit p: HamshotParameter) extends Module {
 
   // PRF addresses are registered in the execute tokens. CSR is serialized and
   // has a dedicated read port.
-  val first   = payload.read(head)
-  val csrHead = serial && serialId === head
-  prf.io.readAddr(if (p.ExtF) 5 else 4) := serialSrc
+  val first          = payload.read(head)
+  val csrHead        = serial && serialId === head
+  val serialReadAddr =
+    Mux(io.serialReadSel2, serialSrc2, serialSrc)
+  prf.io.readAddr(if (p.ExtF) 5 else 4) := serialReadAddr
   io.csrSource                          := prf.io.readData(if (p.ExtF) 5 else 4)
   io.headPd                             := mapping.read(head).pd
   for (i <- 0 until 2) {
@@ -331,9 +335,10 @@ class Rob(implicit p: HamshotParameter) extends Module {
   count := count + allocCount - io.commitCount
   tail  := tail + allocCount
   when(io.alloc(0).valid && io.firstSerial) {
-    serial    := true.B
-    serialId  := tail
-    serialSrc := rename.io.token(0).src(0)
+    serial     := true.B
+    serialId   := tail
+    serialSrc  := rename.io.token(0).src(0)
+    serialSrc2 := rename.io.token(0).src(1)
   }.elsewhen((io.canCommit0 && head === serialId) ||
     (io.canCommit1 && head + 1.U === serialId)) {
     serial := false.B

@@ -11,6 +11,8 @@ import hamshot.core.exu.Exu
 import hamshot.core.frontend.BpuBhtUpdate
 import hamshot.core.frontend.BpuRecover
 import hamshot.core.frontend.Frontend
+import hamshot.core.lsu.AtomicReq
+import hamshot.core.lsu.AtomicUnit
 import hamshot.core.lsu.Lsu
 import hamshot.core.lsu.LsuBase
 import hamshot.core.lsu.LsuPipelined
@@ -73,6 +75,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   } else {
     Module(new Lsu)
   }
+  val atomic = Module(new AtomicUnit)
 
   val head   = robUnit.io.head
   val tail   = robUnit.io.tail
@@ -84,6 +87,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val comp       = Wire(Vec(4, new Completion))
   val sysExcComp = WireDefault(0.U.asTypeOf(new Completion))
   val csrComp    = WireDefault(0.U.asTypeOf(new Completion))
+  val atomicComp = WireDefault(0.U.asTypeOf(new Completion))
   comp(0) := exu.io.comp(0)
   comp(1) := exu.io.comp(1)
   comp(2) := Mux(
@@ -92,7 +96,11 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     Mux(
       sysExcComp.valid,
       sysExcComp,
-      Mux(lsu.io.comp.valid, lsu.io.comp, exu.io.mulComp.bits),
+      Mux(
+        atomicComp.valid,
+        atomicComp,
+        Mux(lsu.io.comp.valid, lsu.io.comp, exu.io.mulComp.bits),
+      ),
     ),
   )
   comp(3) := exu.io.bypassComp
@@ -143,7 +151,58 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val serialAtHead = headEntry.valid && !headEntry.done &&
     !headEntry.exc &&
     (headEntry.info.opClass === OpClass.csr ||
-      headEntry.info.opClass === OpClass.system)
+      headEntry.info.opClass === OpClass.system ||
+      headEntry.info.opClass === OpClass.atomic)
+
+  val aIdle       = 0.U(2.W)
+  val aRead       = 1.U(2.W)
+  val aWait       = 2.U(2.W)
+  val atomicState = RegInit(aIdle)
+  val atomicAddr  = RegInit(0.U(32.W))
+  val atomicHead  =
+    serialAtHead && headEntry.info.opClass === OpClass.atomic
+  val atomicReq = WireDefault(0.U.asTypeOf(new AtomicReq))
+  atomicReq.op        := headEntry.info.atomicOp
+  atomicReq.addr      := atomicAddr
+  atomicReq.src2      := robUnit.io.csrSource
+  atomic.io.req.valid :=
+    atomicState === aRead && atomicHead && !trapValid
+  atomic.io.req.bits        := atomicReq
+  robUnit.io.serialReadSel2 := atomicState === aRead
+
+  when(trapValid) {
+    atomicState := aIdle
+  }.otherwise {
+    switch(atomicState) {
+      is(aIdle) {
+        when(atomicHead && lsu.io.idle && !atomic.io.busy) {
+          atomicAddr  := robUnit.io.csrSource + headEntry.info.imm
+          atomicState := aRead
+        }
+      }
+      is(aRead) {
+        when(atomic.io.req.ready) {
+          atomicState := aWait
+        }
+      }
+      is(aWait) {
+        when(atomic.io.resp.valid) {
+          atomicState := aIdle
+        }
+      }
+    }
+  }
+
+  atomicComp.valid := atomicState === aWait && atomic.io.resp.valid &&
+    !trapValid
+  atomicComp.idx    := head
+  atomicComp.pd     := robUnit.io.headPd
+  atomicComp.result := atomic.io.resp.bits.result
+  when(atomic.io.resp.bits.exc) {
+    atomicComp.exc   := true.B
+    atomicComp.cause := atomic.io.resp.bits.cause
+    atomicComp.tval  := atomic.io.resp.bits.tval
+  }
 
   csrReadAddr := Mux(
     serialAtHead && headEntry.info.opClass === OpClass.csr,
@@ -602,8 +661,28 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.branchFlushTaken  := branchFlushTakenQ
   robUnit.io.storeRetire       := storeRetire
 
+  atomic.io.trapValid   := trapValid
+  atomic.io.branchFlush := branchFlush
+  atomic.io.storeRetire := storeRetire
+  atomic.io.storeAddr   := lsu.io.headStore.targetAddr
+
   // Dispatch reserves SQ entries in program order, even for out-of-order fills.
-  lsu.io.dmem <> mmu.io.dmem
+  // The serialized head-only atomic engine borrows the ordered data port while
+  // active; the ordinary LSU is idle at that point. Both sources feed the MMU
+  // virtual data port so atomics go through Sv32 translation and PMA checks.
+  val atomicBus = atomic.io.busActive
+  mmu.io.dmem.req.valid :=
+    Mux(atomicBus, atomic.io.dmem.req.valid, lsu.io.dmem.req.valid)
+  mmu.io.dmem.req.bits :=
+    Mux(atomicBus, atomic.io.dmem.req.bits, lsu.io.dmem.req.bits)
+  mmu.io.dmem.resp.ready :=
+    Mux(atomicBus, atomic.io.dmem.resp.ready, lsu.io.dmem.resp.ready)
+  lsu.io.dmem.req.ready     := !atomicBus && mmu.io.dmem.req.ready
+  atomic.io.dmem.req.ready  := atomicBus && mmu.io.dmem.req.ready
+  lsu.io.dmem.resp.valid    := !atomicBus && mmu.io.dmem.resp.valid
+  lsu.io.dmem.resp.bits     := mmu.io.dmem.resp.bits
+  atomic.io.dmem.resp.valid := atomicBus && mmu.io.dmem.resp.valid
+  atomic.io.dmem.resp.bits  := mmu.io.dmem.resp.bits
   io.dmem <> mmu.io.dmemPhys
   for (i <- 0 until 2) {
     val a = robUnit.io.alloc(i)

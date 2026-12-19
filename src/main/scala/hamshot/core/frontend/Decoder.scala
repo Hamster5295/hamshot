@@ -122,6 +122,72 @@ class Decoder(implicit p: HamshotParameter) extends Module {
         info.legal := false.B
       }
     }
+    is("b0101111".U) { // AMO / LR / SC (.W only)
+      val funct5 = inst(31, 27)
+      when(funct3 === "b010".U) {
+        info.opClass := OpClass.atomic
+        info.useRs1  := true.B
+        info.writeRd := true.B
+        switch(funct5) {
+          is("b00010".U) { // LR.W
+            when(rs2 === 0.U) {
+              info.atomicOp := AtomicOp.lr
+              info.legal    := true.B
+            }
+          }
+          is("b00011".U) { // SC.W
+            info.atomicOp := AtomicOp.sc
+            info.useRs2   := true.B
+            info.legal    := true.B
+          }
+          is("b00001".U) { // AMOSWAP.W
+            info.atomicOp := AtomicOp.swap
+            info.useRs2   := true.B
+            info.legal    := true.B
+          }
+          is("b00000".U) { // AMOADD.W
+            info.atomicOp := AtomicOp.add
+            info.useRs2   := true.B
+            info.legal    := true.B
+          }
+          is("b00100".U) { // AMOXOR.W
+            info.atomicOp := AtomicOp.xor
+            info.useRs2   := true.B
+            info.legal    := true.B
+          }
+          is("b01100".U) { // AMOAND.W
+            info.atomicOp := AtomicOp.bitAnd
+            info.useRs2   := true.B
+            info.legal    := true.B
+          }
+          is("b01000".U) { // AMOOR.W
+            info.atomicOp := AtomicOp.bitOr
+            info.useRs2   := true.B
+            info.legal    := true.B
+          }
+          is("b10000".U) { // AMOMIN.W
+            info.atomicOp := AtomicOp.min
+            info.useRs2   := true.B
+            info.legal    := true.B
+          }
+          is("b10100".U) { // AMOMAX.W
+            info.atomicOp := AtomicOp.max
+            info.useRs2   := true.B
+            info.legal    := true.B
+          }
+          is("b11000".U) { // AMOMINU.W
+            info.atomicOp := AtomicOp.minu
+            info.useRs2   := true.B
+            info.legal    := true.B
+          }
+          is("b11100".U) { // AMOMAXU.W
+            info.atomicOp := AtomicOp.maxu
+            info.useRs2   := true.B
+            info.legal    := true.B
+          }
+        }
+      }
+    }
     is("b0010011".U) { // OP-IMM
       info.opClass := OpClass.alu
       info.imm     := immI

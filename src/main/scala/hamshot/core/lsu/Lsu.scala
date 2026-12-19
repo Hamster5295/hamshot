@@ -74,6 +74,7 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val storeFault         = Output(Bool())
   val storeFaultPage     = Output(Bool())
   val loadFull           = Output(Bool())
+  val idle               = Output(Bool())
 }
 
 /**
@@ -324,6 +325,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   io.storeFault         := storeFault
   io.storeFaultPage     := storeFault && io.dmem.resp.bits.pageFault
   io.loadFull           := lqFull
+  io.idle               := memState === memIdle && lqEmpty && !lqSkipValid
 
   // The SQ head remains stable through request backpressure and response.
   val storeReq = storeCommitStart || memState === memStoReq
