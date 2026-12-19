@@ -53,10 +53,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   // Tags are small asynchronous read NORAMs (distributed RAM) so the incoming
   // address can be compared before the synchronous BRAM data read is issued.
   private val tagMem  = Seq.fill(ways)(Mem(sets, UInt(tagBits.W)))
-  private val dataMem = Seq.fill(ways)(
-    SyncReadMem(sets * lineQwords, UInt(64.W)),
-  )
-  private val valid = RegInit(
+  private val dataMem = SyncReadMem(sets * ways * lineQwords, UInt(64.W))
+  private val valid   = RegInit(
     VecInit(Seq.fill(ways)(VecInit(Seq.fill(sets)(false.B)))),
   )
   private val rr = RegInit(
@@ -158,9 +156,12 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     addr(31, offW + idxW)
   private def wordOf(addr: UInt): UInt =
     if (lineQwords > 1) (addr >> 3)(pairW - 1, 0) else 0.U(pairW.W)
-  private def dataAddr(set: UInt, word: UInt): UInt =
-    if (lineQwords > 1) Cat(set, word)
+  private def dataAddr(set: UInt, way: UInt, word: UInt): UInt = {
+    val withWay = if (ways > 1) Cat(set, way, word) else Cat(set, word)
+    if (lineQwords > 1) withWay
+    else if (ways > 1) Cat(set, way)
     else set
+  }
 
   // Combinational lookup for the registered input request.
   private val candidateAddr = s0Addr
@@ -188,16 +189,16 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   )
 
   io.flushReady := !io.invalidate
-  private val l0ReqIdx = l0Index(s0Addr)
-  private val l0ReqTag = l0TagOf(s0Addr)
-  private val l0Hit    = s0Valid && l0Valid(l0ReqIdx) &&
-    l0Tag(l0ReqIdx) === l0ReqTag
+  private val l0ReqIdx       = l0Index(s0Addr)
+  private val l0ReqTag       = l0TagOf(s0Addr)
+  private val l0TagRead      = l0Tag(l0ReqIdx)
+  private val l0TagMatch     = !(l0TagRead ^ l0ReqTag).orR
+  private val l0Hit          = s0Valid && l0Valid(l0ReqIdx) && l0TagMatch
   private val l0FastSelect   = s0Valid && !s0Prefetch && !s1Valid && !missActive
   private val l0FastEligible = l0FastSelect && l0Hit
   private val l0FastFire     = l0FastEligible && respEnq.ready
 
-  private val dataRead = Wire(Vec(ways, UInt(64.W)))
-  private val hitData  = dataRead(s1Way)
+  private val hitData = Wire(UInt(64.W))
 
   private val missLastBeat =
     missActive && missState === mFill && beatIdx === (lineWords - 1).U
@@ -211,47 +212,81 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val s1MissStartRaw = s1Valid && !s1Hit && !missActive
   private val s1MissStart    = s1MissStartRaw && !io.flush
   private val s1CanTake      = !s1Valid || stageHitDone
-  private val s0Advance      =
-    s0Valid && !l0FastEligible && !missActive && !s1MissStartRaw &&
-      s1CanTake && !io.flush
-  private val s0WillFree       = !s0Valid || s0Advance || l0FastFire
-  private val l0FastStall      = l0FastEligible && !respEnq.ready
+  // The read-stage advance does not need the late flush gate: the s1 update
+  // is overridden on flush, and the harmless read keeps the BRAM address off
+  // the fetch-prediction/flush timing cone.
+  // If an L0 hit cannot use the response queue this cycle, advance it into
+  // the normal s1 path instead of holding s0. That keeps s0 acceptance and
+  // address capture independent of the L0 hit result.
+  private val s0Advance =
+    s0Valid && !l0FastFire && !missActive && !s1MissStartRaw && s1CanTake
   private val canAcceptNoFlush = Mux(
     s0Valid,
-    Mux(
-      l0FastEligible,
-      respEnq.ready,
-      !missActive && !s1MissStartRaw && s1CanTake,
-    ),
+    !missActive && !s1MissStartRaw && s1CanTake,
     true.B,
   )
   private val canAccept = !missActive &&
     (io.flush || canAcceptNoFlush)
 
-  io.imem.req.ready := canAccept
-  io.prefetch.ready := canAccept && !io.imem.req.valid
-
-  private val acceptDemand       = io.imem.req.fire
-  private val acceptPrefetchFlag =
-    !io.imem.req.valid && io.prefetch.valid
-  private val s0Load =
-    canAccept && (io.imem.req.valid || io.prefetch.valid)
-  private val acceptAddr = Mux(
-    acceptDemand,
-    io.imem.req.bits.addr,
-    io.prefetch.bits.addr,
+  // Elastic one-entry input skid. The external ready depends only on the
+  // buffer occupancy (or a flush), not on the L0/tag lookup result or target
+  // cache state. When the internal s0 stage can accept immediately the request
+  // bypasses the buffer with no added latency; otherwise it is held here.
+  private val inBufValid = RegInit(false.B)
+  private val inBufAddr  = RegInit(0.U(32.W))
+  private val useBuf     = inBufValid && !io.flush
+  private val upDemand   = !inBufValid && io.imem.req.valid
+  private val upPrefetch =
+    !inBufValid && !io.imem.req.valid && io.prefetch.valid
+  private val intValid    = useBuf || upDemand || upPrefetch
+  private val intPrefetch = upPrefetch
+  private val intAddr     = Mux(
+    useBuf,
+    inBufAddr,
+    Mux(upDemand, io.imem.req.bits.addr, io.prefetch.bits.addr),
   )
+  // Ready depends only on the registered skid occupancy. A flush with an
+  // occupied skid drops the old request and retries the redirect next cycle.
+  io.imem.req.ready := !inBufValid
+  io.prefetch.ready := canAccept && !inBufValid && !io.imem.req.valid &&
+    !io.flush
+
+  private val acceptPrefetchFlag = intPrefetch
+  private val s0Load             = canAccept && intValid
+  private val acceptAddr         = intAddr
+  val inBufCapture               = io.imem.req.valid && !inBufValid
+  // Keep the address register capture independent of the late flush/s0 load
+  // decision. A direct request may write it harmlessly while inBufValid stays
+  // clear; only a request actually held in the buffer uses it.
+  // Capture whenever the buffer is empty; the address register is ignored
+  // unless inBufValid is set, so its enable need not wait for request validity
+  // or the PMA decode path.
+  when(!inBufValid) {
+    inBufAddr := io.imem.req.bits.addr
+  }
+  when(io.flush) {
+    // While the cache is missing it cannot take the redirect request directly;
+    // retain it if it was accepted into the empty buffer. Otherwise the old
+    // buffer is dropped and a non-missing cache consumes the request in s0.
+    inBufValid := inBufCapture && missActive
+  }.elsewhen(inBufValid) {
+    when(s0Load) {
+      inBufValid := false.B
+    }
+  }.elsewhen(inBufCapture) {
+    when(!s0Load) {
+      inBufValid := true.B
+    }
+  }
 
   // Hold the synchronous data read while a stalled hit waits for queue space.
   private val readEn     = s0Advance || stageHold
   private val dataRdAddr = Mux(
     s0Advance,
-    dataAddr(candSet, candWord),
-    dataAddr(s1Set, s1Word),
+    dataAddr(candSet, candWay, candWord),
+    dataAddr(s1Set, s1Way, s1Word),
   )
-  for (w <- 0 until ways) {
-    dataRead(w) := dataMem(w).read(dataRdAddr, readEn)
-  }
+  hitData := dataMem.read(dataRdAddr, readEn)
 
   // Response FIFO enqueue from either a hit or the final refill beat.
   private val missFinalData = Wire(UInt(64.W))
@@ -262,16 +297,18 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   )
   private val missFinalFault = fillFault || io.biu.resp.bits.fault
 
-  respEnq.valid     := hitWantsResp || missWantsResp || l0FastEligible
+  respEnq.valid := hitWantsResp || missWantsResp || l0FastEligible
+  // Put the BRAM hit path on the outer mux level; the three sources are
+  // mutually exclusive so this changes only the mux topology.
   respEnq.bits.inst := Mux(
-    missWantsResp,
-    missFinalData,
-    Mux(l0FastSelect, l0Data(l0ReqIdx), hitData),
+    hitWantsResp,
+    hitData,
+    Mux(l0FastSelect, l0Data(l0ReqIdx), missFinalData),
   )
   respEnq.bits.fault := Mux(
-    missWantsResp,
-    missFinalFault,
+    hitWantsResp,
     false.B,
+    Mux(l0FastSelect, false.B, missFinalFault),
   )
   respEnq.bits.pageFault := false.B
 
@@ -392,14 +429,10 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   when(missActive && missState === mFill && io.biu.resp.fire) {
     fillFault := missFinalFault
     when(beatIdx(0) === 1.U) {
-      for (w <- 0 until ways) {
-        when(missVictim === w.U) {
-          dataMem(w).write(
-            dataAddr(missSet, (beatIdx >> 1)(pairW - 1, 0)),
-            Cat(io.biu.resp.bits.data, fillLow),
-          )
-        }
-      }
+      dataMem.write(
+        dataAddr(missSet, missVictim, (beatIdx >> 1)(pairW - 1, 0)),
+        Cat(io.biu.resp.bits.data, fillLow),
+      )
       when((beatIdx >> 1) === missWord) {
         missData := Cat(io.biu.resp.bits.data, fillLow)
       }
