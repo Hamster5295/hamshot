@@ -1,21 +1,21 @@
 [submodule "sim/lib/spike"]
 	path = sim/lib/spike
-	url = https://github.com/riscv-software-src/riscv-isa-sim.git
+	url = git@github.com:riscv-software-src/riscv-isa-sim.git
 [submodule "sim/app/arch-test/repo"]
 	path = sim/app/arch-test/repo
-	url = https://github.com/riscv/riscv-arch-test.git
+	url = git@github.com:riscv/riscv-arch-test.git
 [submodule "sim/lib/mini-gdbstub"]
 	path = sim/lib/mini-gdbstub
-	url = https://github.com/RinHizakura/mini-gdbstub.git
+	url = git@github.com:RinHizakura/mini-gdbstub.git
 [submodule "sim/app/arch-test/sail"]
 	path = sim/app/arch-test/sail
 	url = git@github.com:riscv/sail-riscv.git
 [submodule "sim/app/linux/opensbi"]
 	path = sim/app/linux/opensbi
-	url = https://github.com/riscv-software-src/opensbi.git
+	url = git@github.com:riscv-software-src/opensbi.git
 [submodule "sim/app/linux/busybox"]
 	path = sim/app/linux/busybox
-	url = https://github.com/mirror/busybox.git
+	url = git@github.com:mirror/busybox.git
 [submodule "sim/app/linux/kernel"]
 	path = sim/app/linux/kernel
-	url = https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+	url = git@github.com:gregkh/linux.git
