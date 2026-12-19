@@ -187,9 +187,9 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val l0ReqTag = l0TagOf(s0Addr)
   private val l0Hit    = s0Valid && l0Valid(l0ReqIdx) &&
     l0Tag(l0ReqIdx) === l0ReqTag
-  private val l0FastEligible = s0Valid && !s0Prefetch && l0Hit &&
-    !s1Valid && !missActive
-  private val l0FastFire = l0FastEligible && respEnq.ready
+  private val l0FastSelect   = s0Valid && !s0Prefetch && !s1Valid && !missActive
+  private val l0FastEligible = l0FastSelect && l0Hit
+  private val l0FastFire     = l0FastEligible && respEnq.ready
 
   private val dataRead = Wire(Vec(ways, UInt(64.W)))
   private val hitData  = dataRead(s1Way)
@@ -209,10 +209,19 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val s0Advance      =
     s0Valid && !l0FastEligible && !missActive && !s1MissStartRaw &&
       s1CanTake && !io.flush
-  private val s0WillFree  = !s0Valid || s0Advance || l0FastFire
-  private val l0FastStall = l0FastEligible && !respEnq.ready
-  private val canAccept   = !missActive &&
-    (io.flush || (s0WillFree && !l0FastStall))
+  private val s0WillFree       = !s0Valid || s0Advance || l0FastFire
+  private val l0FastStall      = l0FastEligible && !respEnq.ready
+  private val canAcceptNoFlush = Mux(
+    s0Valid,
+    Mux(
+      l0FastEligible,
+      respEnq.ready,
+      !missActive && !s1MissStartRaw && s1CanTake,
+    ),
+    true.B,
+  )
+  private val canAccept = !missActive &&
+    (io.flush || canAcceptNoFlush)
 
   io.imem.req.ready := canAccept
   io.prefetch.ready := canAccept && !io.imem.req.valid
@@ -252,7 +261,7 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   respEnq.bits.inst := Mux(
     missWantsResp,
     missFinalData,
-    Mux(l0FastEligible, l0Data(l0ReqIdx), hitData),
+    Mux(l0FastSelect, l0Data(l0ReqIdx), hitData),
   )
   respEnq.bits.fault := Mux(
     missWantsResp,
