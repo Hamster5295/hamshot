@@ -222,8 +222,7 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   val irqSsi   = supervisorIrqPending(1)
   val irqSti   = supervisorIrqPending(5)
   val irqValid = irqMei || irqMsi || irqMti || irqSei || irqSsi || irqSti
-  io.irq.valid := irqValid
-  io.irq.bits  := Mux(
+  val irqBits  = Mux(
     irqMei,
     11.U,
     Mux(
@@ -236,6 +235,17 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
       ),
     ),
   )
+  // Register the arbitrated interrupt request. This removes privilege/delegation
+  // decode from the same-cycle trap/issue cone; interrupt recognition latency
+  // increases by one cycle, which is architectural margin between instructions.
+  val irqValidReg = RegInit(false.B)
+  val irqBitsReg  = RegInit(0.U(6.W))
+  // Drop the registered request on the trap edge so a stale interrupt cannot
+  // be accepted again in the first handler cycle before MIE is re-evaluated.
+  irqValidReg  := irqValid && !io.trap.valid
+  irqBitsReg   := irqBits
+  io.irq.valid := irqValidReg
+  io.irq.bits  := irqBitsReg
 
   def tvecPc(reg: UInt): UInt = {
     val base = Cat(reg(31, 2), "b00".U(2.W))
