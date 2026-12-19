@@ -110,36 +110,25 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
   def oldest(candidates: UInt) = VecInit((0 until n).map(i =>
     candidates(i) && !(older(i) & candidates).orR,
   )).asUInt
-  def oldest2(candidates: UInt): (UInt, UInt) = {
-    val first  = Wire(Vec(n, Bool()))
-    val second = Wire(Vec(n, Bool()))
-    for (i <- 0 until n) {
-      val olderCand = older(i) & candidates
-      val rank      = PopCount(olderCand)
-      first(i)  := candidates(i) && rank === 0.U
-      second(i) := candidates(i) && rank === 1.U
-    }
-    (first.asUInt, second.asUInt)
-  }
-  val first          = oldest(eligible.asUInt)
-  val firstCtrl      = (first & ctrl).orR
-  val firstMem       = (first & mem).orR
-  val firstSpec      = (first & special).orR
-  val sAny           = eligible.asUInt & ~special
-  val sNoMem         = sAny & ~mem
-  val sNoCtrl        = sNoMem & ~ctrl
-  val (oAny1, oAny2) = oldest2(sAny)
-  val oNoMem         = oldest(sNoMem)
-  val oNoCtrl        = oldest(sNoCtrl)
-  val second         = Mux(
+  val eligibleMask = eligible.asUInt
+  val first        = oldest(eligibleMask)
+  val firstCtrl    = (first & ctrl).orR
+  val firstMem     = (first & mem).orR
+  val sAny         = eligibleMask & ~special
+  val sNoMem       = sAny & ~mem
+  val sNoCtrl      = sNoMem & ~ctrl
+  // The ctrl/mem restrictions are independent of the first slot's class, so
+  // their oldest scans run in parallel with the first-slot scan instead of
+  // waiting for a serial candidate-mask mux. For the remaining branch,
+  // masking out `first` from sAny yields oAny1 when first is special (it is
+  // not in sAny) and oAny2 when it is ordinary (it is the oldest in sAny).
+  val oNoCtrl  = oldest(sNoCtrl)
+  val oNoMem   = oldest(sNoMem)
+  val oAnyNext = oldest(sAny & ~first)
+  val second   = Mux(
     firstCtrl,
     oNoCtrl,
-    Mux(firstMem, oNoMem, Mux(firstSpec, oAny1, oAny2)),
-  )
-  val secondValid = Mux(
-    firstCtrl,
-    oNoCtrl.orR,
-    Mux(firstMem, oNoMem.orR, Mux(firstSpec, oAny1.orR, oAny2.orR)),
+    Mux(firstMem, oNoMem, oAnyNext),
   )
   val advance =
     !io.hold && !io.flush.valid
@@ -160,22 +149,10 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
   valid := Mux(io.trap, 0.U, remaining | push.head._1 | push.last._1)
   val tokens     = slots.map(_.token)
   val issue0Bits = Mux1H(first, tokens)
-  val issue1Bits = Mux(
-    firstCtrl,
-    Mux1H(oNoCtrl, tokens),
-    Mux(
-      firstMem,
-      Mux1H(oNoMem, tokens),
-      Mux(
-        firstSpec,
-        Mux1H(oAny1, tokens),
-        Mux1H(oAny2, tokens),
-      ),
-    ),
-  )
+  val issue1Bits = Mux1H(second, tokens)
   io.issue(0).valid := advance && first.orR
   io.issue(0).bits  := issue0Bits
-  io.issue(1).valid := advance && secondValid
+  io.issue(1).valid := advance && second.orR
   io.issue(1).bits  := issue1Bits
   if (p.Sim) {
     assert(PopCount(first) <= 1.U)
