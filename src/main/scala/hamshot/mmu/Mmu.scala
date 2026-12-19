@@ -211,40 +211,33 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val fPendEpoch     = RegInit(0.U(4.W))
   val fOutstanding   = RegInit(0.U(5.W))
 
-  val fNeedTranslate = !privM && io.satp(31)
-  val fTlb           = lookup(io.imem.req.bits.addr)
-  val fTlbOk         = fTlb.hit &&
-    checkPerm(fTlb.flags, priv, false.B, false.B, true.B, false.B)
-  val fBlock          = fPendValid && !io.fetchFlush
+  val fLookupValid = RegInit(false.B)
+  val fLookupVa    = RegInit(0.U(32.W))
+  val fLookupPriv  = RegInit(0.U(2.W))
+
+  val fNeedTranslate  = !privM && io.satp(31)
+  val fBlock          = (fPendValid || fLookupValid) && !io.fetchFlush
   val fPendCanForward = fPendValid && fPendForward && !io.fetchFlush
   val fPendFaultReady = fPendValid && fPendFault &&
     (fOutstanding === 0.U)
-  val fDirectForward = !fBlock && (!fNeedTranslate || fTlbOk)
-  val fDirectAccept  = !fBlock && fNeedTranslate && !fTlbOk
-  val fVa            = io.imem.req.bits.addr
-  val fDirectPhys    = Mux(
-    fNeedTranslate,
-    Cat(fTlb.ppn, fVa(11, 0)),
-    fVa,
-  )
+  val fDirectForward = !fBlock && !fNeedTranslate
+  val fCanLookup     = !fBlock && fNeedTranslate
+  val fLookupFire    = fCanLookup && io.imem.req.valid
+  val fLookupTlb     = lookup(fLookupVa)
+  val fLookupTlbOk   = fLookupTlb.hit &&
+    checkPerm(fLookupTlb.flags, fLookupPriv, false.B, false.B, true.B, false.B)
+  val fLookupActive = fLookupValid && !io.fetchFlush
 
   io.imemPhys.req.valid := fPendCanForward ||
     (fDirectForward && io.imem.req.valid)
   io.imemPhys.req.bits.addr :=
-    Mux(fPendCanForward, fPendPhys, fDirectPhys)
+    Mux(fPendCanForward, fPendPhys, io.imem.req.bits.addr)
   io.imem.req.ready := Mux(
     fBlock,
     false.B,
-    Mux(
-      fNeedTranslate,
-      Mux(fTlbOk, io.imemPhys.req.ready, true.B),
-      io.imemPhys.req.ready,
-    ),
+    Mux(fNeedTranslate, true.B, io.imemPhys.req.ready),
   )
-  val fPhysReqFire  = io.imemPhys.req.valid && io.imemPhys.req.ready
-  val fReqFire      = io.imem.req.valid && io.imem.req.ready
-  val fNewMiss      = fReqFire && fNeedTranslate && !fTlb.hit
-  val fNewPermFault = fReqFire && fNeedTranslate && fTlb.hit && !fTlbOk
+  val fPhysReqFire = io.imemPhys.req.valid && io.imemPhys.req.ready
 
   val fFaultBits = WireDefault(0.U.asTypeOf(new FetchResp))
   fFaultBits.inst      := 0.U
@@ -283,32 +276,37 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val dPendEpoch     = RegInit(0.U(4.W))
   val dOutstanding   = RegInit(0.U(5.W))
 
-  val dNeedTranslate = dataPriv =/= Priv.M && io.satp(31)
-  val dTlb           = lookup(io.dmem.req.bits.addr)
-  val dTlbOk         = dTlb.hit && checkPerm(
-    dTlb.flags,
-    dataPriv,
-    sum,
-    mxr,
-    false.B,
-    io.dmem.req.bits.write,
-  )
+  val dLookupValid = RegInit(false.B)
+  val dLookupVa    = RegInit(0.U(32.W))
+  val dLookupWrite = RegInit(false.B)
+  val dLookupWdata = RegInit(0.U(32.W))
+  val dLookupWstrb = RegInit(0.U(4.W))
+  val dLookupPriv  = RegInit(0.U(2.W))
+  val dLookupSum   = RegInit(false.B)
+  val dLookupMxr   = RegInit(false.B)
+
+  val dNeedTranslate  = dataPriv =/= Priv.M && io.satp(31)
+  val dBlock          = dPendValid || dLookupValid
   val dPendCanForward = dPendValid && dPendForward
   val dPendFaultReady = dPendValid && dPendFault && (dOutstanding === 0.U)
-  val dDirectForward  = !dPendValid && (!dNeedTranslate || dTlbOk)
-  val dDirectAccept   = !dPendValid && dNeedTranslate && !dTlbOk
-  val dVa             = io.dmem.req.bits.addr
-  val dDirectPhys     = Mux(
-    dNeedTranslate,
-    Cat(dTlb.ppn, dVa(11, 0)),
-    dVa,
+  val dDirectForward  = !dBlock && !dNeedTranslate
+  val dCanLookup      = !dBlock && dNeedTranslate
+  val dLookupFire     = dCanLookup && io.dmem.req.valid
+  val dLookupTlb      = lookup(dLookupVa)
+  val dLookupTlbOk    = dLookupTlb.hit && checkPerm(
+    dLookupTlb.flags,
+    dLookupPriv,
+    dLookupSum,
+    dLookupMxr,
+    false.B,
+    dLookupWrite,
   )
 
   io.dmemPhys.req.valid := dPendCanForward ||
     (dDirectForward && io.dmem.req.valid)
   io.dmemPhys.req.bits      := io.dmem.req.bits
   io.dmemPhys.req.bits.addr :=
-    Mux(dPendCanForward, dPendPhys, dDirectPhys)
+    Mux(dPendCanForward, dPendPhys, io.dmem.req.bits.addr)
   io.dmemPhys.req.bits.write :=
     Mux(dPendCanForward, dPendWrite, io.dmem.req.bits.write)
   io.dmemPhys.req.bits.wdata :=
@@ -317,18 +315,11 @@ class Mmu(implicit p: HamshotParameter) extends Module {
     Mux(dPendCanForward, dPendWstrb, io.dmem.req.bits.wstrb)
 
   io.dmem.req.ready := Mux(
-    dPendValid,
+    dBlock,
     false.B,
-    Mux(
-      dNeedTranslate,
-      Mux(dTlbOk, io.dmemPhys.req.ready, true.B),
-      io.dmemPhys.req.ready,
-    ),
+    Mux(dNeedTranslate, true.B, io.dmemPhys.req.ready),
   )
-  val dPhysReqFire  = io.dmemPhys.req.valid && io.dmemPhys.req.ready
-  val dReqFire      = io.dmem.req.valid && io.dmem.req.ready
-  val dNewMiss      = dReqFire && dNeedTranslate && !dTlb.hit
-  val dNewPermFault = dReqFire && dNeedTranslate && dTlb.hit && !dTlbOk
+  val dPhysReqFire = io.dmemPhys.req.valid && io.dmemPhys.req.ready
 
   val dFaultBits = WireDefault(0.U.asTypeOf(new DataResp))
   dFaultBits.rdata     := 0.U
@@ -405,6 +396,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
     fPendForward   := false.B
     fPendFault     := false.B
     fPendPageFault := false.B
+    fLookupValid   := false.B
   }.otherwise {
     when(fPendCanForward && fPhysReqFire) {
       fPendValid   := false.B
@@ -416,27 +408,35 @@ class Mmu(implicit p: HamshotParameter) extends Module {
       fPendPageFault := false.B
     }
   }
-  when(fNewMiss) {
-    fPendValid     := true.B
-    fPendWalkReq   := true.B
-    fPendForward   := false.B
-    fPendFault     := false.B
-    fPendPageFault := false.B
-    fPendVa        := fVa
-    fPendPriv      := priv
-    fPendEpoch     := fEpoch + 1.U
-    fEpoch         := fEpoch + 1.U
+  when(fLookupFire) {
+    fLookupValid := true.B
+    fLookupVa    := io.imem.req.bits.addr
+    fLookupPriv  := priv
   }
-  when(fNewPermFault) {
-    fPendValid     := true.B
-    fPendWalkReq   := false.B
-    fPendForward   := false.B
-    fPendFault     := true.B
-    fPendPageFault := true.B
-    fPendVa        := fVa
-    fPendPriv      := priv
-    fPendEpoch     := fEpoch + 1.U
-    fEpoch         := fEpoch + 1.U
+  when(fLookupActive) {
+    fLookupValid := false.B
+    fPendValid   := true.B
+    fPendVa      := fLookupVa
+    fPendPriv    := fLookupPriv
+    fPendEpoch   := fEpoch + 1.U
+    fEpoch       := fEpoch + 1.U
+    when(!fLookupTlb.hit) {
+      fPendWalkReq   := true.B
+      fPendForward   := false.B
+      fPendFault     := false.B
+      fPendPageFault := false.B
+    }.elsewhen(fLookupTlbOk) {
+      fPendWalkReq   := false.B
+      fPendForward   := true.B
+      fPendFault     := false.B
+      fPendPageFault := false.B
+      fPendPhys      := Cat(fLookupTlb.ppn, fLookupVa(11, 0))
+    }.otherwise {
+      fPendWalkReq   := false.B
+      fPendForward   := false.B
+      fPendFault     := true.B
+      fPendPageFault := true.B
+    }
   }
   when(wTerminal && wOwnerFetch && fPendValid &&
     fPendEpoch === wEpoch) {
@@ -460,37 +460,45 @@ class Mmu(implicit p: HamshotParameter) extends Module {
     dPendFault     := false.B
     dPendPageFault := false.B
   }
-  when(dNewMiss) {
-    dPendValid     := true.B
-    dPendWalkReq   := true.B
-    dPendForward   := false.B
-    dPendFault     := false.B
-    dPendPageFault := false.B
-    dPendVa        := dVa
-    dPendWrite     := io.dmem.req.bits.write
-    dPendWdata     := io.dmem.req.bits.wdata
-    dPendWstrb     := io.dmem.req.bits.wstrb
-    dPendPriv      := dataPriv
-    dPendSum       := sum
-    dPendMxr       := mxr
-    dPendEpoch     := dEpoch + 1.U
-    dEpoch         := dEpoch + 1.U
+  when(dLookupFire) {
+    dLookupValid := true.B
+    dLookupVa    := io.dmem.req.bits.addr
+    dLookupWrite := io.dmem.req.bits.write
+    dLookupWdata := io.dmem.req.bits.wdata
+    dLookupWstrb := io.dmem.req.bits.wstrb
+    dLookupPriv  := dataPriv
+    dLookupSum   := sum
+    dLookupMxr   := mxr
   }
-  when(dNewPermFault) {
-    dPendValid     := true.B
-    dPendWalkReq   := false.B
-    dPendForward   := false.B
-    dPendFault     := true.B
-    dPendPageFault := true.B
-    dPendVa        := dVa
-    dPendWrite     := io.dmem.req.bits.write
-    dPendWdata     := io.dmem.req.bits.wdata
-    dPendWstrb     := io.dmem.req.bits.wstrb
-    dPendPriv      := dataPriv
-    dPendSum       := sum
-    dPendMxr       := mxr
-    dPendEpoch     := dEpoch + 1.U
-    dEpoch         := dEpoch + 1.U
+  when(dLookupValid) {
+    dLookupValid := false.B
+    dPendValid   := true.B
+    dPendVa      := dLookupVa
+    dPendWrite   := dLookupWrite
+    dPendWdata   := dLookupWdata
+    dPendWstrb   := dLookupWstrb
+    dPendPriv    := dLookupPriv
+    dPendSum     := dLookupSum
+    dPendMxr     := dLookupMxr
+    dPendEpoch   := dEpoch + 1.U
+    dEpoch       := dEpoch + 1.U
+    when(!dLookupTlb.hit) {
+      dPendWalkReq   := true.B
+      dPendForward   := false.B
+      dPendFault     := false.B
+      dPendPageFault := false.B
+    }.elsewhen(dLookupTlbOk) {
+      dPendWalkReq   := false.B
+      dPendForward   := true.B
+      dPendFault     := false.B
+      dPendPageFault := false.B
+      dPendPhys      := Cat(dLookupTlb.ppn, dLookupVa(11, 0))
+    }.otherwise {
+      dPendWalkReq   := false.B
+      dPendForward   := false.B
+      dPendFault     := true.B
+      dPendPageFault := true.B
+    }
   }
   when(wTerminal && !wOwnerFetch && dPendValid &&
     dPendEpoch === wEpoch) {
