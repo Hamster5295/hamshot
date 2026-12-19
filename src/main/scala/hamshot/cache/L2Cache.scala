@@ -11,23 +11,24 @@ import hamshot.biu.BiuWriteData
 /**
   * Shared L2 cache and coherence point for the dual-core system.
   *
-  * The cache is inclusive with respect to the L1 instruction/data caches:
-  * every instantiated L2 line carries a four-bit directory mask (I0, D0, I1,
-  * D1). L1 caches are configured write-through/no-allocate for the coherent
-  * system, so L1 lines are always clean and can be invalidated with a snoop
-  * request. Writes update the L2 copy and become dirty in L2; evicting a dirty
-  * L2 line writes it back to the next-level memory. Evicting any line first
-  * back-invalidates all recorded L1 sharers.
+  * Port order is I0, D0, I1, D1, PTW0, PTW1. The first four clients are
+  * cache-side coherent ports tracked in a four-bit directory mask; the PTW
+  * ports read single words through the cache without owning a directory bit.
+  * L1 data caches are write-through/no-allocate in the coherent system, so
+  * writes update L2 and invalidate other L1 sharers; dirty L2 lines are written
+  * back on replacement.
   *
-  * All cache and coherence operations are serialized through one blocking
-  * state machine. This keeps the first coherent implementation simple and
-  * deterministic; multiple MSHRs can be added later without changing the
-  * externally visible protocol.
+  * Performance-oriented paths:
+  * - Read hits stream the line directly out of the synchronous data array with
+  *   one word issued per response beat instead of preloading a full line buffer.
+  * - PTW reads fetch only the requested word from the data array.
+  * - Full-word write hits bypass the read/merge step entirely; partial writes
+  *   read only the target word.
+  * - Line fills write the incoming beat directly into the data array and, for
+  *   L1 line requests, forward the lower-level response stream directly to the
+  *   requester instead of buffering and replaying the whole line.
   */
 class L2CacheIO(implicit p: HamshotParameter) extends Bundle {
-  // Port order: 0 = I0, 1 = D0, 2 = I1, 3 = D1, 4 = PTW0, 5 = PTW1.
-  // Page-table-walker ports read one word through the coherent L2 but do not
-  // own a directory bit because they are not caching structures.
   val clients = Vec(6, Flipped(new BiuClient))
   val snoop   = Vec(4, Decoupled(new CacheSnoopReq))
   val biu     = new BiuClient
@@ -102,31 +103,31 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
   private val respFault     = RegInit(false.B)
   private val beatIdx       = RegInit(0.U(beatW.W))
   private val rdIssue       = RegInit(0.U((wordW + 1).W))
-  private val wrIdx         = RegInit(0.U(wordW.W))
-  private val lineAction    = RegInit(0.U(2.W))
-
-  private val LA_RD     = 0.U(2.W)
-  private val LA_VICTIM = 1.U(2.W)
-  private val LA_WRITE  = 2.U(2.W)
+  private val rdNext        = RegInit(0.U((wordW + 1).W))
+  private val rdRemaining   = RegInit(0.U((wordW + 1).W))
+  private val rdOutValid    = RegInit(false.B)
+  private val rdOutLast     = RegInit(false.B)
+  private val rdOutIdx      = RegInit(0.U(wordW.W))
 
   private val sIdle            = 0.U(5.W)
   private val sReqWdata        = 1.U(5.W)
   private val sLookup          = 2.U(5.W)
   private val sRdMissEvict     = 3.U(5.W)
   private val sWrHitInvalidate = 4.U(5.W)
-  private val sLineRead        = 5.U(5.W)
+  private val sVictimLoad      = 5.U(5.W)
   private val sVictimWbReq     = 6.U(5.W)
   private val sVictimWbSend    = 7.U(5.W)
   private val sVictimWbResp    = 8.U(5.W)
   private val sFillReq         = 9.U(5.W)
   private val sFillRecv        = 10.U(5.W)
-  private val sLineWrite       = 11.U(5.W)
-  private val sRespRead        = 12.U(5.W)
-  private val sRespWrite       = 13.U(5.W)
-  private val sWrHitCommit     = 14.U(5.W)
-  private val sBypassWrReq     = 15.U(5.W)
-  private val sBypassWrData    = 16.U(5.W)
-  private val sBypassWrResp    = 17.U(5.W)
+  private val sReadStream      = 11.U(5.W)
+  private val sRespWrite       = 12.U(5.W)
+  private val sWrHitCommit     = 13.U(5.W)
+  private val sWrReadIssue     = 14.U(5.W)
+  private val sWrReadCommit    = 15.U(5.W)
+  private val sBypassWrReq     = 16.U(5.W)
+  private val sBypassWrData    = 17.U(5.W)
+  private val sBypassWrResp    = 18.U(5.W)
 
   private val state = RegInit(sIdle)
 
@@ -148,7 +149,6 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
   io.biu.resp.ready  := false.B
 
   private val lastBeat = beatIdx === (lineWords - 1).U
-  private val lastWord = wrIdx === (lineWords - 1).U
 
   // Round-robin request selection while idle over six clients.
   private def wrap6(raw: UInt): UInt =
@@ -226,10 +226,12 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
           dir(lkHitWay)(opSet) :=
             dir(lkHitWay)(opSet) | (1.U(4.W) << activeClient(1, 0))
         }
-        lineAction := LA_RD
-        rdIssue    := 0.U
-        respFault  := false.B
-        state      := sLineRead
+        respFault   := false.B
+        rdNext      := Mux(opLen === 0.U, opWord, 0.U)
+        rdRemaining := Mux(opLen === 0.U, 1.U, lineWords.U)
+        rdOutValid  := false.B
+        rdOutLast   := false.B
+        state       := sReadStream
       }.otherwise {
         opWay         := lkVictim
         opVictimLine  := Cat(lkTagLookup(lkVictim), opSet, 0.U(offW.W))
@@ -239,9 +241,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
           snoopMask := lkVictimDir
           state     := sRdMissEvict
         }.elsewhen(lkVictimValid && lkVictimDirty) {
-          lineAction := LA_VICTIM
-          rdIssue    := 0.U
-          state      := sLineRead
+          rdIssue := 0.U
+          state   := sVictimLoad
         }.otherwise {
           for (w <- 0 until ways) {
             when(lkVictim === w.U) {
@@ -277,9 +278,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
       }
     }
     when(opVictimDirty) {
-      lineAction := LA_VICTIM
-      rdIssue    := 0.U
-      state      := sLineRead
+      rdIssue := 0.U
+      state   := sVictimLoad
     }.otherwise {
       for (w <- 0 until ways) {
         when(opWay === w.U) {
@@ -292,57 +292,109 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
   }
 
   when(state === sWrHitInvalidate && !snoopMask.orR) {
-    lineAction := LA_WRITE
-    rdIssue    := 0.U
-    state      := sLineRead
+    when(wdataStrb === "b1111".U) {
+      state := sWrHitCommit
+    }.otherwise {
+      state := sWrReadIssue
+    }
   }
 
-  // Synchronous line-array read into lineBuf. rdIssue counts issued words;
-  // the read port has one cycle latency, so word rdIssue-1 is captured when
-  // rdIssue is presented.
-  private val lineRdEn = state === sLineRead
-  private val rdWord   = Mux(
+  // ---------------------------------------------------------------------------
+  // Shared synchronous data array read port and read-stream response path.
+  // ---------------------------------------------------------------------------
+  private val streamRespReady = io.clients(activeClient).resp.ready
+  private val streamRespFire  =
+    state === sReadStream && rdOutValid && streamRespReady
+  private val streamCanIssue =
+    state === sReadStream && rdRemaining =/= 0.U &&
+      (!rdOutValid || streamRespFire)
+
+  private val victimReadEn = state === sVictimLoad
+  private val wrReadEn     =
+    state === sWrReadIssue || state === sWrReadCommit
+  private val streamReadEn =
+    state === sReadStream && (streamCanIssue || rdOutValid)
+  private val lineRdEn     = victimReadEn || wrReadEn || streamReadEn
+  private val victimRdWord = Mux(
     rdIssue < lineWords.U,
     rdIssue(wordW - 1, 0),
     (lineWords - 1).U(wordW.W),
   )
-  private val rdAddr = dataAddr(opSet, rdWord)
+  private val lineRdWord = Mux(
+    victimReadEn,
+    victimRdWord,
+    Mux(
+      state === sReadStream,
+      Mux(streamCanIssue, rdNext(wordW - 1, 0), rdOutIdx),
+      opWord,
+    ),
+  )
+  private val rdAddr = dataAddr(opSet, lineRdWord)
   private val rdData = Wire(Vec(ways, UInt(32.W)))
   for (w <- 0 until ways) {
     rdData(w) := dataMem(w).read(rdAddr, lineRdEn && opWay === w.U)
   }
-  when(state === sLineRead) {
+
+  // Stream a cached line (or a single PTW word) directly from the data array.
+  when(state === sReadStream) {
+    io.clients(activeClient).resp.valid      := rdOutValid
+    io.clients(activeClient).resp.bits.data  := rdData(opWay)
+    io.clients(activeClient).resp.bits.fault := respFault && rdOutLast
+    io.clients(activeClient).resp.bits.last  := rdOutLast
+    when(streamCanIssue) {
+      rdNext      := rdNext + 1.U
+      rdRemaining := rdRemaining - 1.U
+      rdOutValid  := true.B
+      rdOutLast   := rdRemaining === 1.U
+      rdOutIdx    := rdNext(wordW - 1, 0)
+    }
+    when(streamRespFire) {
+      when(rdOutLast) {
+        state      := sIdle
+        rdOutValid := false.B
+      }.otherwise {
+        when(!streamCanIssue) {
+          rdOutValid := false.B
+        }
+      }
+    }
+  }
+
+  // Victim line preload into lineBuf for writeback.
+  when(state === sVictimLoad) {
     when(rdIssue > 0.U) {
       lineBuf((rdIssue - 1.U)(wordW - 1, 0)) := rdData(opWay)
     }
     when(rdIssue === lineWords.U) {
-      when(lineAction === LA_RD) {
-        respFault := false.B
-        beatIdx   := Mux(opLen === 0.U, opWord, 0.U)
-        state     := sRespRead
-      }.elsewhen(lineAction === LA_VICTIM) {
-        beatIdx := 0.U
-        state   := sVictimWbReq
-      }.otherwise {
-        // LA_WRITE: merge the incoming word and commit below. When opWord is
-        // the last word of the line it is arriving in this same cycle.
-        val currentWord = Mux(
-          opWord === (lineWords - 1).U,
-          rdData(opWay),
-          lineBuf(opWord),
-        )
-        lineBuf(opWord) := mergeBytes(currentWord, wdataData, wdataStrb)
-        state           := sWrHitCommit
-      }
+      beatIdx := 0.U
+      state   := sVictimWbReq
     }.otherwise {
       rdIssue := rdIssue + 1.U
     }
   }
 
+  // Write-hit commit: full-word stores bypass the read/merge step.
   when(state === sWrHitCommit) {
     for (w <- 0 until ways) {
       when(opWay === w.U) {
-        dataMem(w).write(dataAddr(opSet, opWord), lineBuf(opWord))
+        dataMem(w).write(dataAddr(opSet, opWord), wdataData)
+        dirty(w)(opSet) := true.B
+        dir(w)(opSet)   := opKeepDir
+      }
+    }
+    respFault := false.B
+    state     := sRespWrite
+  }
+
+  // Partial write-hit: read one target word, merge and commit.
+  when(state === sWrReadIssue) {
+    state := sWrReadCommit
+  }
+  when(state === sWrReadCommit) {
+    val merged = mergeBytes(rdData(opWay), wdataData, wdataStrb)
+    for (w <- 0 until ways) {
+      when(opWay === w.U) {
+        dataMem(w).write(dataAddr(opSet, opWord), merged)
         dirty(w)(opSet) := true.B
         dir(w)(opSet)   := opKeepDir
       }
@@ -389,7 +441,9 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  // Line fill from lower memory.
+  // Line fill from lower memory. Write beats directly into the data array.
+  // L1 line requests receive the lower response stream directly; PTW word
+  // requests consume the line and then read the requested word from the array.
   when(state === sFillReq) {
     io.biu.req.valid      := true.B
     io.biu.req.bits.write := false.B
@@ -401,28 +455,34 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
       state     := sFillRecv
     }
   }
+  private val fillWordOnly = opLen === 0.U
   when(state === sFillRecv) {
-    io.biu.resp.ready := true.B
-    when(io.biu.resp.fire) {
-      lineBuf(beatIdx) := io.biu.resp.bits.data
-      fillFault        := fillFault || io.biu.resp.bits.fault
-      when(lastBeat) {
-        beatIdx := 0.U
-        wrIdx   := 0.U
-        state   := sLineWrite
-      }.otherwise {
-        beatIdx := beatIdx + 1.U
-      }
+    when(fillWordOnly) {
+      io.biu.resp.ready := true.B
+    }.otherwise {
+      io.biu.resp.ready                   := io.clients(activeClient).resp.ready
+      io.clients(activeClient).resp.valid := io.biu.resp.valid
+      io.clients(activeClient).resp.bits.data  := io.biu.resp.bits.data
+      io.clients(activeClient).resp.bits.fault :=
+        fillFault || io.biu.resp.bits.fault
+      io.clients(activeClient).resp.bits.last := lastBeat
     }
   }
-  when(state === sLineWrite) {
+  private val fillFire = state === sFillRecv && io.biu.resp.valid &&
+    io.biu.resp.ready
+  private val fillNextFault = fillFault || io.biu.resp.bits.fault
+  when(fillFire) {
     for (w <- 0 until ways) {
       when(opWay === w.U) {
-        dataMem(w).write(dataAddr(opSet, wrIdx), lineBuf(wrIdx))
+        dataMem(w).write(
+          dataAddr(opSet, beatIdx),
+          io.biu.resp.bits.data,
+        )
       }
     }
-    when(lastWord) {
-      when(!fillFault) {
+    fillFault := fillNextFault
+    when(lastBeat) {
+      when(!fillNextFault) {
         for (w <- 0 until ways) {
           when(opWay === w.U) {
             tagMem(w).write(opSet, opTag)
@@ -437,11 +497,18 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
         }
         rr(opSet) := (opWay + 1.U)(wayW - 1, 0)
       }
-      respFault := fillFault
-      beatIdx   := Mux(opLen === 0.U, opWord, 0.U)
-      state     := sRespRead
+      respFault := fillNextFault
+      when(fillWordOnly) {
+        rdNext      := opWord
+        rdRemaining := 1.U
+        rdOutValid  := false.B
+        rdOutLast   := false.B
+        state       := sReadStream
+      }.otherwise {
+        state := sIdle
+      }
     }.otherwise {
-      wrIdx := wrIdx + 1.U
+      beatIdx := beatIdx + 1.U
     }
   }
 
@@ -473,24 +540,7 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  // Response stream back to the active L1/PTW client. PTW reads are single
-  // word transfers; L1 fills stream the whole line.
-  private val respWordOnly = opLen === 0.U
-  private val respLastBeat =
-    Mux(respWordOnly, true.B, beatIdx === (lineWords - 1).U)
-  when(state === sRespRead) {
-    io.clients(activeClient).resp.valid      := true.B
-    io.clients(activeClient).resp.bits.data  := lineBuf(beatIdx)
-    io.clients(activeClient).resp.bits.fault := respFault && respLastBeat
-    io.clients(activeClient).resp.bits.last  := respLastBeat
-    when(io.clients(activeClient).resp.ready) {
-      when(respLastBeat) {
-        state := sIdle
-      }.otherwise {
-        beatIdx := beatIdx + 1.U
-      }
-    }
-  }
+  // Single-beat write completion.
   when(state === sRespWrite) {
     io.clients(activeClient).resp.valid      := true.B
     io.clients(activeClient).resp.bits.data  := 0.U

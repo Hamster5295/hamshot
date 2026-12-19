@@ -56,8 +56,8 @@ case class L1CacheParameters(
 
 /** Shared L2 cache geometry. Line size must match the coherent L1 line size. */
 case class L2CacheParameters(
-    val CapacityBytes: Int = 16384,
-    val Ways:          Int = 2,
+    val CapacityBytes: Int = 32768,
+    val Ways:          Int = 4,
     val LineBytes:     Int = 32,
 ) {
   require(CapacityBytes >= 64, "L2 cache capacity must be at least 64 bytes")
