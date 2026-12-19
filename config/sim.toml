@@ -2,3 +2,8 @@ Sim = true
 
 [Branch]
 TageDepth = 1024
+
+[L2Cache]
+CapacityBytes = 8192
+Ways = 2
+LineBytes = 32
