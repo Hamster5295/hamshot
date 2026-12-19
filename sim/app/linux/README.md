@@ -67,9 +67,9 @@ The firmware uses the following memory layout:
 ## Integration with the emulator build system
 
 The directory integrates with `sim/app/sim.mk` using the standard
-`APP=linux` image flow. Once the emulator RAM/PMA mapping is expanded to
-cover the 128 MiB DTS memory layout, the firmware can be loaded through the
-normal simulation entry point:
+`APP=linux` image flow. The emulator and PMA map cover the same 128 MiB RAM
+layout as the device tree, so the firmware can be loaded through the normal
+simulation entry point:
 
 ```sh
 make sim APP=linux CORE=dual
