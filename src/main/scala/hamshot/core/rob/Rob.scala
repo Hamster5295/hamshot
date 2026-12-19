@@ -198,10 +198,15 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val jump       = Mux(jump1, io.comp(1), io.comp(0))
   val jumpV      = jump0 || jump1
   val jumpDirect = jumpV && !jump.predTarget
-  when(io.branchFlush) {
-    targets.write(io.branchFlushIdx, io.branchFlushTarget)
-  }.elsewhen(jumpDirect) {
-    targets.write(jump.idx, jump.nextPc)
+  // Merge the two mutually-exclusive target sources into one write port so
+  // the target table stays a distributed RAM instead of dissolving into FFs.
+  val targetWriteEn  = io.branchFlush || jumpDirect
+  val targetWriteIdx =
+    Mux(io.branchFlush, io.branchFlushIdx, jump.idx)
+  val targetWriteData =
+    Mux(io.branchFlush, io.branchFlushTarget, jump.nextPc)
+  when(targetWriteEn) {
+    targets.write(targetWriteIdx, targetWriteData)
   }
   val jumpMask =
     Mux(jumpV, UIntToOH(jump.idx, Depth), 0.U(Depth.W))
