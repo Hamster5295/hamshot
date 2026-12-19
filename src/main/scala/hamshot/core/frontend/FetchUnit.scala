@@ -7,12 +7,13 @@ import hamshot.HamshotParameter
 
 /** Expanded instruction emitted by the fetch unit. `len` is 2 or 4 bytes. */
 class FetchInst(implicit p: HamshotParameter) extends Bundle {
-  val pc    = UInt(32.W)
-  val inst  = UInt(32.W)
-  val raw   = UInt(16.W)
-  val len   = UInt(3.W)
-  val legal = Bool()
-  val fault = Bool()
+  val pc        = UInt(32.W)
+  val inst      = UInt(32.W)
+  val raw       = UInt(16.W)
+  val len       = UInt(3.W)
+  val legal     = Bool()
+  val fault     = Bool()
+  val faultPage = Bool()
 
   val predTaken    = Bool()
   val predTarget   = UInt(32.W)
@@ -28,8 +29,9 @@ class FetchRedirect extends Bundle {
 }
 
 class Halfword extends Bundle {
-  val data  = UInt(16.W)
-  val fault = Bool()
+  val data      = UInt(16.W)
+  val fault     = Bool()
+  val pageFault = Bool()
 }
 
 class FetchMeta extends Bundle {
@@ -136,9 +138,10 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val metaFront = metaEntries(metaHead)
   val metaSkip  = Wire(UInt(3.W))
   metaSkip := metaFront.skip
-  val respCurrent = respFire && !metaFront.stale
-  val respAppend  = respCurrent
-  val respHalf    = Wire(Vec(4, UInt(16.W)))
+  val respCurrent   = respFire && !metaFront.stale
+  val respAppend    = respCurrent
+  val respPageFault = io.imem.resp.bits.fault && io.imem.resp.bits.pageFault
+  val respHalf      = Wire(Vec(4, UInt(16.W)))
   for (j <- 0 until 4) {
     respHalf(j) := io.imem.resp.bits.inst(16 * j + 15, 16 * j)
   }
@@ -147,7 +150,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     4.U(5.W) - Cat(0.U(2.W), metaSkip),
     0.U(5.W),
   )
-  val hwCountEff = hwCount + addCount
 
   // Read the four buffered halfwords starting at hwHead. A 4-entry bank only
   // needs a 4:1 row mux, shared by all four output slots.
@@ -170,17 +172,17 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   def effHalf(i: Int): Halfword = {
     val h        = Wire(new Halfword)
     val inBuf    = i.U < hwCount
-    val inResp   = !inBuf && i.U(5.W) < hwCountEff
     val respElem = respHalf((respBase + i.U(2.W))(1, 0))
-    h.data := Mux(
-      inBuf,
-      bufHalf(i).data,
-      Mux(inResp, respElem, 0.U(16.W)),
-    )
+    h.data  := Mux(inBuf, bufHalf(i).data, respElem)
     h.fault := Mux(
       inBuf,
       bufHalf(i).fault,
-      inResp && io.imem.resp.bits.fault,
+      respAppend && io.imem.resp.bits.fault,
+    )
+    h.pageFault := Mux(
+      inBuf,
+      bufHalf(i).pageFault,
+      respAppend && respPageFault,
     )
     h
   }
@@ -193,12 +195,17 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   h0.data := Mux(
     hwCount =/= 0.U,
     bufHalf(0).data,
-    Mux(respAppend, respHalf(metaSkip(1, 0)), 0.U(16.W)),
+    respHalf(metaSkip(1, 0)),
   )
   h0.fault := Mux(
     hwCount =/= 0.U,
     bufHalf(0).fault,
     h0FromResp && io.imem.resp.bits.fault,
+  )
+  h0.pageFault := Mux(
+    hwCount =/= 0.U,
+    bufHalf(0).pageFault,
+    h0FromResp && respPageFault,
   )
   val h1 = effHalf(1)
   val h2 = effHalf(2)
@@ -206,21 +213,40 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
 
   rvc0.io.inst := h0.data
 
-  val first32    = h0.data(1, 0) === "b11".U
-  val firstNeed  = Mux(first32, 2.U(3.W), 1.U(3.W))
-  val haveFirst  = hwCountEff >= firstNeed
-  val faultFirst = Mux(first32, h0.fault || h1.fault, h0.fault)
+  val hwCountSmall = hwCount(2, 0)
+  val hwGe2        = hwCount(4, 1).orR
+  val hwGe3        = hwCount(4, 2).orR || hwCountSmall === 3.U
+  val hwGe4        = hwCount(4, 2).orR
+  val first32      = h0.data(1, 0) === "b11".U
+  val haveFirst16  = hwCount =/= 0.U || respAppend
+  val haveFirst32  = hwGe2 ||
+    (respAppend && (hwCount =/= 0.U || metaSkip =/= 3.U))
+  val haveFirst      = Mux(first32, haveFirst32, haveFirst16)
+  val faultFirst     = Mux(first32, h0.fault || h1.fault, h0.fault)
+  val pageFaultFirst = Mux(first32, h0.pageFault || h1.pageFault, h0.pageFault)
 
   val secondData = Mux(first32, h2.data, h1.data)
   rvc1.io.inst := secondData
-  val second32      = secondData(1, 0) === "b11".U
-  val secondHalfIdx = Mux(first32, 2.U(3.W), 1.U(3.W))
-  val secondNeed    = Mux(second32, 2.U(3.W), 1.U(3.W))
-  val haveSecond    = hwCountEff >= (secondHalfIdx + secondNeed)
-  val faultSecond   = Mux(
+  val second32    = secondData(1, 0) === "b11".U
+  val haveSecond2 = hwGe2 ||
+    (respAppend && metaSkip <= (hwCountSmall + 2.U(3.W)))
+  val haveSecond3 = hwGe3 ||
+    (respAppend && metaSkip <= (hwCountSmall + 1.U(3.W)))
+  val haveSecond4 = hwGe4 || (respAppend && metaSkip <= hwCountSmall)
+  val haveSecond  = Mux(
+    first32 && second32,
+    haveSecond4,
+    Mux(first32 || second32, haveSecond3, haveSecond2),
+  )
+  val faultSecond = Mux(
     second32,
     Mux(first32, h2.fault || h3.fault, h1.fault || h2.fault),
     Mux(first32, h2.fault, h1.fault),
+  )
+  val pageFaultSecond = Mux(
+    second32,
+    Mux(first32, h2.pageFault || h3.pageFault, h1.pageFault || h2.pageFault),
+    Mux(first32, h2.pageFault, h1.pageFault),
   )
 
   val firstLen  = Mux(first32, 4.U(4.W), 2.U(4.W))
@@ -286,7 +312,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
       out0.legal := rvc0.io.legal
     }
   }.otherwise {
-    out0.fault := true.B
+    out0.fault     := true.B
+    out0.faultPage := pageFaultFirst
   }
   val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
   out1.pc := Mux(first32, streamPcPlus4, streamPcPlus2)
@@ -306,21 +333,20 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
       out1.legal := rvc1.io.legal
     }
   }.otherwise {
-    out1.fault := true.B
+    out1.fault     := true.B
+    out1.faultPage := pageFaultSecond
   }
 
   // Enqueue extracted instructions independently of Frontend backpressure.
   val enqSpace0  = outCount =/= 4.U
   val enqSpace1  = outCount <= 2.U
   val enq0       = !io.redirect.valid && haveFirst && enqSpace0
-  val firstCtrl  = enq0 && !faultFirst && (q0Cond || q0Jal || q0Jalr)
-  val pred0Taken = firstCtrl && io.bpuPrediction(0).taken
+  val pred0Taken = enq0 && !faultFirst && io.bpuPrediction(0).taken
   val enq1       = enq0 && !faultFirst && haveSecond && !pred0Taken && enqSpace1
 
   val pred0      = io.bpuPrediction(0)
   val pred1      = Mux(first32, io.bpuPrediction(2), io.bpuPrediction(1))
-  val secondCtrl = enq1 && !faultSecond && (q1Cond || q1Jal || q1Jalr)
-  val pred1Taken = secondCtrl && pred1.taken
+  val pred1Taken = enq1 && !faultSecond && pred1.taken
 
   out0.predTaken    := pred0Taken
   out0.predTarget   := pred0.target
@@ -359,8 +385,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   io.bpuFetchUpdate(1).bits.isBranch := true.B
   io.bpuFetchUpdate(1).bits.taken    := pred1Taken
 
-  val predRedirect0      = enq0 && pred0Taken
-  val predRedirect1      = enq1 && pred1Taken
+  val predRedirect0      = pred0Taken
+  val predRedirect1      = pred1Taken
   val predRedirect       = predRedirect0 || predRedirect1
   val predRedirectTarget = Mux(
     predRedirect0,
@@ -433,8 +459,9 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     val data = Mux(respFault, 0.U(16.W), respHalf(j(1, 0)))
     for (r <- 0 until 4) {
       when(wr && row === r.U) {
-        hwBanks(b)(r).data  := data
-        hwBanks(b)(r).fault := respFault
+        hwBanks(b)(r).data      := data
+        hwBanks(b)(r).fault     := respFault
+        hwBanks(b)(r).pageFault := respFault && respPageFault
       }
     }
   }

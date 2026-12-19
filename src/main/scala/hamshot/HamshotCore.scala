@@ -4,12 +4,15 @@ import chisel3._
 import chisel3.util._
 import hamshot.cache.CacheMaintenanceReq
 import hamshot.cache.CacheStats
+import hamshot.core.CsrAddr
 import hamshot.core.CsrFile
 import hamshot.core.InterruptInputs
 import hamshot.core.exu.Exu
 import hamshot.core.frontend.BpuBhtUpdate
 import hamshot.core.frontend.BpuRecover
 import hamshot.core.frontend.Frontend
+import hamshot.core.lsu.AtomicReq
+import hamshot.core.lsu.AtomicUnit
 import hamshot.core.lsu.Lsu
 import hamshot.core.lsu.LsuBase
 import hamshot.core.lsu.LsuPipelined
@@ -19,13 +22,16 @@ import hamshot.core.rob.Rob
 import hamshot.core.rob.RobConfig
 import hamshot.isa.DecodeInfo
 import hamshot.isa.OpClass
+import hamshot.isa.Priv
 import hamshot.isa.SystemOp
 import hamshot.isa.TrapCause
+import hamshot.mmu.Mmu
 
 /** Core top-level interface. All memory and interrupt inputs are sampled in the cycle they are high. */
 class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
   val imem       = new FetchPort
   val dmem       = new DataPort
+  val ptw        = new DataPort
   val interrupts = Input(new InterruptInputs)
   val sim        = if (p.Sim) Some(Output(new SimPort)) else None
 
@@ -63,11 +69,13 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val robUnit  = Module(new Rob)
   val exu      = Module(new Exu)
   val csr      = Module(new CsrFile)
+  val mmu      = Module(new Mmu)
   val lsu: LsuBase = if (p.L1Cache.D.Enabled) {
     Module(new LsuPipelined)
   } else {
     Module(new Lsu)
   }
+  val atomic = Module(new AtomicUnit)
 
   val head   = robUnit.io.head
   val tail   = robUnit.io.tail
@@ -76,15 +84,22 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val serializeActive = robUnit.io.serializeActive
 
-  val comp    = Wire(Vec(4, new Completion))
-  val csrComp = WireDefault(0.U.asTypeOf(new Completion))
+  val comp       = Wire(Vec(4, new Completion))
+  val sysExcComp = WireDefault(0.U.asTypeOf(new Completion))
+  val csrComp    = WireDefault(0.U.asTypeOf(new Completion))
+  val atomicComp = WireDefault(0.U.asTypeOf(new Completion))
   comp(0) := exu.io.comp(0)
   comp(1) := exu.io.comp(1)
-  comp(2) := Mux(
-    csrComp.valid,
+  val comp2Sources = VecInit(
     csrComp,
-    Mux(lsu.io.comp.valid, lsu.io.comp, exu.io.mulComp.bits),
+    sysExcComp,
+    atomicComp,
+    lsu.io.comp,
+    exu.io.mulComp.bits,
   )
+  val comp2Sel = VecInit(comp2Sources.map(_.valid))
+  if (p.Sim) assert(PopCount(comp2Sel) <= 1.U)
+  comp(2) := Mux1H(comp2Sel, comp2Sources)
   comp(3) := exu.io.bypassComp
 
   val branchFlush       = exu.io.branchFlush
@@ -110,7 +125,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val csrPendingData   = RegInit(0.U(32.W))
   val csrReadAddr      = WireDefault(0.U(12.W))
   val mretExec         = WireDefault(false.B)
-  val fenceiExec       = WireDefault(false.B)
+  val csrSatpMaintDone = RegInit(false.B)
 
   val branchFlushQ         = RegNext(branchFlush, false.B)
   val branchFlushIdxQ      = RegNext(branchFlushIdx)
@@ -133,7 +148,58 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val serialAtHead = headEntry.valid && !headEntry.done &&
     !headEntry.exc &&
     (headEntry.info.opClass === OpClass.csr ||
-      headEntry.info.opClass === OpClass.system)
+      headEntry.info.opClass === OpClass.system ||
+      headEntry.info.opClass === OpClass.atomic)
+
+  val aIdle       = 0.U(2.W)
+  val aRead       = 1.U(2.W)
+  val aWait       = 2.U(2.W)
+  val atomicState = RegInit(aIdle)
+  val atomicAddr  = RegInit(0.U(32.W))
+  val atomicHead  =
+    serialAtHead && headEntry.info.opClass === OpClass.atomic
+  val atomicReq = WireDefault(0.U.asTypeOf(new AtomicReq))
+  atomicReq.op        := headEntry.info.atomicOp
+  atomicReq.addr      := atomicAddr
+  atomicReq.src2      := robUnit.io.csrSource
+  atomic.io.req.valid :=
+    atomicState === aRead && atomicHead && !trapValid
+  atomic.io.req.bits        := atomicReq
+  robUnit.io.serialReadSel2 := atomicState === aRead
+
+  when(trapValid) {
+    atomicState := aIdle
+  }.otherwise {
+    switch(atomicState) {
+      is(aIdle) {
+        when(atomicHead && lsu.io.idle && !atomic.io.busy) {
+          atomicAddr  := robUnit.io.csrSource + headEntry.info.imm
+          atomicState := aRead
+        }
+      }
+      is(aRead) {
+        when(atomic.io.req.ready) {
+          atomicState := aWait
+        }
+      }
+      is(aWait) {
+        when(atomic.io.resp.valid) {
+          atomicState := aIdle
+        }
+      }
+    }
+  }
+
+  atomicComp.valid := atomicState === aWait && atomic.io.resp.valid &&
+    !trapValid
+  atomicComp.idx    := head
+  atomicComp.pd     := robUnit.io.headPd
+  atomicComp.result := atomic.io.resp.bits.result
+  when(atomic.io.resp.bits.exc) {
+    atomicComp.exc   := true.B
+    atomicComp.cause := atomic.io.resp.bits.cause
+    atomicComp.tval  := atomic.io.resp.bits.tval
+  }
 
   csrReadAddr := Mux(
     serialAtHead && headEntry.info.opClass === OpClass.csr,
@@ -160,25 +226,58 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   )
   val csrLegal = csr.io.readValid && (!csrDoWrite || csr.io.readWrite)
 
-  val csrExecNow =
+  val priv       = csr.io.state.priv
+  val mstatus    = csr.io.state.mstatus
+  val privU      = priv === Priv.U
+  val privS      = priv === Priv.S
+  val privM      = priv === Priv.M
+  val mstatusTvm = mstatus(20)
+  val mstatusTw  = mstatus(21)
+  val mstatusTsr = mstatus(22)
+
+  val cacheEnabled = p.L1Cache.I.Enabled || p.L1Cache.D.Enabled
+
+  val csrBaseExecNow =
     serialAtHead && !csrPending && headEntry.info.opClass === OpClass.csr &&
       !asyncResp && !robUnit.io.draining
-  val sysExecNow =
-    serialAtHead && headEntry.info.opClass === OpClass.system && !asyncResp
-  val mretNow      = sysExecNow && headEntry.info.systemOp === SystemOp.mret
-  val fenceNow     = sysExecNow && headEntry.info.systemOp === SystemOp.fence
-  val fenceiNow    = sysExecNow && headEntry.info.systemOp === SystemOp.fencei
-  val cacheEnabled = p.L1Cache.I.Enabled || p.L1Cache.D.Enabled
-  val sysNopNow    = WireDefault(false.B)
+  val csrSatpWrite = csrBaseExecNow && csrLegal && csrDoWrite &&
+    headEntry.targetAddr(31, 20) === CsrAddr.Satp
+  val csrNeedsMaint = cacheEnabled.B && csrSatpWrite
+  val csrExecNow    =
+    csrBaseExecNow && (!csrNeedsMaint || csrSatpMaintDone)
+
+  val sysExecNow = serialAtHead &&
+    headEntry.info.opClass === OpClass.system && !asyncResp
+  val sysOp          = headEntry.info.systemOp
+  val sysPrivIllegal =
+    (sysOp === SystemOp.mret && !privM) ||
+      (sysOp === SystemOp.sret && (privU || (privS && mstatusTsr))) ||
+      (sysOp === SystemOp.wfi && (privU || (privS && mstatusTw))) ||
+      (sysOp === SystemOp.sfenceVma && (privU || (privS && mstatusTvm)))
+  val sysIllegalNow = sysExecNow && sysPrivIllegal
+  val mretNow       = sysExecNow && sysOp === SystemOp.mret && privM
+  val sretNow       = sysExecNow && sysOp === SystemOp.sret &&
+    !privU && !(privS && mstatusTsr)
+  val xretNow       = mretNow || sretNow
+  val fenceNow      = sysExecNow && sysOp === SystemOp.fence
+  val fenceiNow     = sysExecNow && sysOp === SystemOp.fencei
+  val sfenceVmaNow  = sysExecNow && sysOp === SystemOp.sfenceVma
+  val sysNeedsMaint = fenceNow || fenceiNow || sfenceVmaNow
+  val sysNopNow     = WireDefault(false.B)
 
   if (cacheEnabled) {
-    val maintBusy      = RegInit(false.B)
-    val maintSent      = RegInit(false.B)
-    val maintIsFencei  = RegInit(false.B)
-    val needsMaint     = fenceNow || fenceiNow
-    val maintDonePulse = maintBusy && maintSent && io.cacheMaintDone
-    sysNopNow := (sysExecNow && !mretNow && !needsMaint) ||
-      maintDonePulse
+    val maintBusy       = RegInit(false.B)
+    val maintSent       = RegInit(false.B)
+    val maintIsFencei   = RegInit(false.B)
+    val maintForCsr     = RegInit(false.B)
+    val maintDonePulse  = maintBusy && maintSent && io.cacheMaintDone
+    val sysMaintDone    = maintDonePulse && !maintForCsr
+    val maintTriggerSys = sysExecNow && sysNeedsMaint && !maintBusy
+    val maintTriggerCsr =
+      csrSatpWrite && !csrSatpMaintDone && !maintBusy
+
+    sysNopNow := sysExecNow && !sysIllegalNow && !xretNow &&
+      (!sysNeedsMaint || sysMaintDone)
 
     io.cacheMaint.valid            := maintBusy && !maintSent
     io.cacheMaint.bits.flushD      := true.B
@@ -186,25 +285,31 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     when(io.cacheMaint.fire) {
       maintSent := true.B
     }
-    when(sysExecNow && needsMaint && !maintBusy) {
+    when(maintTriggerSys || maintTriggerCsr) {
       maintBusy     := true.B
       maintSent     := false.B
-      maintIsFencei := fenceiNow
+      maintIsFencei := maintTriggerSys && fenceiNow
+      maintForCsr   := maintTriggerCsr
     }
     when(maintDonePulse) {
       maintBusy := false.B
       maintSent := false.B
+      when(maintForCsr) {
+        csrSatpMaintDone := true.B
+      }
     }
   } else {
     // With no cache instantiated fence/fence.i keep their original immediate
     // serialized completion and do not pay a maintenance handshake.
-    sysNopNow                      := sysExecNow && !mretNow
+    sysNopNow                      := sysExecNow && !sysIllegalNow && !xretNow
     io.cacheMaint.valid            := false.B
     io.cacheMaint.bits.flushD      := false.B
     io.cacheMaint.bits.invalidateI := false.B
   }
 
-  val csrDeliver = csrPending && !robUnit.io.draining
+  val csrDeliver        = csrPending && !robUnit.io.draining
+  val satpWriteComplete = csrDeliver && csrPendingWrite &&
+    csrPendingAddr === CsrAddr.Satp
   when(csrDeliver) {
     csrComp.valid      := true.B
     csrComp.idx        := csrPendingIdx
@@ -235,12 +340,24 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     csrPendingAddr   := headEntry.targetAddr(31, 20)
     csrPendingData   := csrNew
   }
-  when(mretNow) {
+  when(csrExecNow || trapValid) {
+    csrSatpMaintDone := false.B
+  }
+  when(sysIllegalNow) {
+    sysExcComp.valid  := true.B
+    sysExcComp.idx    := head
+    sysExcComp.pd     := 0.U
+    sysExcComp.exc    := true.B
+    sysExcComp.cause  := TrapCause.IllegalInstruction.U
+    sysExcComp.tval   := headEntry.targetAddr
+    sysExcComp.nextPc := headEntry.pc + headEntry.len
+  }
+  when(xretNow) {
     comp(0).valid      := true.B
     comp(0).taken      := true.B
     comp(0).idx        := head
     comp(0).pd         := 0.U
-    comp(0).nextPc     := csr.io.mretPc
+    comp(0).nextPc     := Mux(mretNow, csr.io.mretPc, csr.io.sretPc)
     comp(0).predTarget := false.B
     mretExec           := true.B
   }
@@ -250,37 +367,47 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     comp(0).pd         := 0.U
     comp(0).nextPc     := headEntry.pc + headEntry.len
     comp(0).predTarget := false.B
-    when(headEntry.info.systemOp === SystemOp.fencei) {
-      fenceiExec := true.B
-    }
   }
 
   csr.io.write.valid     := csrDeliver && csrPendingWrite && !trapValid
   csr.io.write.bits.addr := csrPendingAddr
   csr.io.write.bits.data := csrPendingData
-  val trapFlushQ   = RegInit(false.B)
-  val trapPcQ      = RegInit(0.U(32.W))
-  val mretFlushQ   = RegInit(false.B)
-  val mretPcQ      = RegInit(0.U(32.W))
-  val fenceiFlushQ = RegInit(false.B)
-  val fencePcQ     = RegInit(0.U(32.W))
+  val trapFlushQ     = RegInit(false.B)
+  val trapPcQ        = RegInit(0.U(32.W))
+  val mretFlushQ     = RegInit(false.B)
+  val mretPcQ        = RegInit(0.U(32.W))
+  val fenceiFlushQ   = RegInit(false.B)
+  val fencePcQ       = RegInit(0.U(32.W))
+  val sfenceComplete = sysNopNow && sysOp === SystemOp.sfenceVma
+  val tlbFlushPulse  = satpWriteComplete || sfenceComplete
+  val sysFlushNow    = sysNopNow &&
+    (sysOp === SystemOp.fencei || sysOp === SystemOp.sfenceVma)
+  val pipelineFlushNow   = sysFlushNow || satpWriteComplete
+  val pipelineFlushPcNow =
+    Mux(
+      satpWriteComplete,
+      csrPendingNextPc,
+      headEntry.pc + headEntry.len,
+    )
   trapFlushQ   := trapValid
   mretFlushQ   := mretExec
-  fenceiFlushQ := fenceiExec
+  fenceiFlushQ := pipelineFlushNow
   when(trapValid) {
     trapPcQ := csr.io.trapPc
   }
   when(mretExec) {
-    mretPcQ := csr.io.mretPc
+    mretPcQ := Mux(mretNow, csr.io.mretPc, csr.io.sretPc)
   }
-  when(fenceiExec) {
-    fencePcQ := headEntry.pc + headEntry.len
+  when(pipelineFlushNow) {
+    fencePcQ := pipelineFlushPcNow
   }
 
-  csr.io.mret                := mretExec && !trapValid
-  csr.io.interrupts.software := io.interrupts.software
-  csr.io.interrupts.timer    := io.interrupts.timer
-  csr.io.interrupts.external := io.interrupts.external
+  csr.io.mret                          := mretNow && !trapValid
+  csr.io.sret                          := sretNow && !trapValid
+  csr.io.interrupts.software           := io.interrupts.software
+  csr.io.interrupts.timer              := io.interrupts.timer
+  csr.io.interrupts.external           := io.interrupts.external
+  csr.io.interrupts.supervisorExternal := io.interrupts.supervisorExternal
 
   // --- commit and trap combinational logic ---
   val headValid = headEntry.valid
@@ -301,8 +428,12 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     val st = lsu.io.headStore
     trapValid     := true.B
     trapInterrupt := false.B
-    trapCause     := TrapCause.StoreAccessFault.U
-    trapTval      := Cat(
+    trapCause     := Mux(
+      lsu.io.storeFaultPage,
+      TrapCause.StorePageFault.U,
+      TrapCause.StoreAccessFault.U,
+    )
+    trapTval := Cat(
       st.targetAddr(31, 2),
       Mux(
         st.stStrb(0),
@@ -445,10 +576,18 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     io.sim.get.stats.dcacheMiss    := io.dcacheStats.miss
   }
 
-  // --- FRONTEND module wiring ---
-  io.imem <> frontend.io.imem
-  frontend.io.l1FlushReady      := io.ifetchFlushReady
-  io.ifetchFlush                := frontend.io.l1Flush
+  // --- FRONTEND / MMU module wiring ---
+  frontend.io.imem <> mmu.io.imem
+  io.imem <> mmu.io.imemPhys
+  io.ptw <> mmu.io.ptw
+  mmu.io.priv              := csr.io.state.priv
+  mmu.io.satp              := csr.io.state.satp
+  mmu.io.mstatus           := csr.io.state.mstatus
+  mmu.io.tlbFlush          := tlbFlushPulse
+  frontend.io.l1FlushReady := io.ifetchFlushReady
+  io.ifetchFlush           := frontend.io.l1Flush
+  mmu.io.fetchFlush        := frontend.io.l1Flush && io.ifetchFlushReady &&
+    (if (p.L1Cache.I.Enabled) true.B else false.B)
   frontend.io.issueSpace        := robUnit.io.issueSpace
   frontend.io.storeSpace        := lsu.io.storeSpace
   frontend.io.fencePc           := fencePcQ
@@ -456,6 +595,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   frontend.io.serializeActive   := serializeActive
   frontend.io.csrMstatusFS      := csr.io.state.mstatus(14, 13)
   frontend.io.csrFrm            := csr.io.frm
+  frontend.io.csrPriv           := csr.io.state.priv
   frontend.io.irqValid          := csr.io.irq.valid
   frontend.io.trapRedirect      := trapFlushQ
   frontend.io.trapPc            := trapPcQ
@@ -481,8 +621,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.executing := exu.io.executing
   robUnit.io.active    := exu.io.active
   robUnit.io.hold      := exu.io.hold
-  robUnit.io.slowReady := exu.io.slowReady
-  robUnit.io.loadReady := !lsu.io.loadFull
   robUnit.io.mulBypass := exu.io.mulBypass
   robUnit.io.mulWake   := exu.io.mulWake
   val directWake = WireDefault(0.U.asTypeOf(Valid(UInt(p.PhysWidth.W))))
@@ -520,8 +658,29 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.branchFlushTaken  := branchFlushTakenQ
   robUnit.io.storeRetire       := storeRetire
 
+  atomic.io.trapValid   := trapValid
+  atomic.io.branchFlush := branchFlush
+  atomic.io.storeRetire := storeRetire
+  atomic.io.storeAddr   := lsu.io.headStore.targetAddr
+
   // Dispatch reserves SQ entries in program order, even for out-of-order fills.
-  io.dmem <> lsu.io.dmem
+  // The serialized head-only atomic engine borrows the ordered data port while
+  // active; the ordinary LSU is idle at that point. Both sources feed the MMU
+  // virtual data port so atomics go through Sv32 translation and PMA checks.
+  val atomicBus = atomic.io.busActive
+  mmu.io.dmem.req.valid :=
+    Mux(atomicBus, atomic.io.dmem.req.valid, lsu.io.dmem.req.valid)
+  mmu.io.dmem.req.bits :=
+    Mux(atomicBus, atomic.io.dmem.req.bits, lsu.io.dmem.req.bits)
+  mmu.io.dmem.resp.ready :=
+    Mux(atomicBus, atomic.io.dmem.resp.ready, lsu.io.dmem.resp.ready)
+  lsu.io.dmem.req.ready     := !atomicBus && mmu.io.dmem.req.ready
+  atomic.io.dmem.req.ready  := atomicBus && mmu.io.dmem.req.ready
+  lsu.io.dmem.resp.valid    := !atomicBus && mmu.io.dmem.resp.valid
+  lsu.io.dmem.resp.bits     := mmu.io.dmem.resp.bits
+  atomic.io.dmem.resp.valid := atomicBus && mmu.io.dmem.resp.valid
+  atomic.io.dmem.resp.bits  := mmu.io.dmem.resp.bits
+  io.dmem <> mmu.io.dmemPhys
   for (i <- 0 until 2) {
     val a = robUnit.io.alloc(i)
     lsu.io.allocStore(i) :=

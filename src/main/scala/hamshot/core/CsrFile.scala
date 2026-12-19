@@ -3,11 +3,24 @@ package hamshot.core
 import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
+import hamshot.isa.Priv
+import hamshot.isa.TrapCause
 
 object CsrAddr {
   val Fflags        = "h001".U(12.W)
   val Frm           = "h002".U(12.W)
   val Fcsr          = "h003".U(12.W)
+  val Sstatus       = "h100".U(12.W)
+  val Sie           = "h104".U(12.W)
+  val Stvec         = "h105".U(12.W)
+  val Scounteren    = "h106".U(12.W)
+  val Senvcfg       = "h10a".U(12.W)
+  val Sscratch      = "h140".U(12.W)
+  val Sepc          = "h141".U(12.W)
+  val Scause        = "h142".U(12.W)
+  val Stval         = "h143".U(12.W)
+  val Sip           = "h144".U(12.W)
+  val Satp          = "h180".U(12.W)
   val Mstatus       = "h300".U(12.W)
   val Misa          = "h301".U(12.W)
   val Medeleg       = "h302".U(12.W)
@@ -15,6 +28,7 @@ object CsrAddr {
   val Mie           = "h304".U(12.W)
   val Mtvec         = "h305".U(12.W)
   val Mcounteren    = "h306".U(12.W)
+  val Menvcfg       = "h30a".U(12.W)
   val Mstatush      = "h310".U(12.W)
   val Mcountinhibit = "h320".U(12.W)
   val Mscratch      = "h340".U(12.W)
@@ -51,14 +65,17 @@ class TrapReq extends Bundle {
 }
 
 class InterruptInputs extends Bundle {
-  val software = Bool()
-  val timer    = Bool()
-  val external = Bool()
+  val software           = Bool()
+  val timer              = Bool()
+  val external           = Bool()
+  val supervisorExternal = Bool()
 }
 
 class CsrState extends Bundle {
   val mstatus  = UInt(32.W)
   val misa     = UInt(32.W)
+  val medeleg  = UInt(32.W)
+  val mideleg  = UInt(32.W)
   val mie      = UInt(32.W)
   val mtvec    = UInt(32.W)
   val mscratch = UInt(32.W)
@@ -71,6 +88,13 @@ class CsrState extends Bundle {
   val fflags   = UInt(5.W)
   val frm      = UInt(3.W)
   val fcsr     = UInt(32.W)
+  val priv     = UInt(2.W)
+  val stvec    = UInt(32.W)
+  val sscratch = UInt(32.W)
+  val sepc     = UInt(32.W)
+  val scause   = UInt(32.W)
+  val stval    = UInt(32.W)
+  val satp     = UInt(32.W)
 }
 
 class CsrFileIO extends Bundle {
@@ -85,6 +109,8 @@ class CsrFileIO extends Bundle {
   val trapPc = Output(UInt(32.W))
   val mret   = Input(Bool())
   val mretPc = Output(UInt(32.W))
+  val sret   = Input(Bool())
+  val sretPc = Output(UInt(32.W))
 
   val interrupts = Input(new InterruptInputs)
   val irq        = Output(Valid(UInt(6.W)))
@@ -99,68 +125,126 @@ class CsrFileIO extends Bundle {
 }
 
 /**
-  * Machine-mode CSR file and interrupt controller.
+  * Machine/supervisor CSR file and interrupt controller.
   *
   * `readData`/`readValid`/`readWrite` are combinational from `readAddr`.
-  * State updates happen on the rising edge with priority trap > mret > CSR write.
-  * Store/load CSR writes from the CSR instruction are expected to be issued
-  * after their read has been resolved. `trapPc` is combinational from the pending
-  * trap request and `mtvec`; `irq` is a combinational Valid bundle derived from
-  * the level-sensitive interrupt inputs, `mie`, `mip`, and `mstatus.MIE`.
-  * Counter CSRs increment every cycle/retirement and are not timing-comparable
-  * with an external reference model.
+  * State updates happen on the rising edge with priority trap > mret/sret > CSR
+  * write. `trapPc` selects between `mtvec` and `stvec` using the current
+  * privilege and the `medeleg`/`mideleg` delegation bits. `irq` reports the
+  * highest-priority pending and enabled interrupt, routed according to
+  * `mideleg`. Counter CSRs increment every cycle/retirement and are not
+  * timing-comparable with an external reference model.
   */
 class CsrFile(implicit p: HamshotParameter) extends Module {
   val io = IO(new CsrFileIO)
 
   val misaValue =
-    if (p.ExtF) "h40001124".U(32.W) else "h40001104".U(32.W)
+    if (p.ExtF) "h40141125".U(32.W) else "h40141105".U(32.W)
 
-  val mstatusReg = RegInit("h00001800".U(32.W))
-  val mtvecReg   = RegInit(0.U(32.W))
-  val mscratch   = RegInit(0.U(32.W))
-  val mepcReg    = RegInit(0.U(32.W))
-  val mcauseReg  = RegInit(0.U(32.W))
-  val mtvalReg   = RegInit(0.U(32.W))
-  val mieReg     = RegInit(0.U(32.W))
-  val mcycle     = RegInit(0.U(64.W))
-  val minstret   = RegInit(0.U(64.W))
-  val fflagsReg  = RegInit(0.U(5.W))
-  val frmReg     = RegInit(0.U(3.W))
+  // Raw mstatus storage contains only writable state bits; SD is derived from
+  // FS on read. Reset value matches RISC-V with U-mode implemented (MPP=U).
+  val mstatusReg    = RegInit(0.U(32.W))
+  val privReg       = RegInit(Priv.M)
+  val medelegReg    = RegInit(0.U(32.W))
+  val midelegReg    = RegInit(0.U(32.W))
+  val mtvecReg      = RegInit(0.U(32.W))
+  val stvecReg      = RegInit(0.U(32.W))
+  val mscratch      = RegInit(0.U(32.W))
+  val sscratch      = RegInit(0.U(32.W))
+  val mepcReg       = RegInit(0.U(32.W))
+  val sepcReg       = RegInit(0.U(32.W))
+  val mcauseReg     = RegInit(0.U(32.W))
+  val scauseReg     = RegInit(0.U(32.W))
+  val mtvalReg      = RegInit(0.U(32.W))
+  val stvalReg      = RegInit(0.U(32.W))
+  val mieReg        = RegInit(0.U(32.W))
+  val mcounterenReg = RegInit(0.U(32.W))
+  val scounterenReg = RegInit(0.U(32.W))
+  val menvcfgReg    = RegInit(0.U(32.W))
+  val senvcfgReg    = RegInit(0.U(32.W))
+  val satpReg       = RegInit(0.U(32.W))
+  val ssipReg       = RegInit(false.B)
+  val stipReg       = RegInit(false.B)
+  val seipSoftReg   = RegInit(false.B)
+  val mcycle        = RegInit(0.U(64.W))
+  val minstret      = RegInit(0.U(64.W))
+  val fflagsReg     = RegInit(0.U(5.W))
+  val frmReg        = RegInit(0.U(3.W))
 
   io.frm := frmReg
 
-  val mstatusBase = (mstatusReg & "h00006088".U) | "h00001800".U
-  val mstatusFS   = mstatusBase(14, 13)
-  val mstatus     = mstatusBase |
-    Mux(mstatusFS === 3.U, "h80000000".U, 0.U)
+  val mstatusFS = mstatusReg(14, 13)
+  val mstatusSD = mstatusFS === 3.U
+  val mstatus   = mstatusReg |
+    Mux(mstatusSD, "h80000000".U, 0.U)
+  val sstatus = mstatus & "h800c6162".U
 
-  val mip = Cat(
+  val seip = io.interrupts.supervisorExternal || seipSoftReg
+  val mip  = Cat(
     0.U(20.W),
     io.interrupts.external,
-    0.U(3.W),
+    0.U(1.W),
+    seip,
+    0.U(1.W),
     io.interrupts.timer,
-    0.U(3.W),
+    0.U(1.W),
+    stipReg,
+    0.U(1.W),
     io.interrupts.software,
-    0.U(3.W),
+    0.U(1.W),
+    ssipReg,
+    0.U(1.W),
   )
+  val pending = mip & mieReg & "h00000aaa".U
 
-  val pending = mip & mieReg
-  io.irq.valid := mstatus(3) && pending(11, 3).orR
+  val privM            = privReg === Priv.M
+  val privS            = privReg === Priv.S
+  val globalM          = privM && mstatus(3)
+  val mInterruptEnable = !privM || mstatus(3)
+  val sInterruptEnable = !privS || mstatus(1)
+
+  def supervisorIrqPending(bit: Int): Bool = {
+    val delegated = midelegReg(bit)
+    val enabled   = Mux(delegated, !privM && sInterruptEnable, mInterruptEnable)
+    pending(bit) && enabled
+  }
+
+  val irqMei   = pending(11) && mInterruptEnable
+  val irqMsi   = pending(3) && mInterruptEnable
+  val irqMti   = pending(7) && mInterruptEnable
+  val irqSei   = supervisorIrqPending(9)
+  val irqSsi   = supervisorIrqPending(1)
+  val irqSti   = supervisorIrqPending(5)
+  val irqValid = irqMei || irqMsi || irqMti || irqSei || irqSsi || irqSti
+  io.irq.valid := irqValid
   io.irq.bits  := Mux(
-    pending(11),
+    irqMei,
     11.U,
-    Mux(pending(3), 3.U, Mux(pending(7), 7.U, 0.U)),
+    Mux(
+      irqMsi,
+      3.U,
+      Mux(
+        irqMti,
+        7.U,
+        Mux(irqSei, 9.U, Mux(irqSsi, 1.U, Mux(irqSti, 5.U, 0.U))),
+      ),
+    ),
   )
 
-  val mtvecBase  = Cat(mtvecReg(31, 2), "b00".U(2.W))
-  val trapVector = Mux(
-    io.trap.bits.interrupt && mtvecReg(1, 0) === 1.U,
-    mtvecBase + Cat(io.trap.bits.cause, "b00".U(2.W)),
-    mtvecBase,
+  def tvecPc(reg: UInt): UInt = {
+    val base = Cat(reg(31, 2), "b00".U(2.W))
+    val vec  = base + Cat(io.trap.bits.cause, "b00".U(2.W))
+    Mux(io.trap.bits.interrupt && reg(1, 0) === 1.U, vec, base)
+  }
+  val trapDelegBit = Mux(
+    io.trap.bits.interrupt,
+    (midelegReg >> io.trap.bits.cause)(0),
+    (medelegReg >> io.trap.bits.cause)(0),
   )
-  io.trapPc := trapVector
+  val trapToS = privReg =/= Priv.M && trapDelegBit
+  io.trapPc := Mux(trapToS, tvecPc(stvecReg), tvecPc(mtvecReg))
   io.mretPc := mepcReg
+  io.sretPc := sepcReg
 
   val readData  = WireDefault(0.U(32.W))
   val readValid = WireDefault(false.B)
@@ -169,6 +253,30 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   val isHpmEvent   = (io.readAddr >= "h323".U) && (io.readAddr <= "h33f".U)
   val isHpmCounter = ((io.readAddr >= "hb03".U) && (io.readAddr <= "hb1f".U)) ||
     ((io.readAddr >= "hb83".U) && (io.readAddr <= "hb9f".U))
+  val isCounterCsr =
+    (io.readAddr === CsrAddr.Cycle) ||
+      (io.readAddr === CsrAddr.Cycleh) ||
+      (io.readAddr === CsrAddr.Time) ||
+      (io.readAddr === CsrAddr.Timeh) ||
+      (io.readAddr === CsrAddr.Instret) ||
+      (io.readAddr === CsrAddr.Instreth)
+  val counterIdx = io.readAddr(2, 0)
+  val counterBit = Mux(
+    counterIdx === 0.U,
+    mcounterenReg(0),
+    Mux(counterIdx === 1.U, mcounterenReg(1), mcounterenReg(2)),
+  )
+  val scounterBit = Mux(
+    counterIdx === 0.U,
+    scounterenReg(0),
+    Mux(counterIdx === 1.U, scounterenReg(1), scounterenReg(2)),
+  )
+  val counterAccessOk =
+    (!isCounterCsr) ||
+      ((privReg === Priv.M || counterBit) &&
+        (privReg =/= Priv.U || scounterBit))
+  val addrPrivOk  = privReg >= io.readAddr(9, 8)
+  val satpBlocked = io.readAddr === CsrAddr.Satp && privS && mstatus(20)
 
   when(isHpmEvent || isHpmCounter) {
     readData  := 0.U
@@ -197,6 +305,61 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
           readWrite := true.B
         }
       }
+      is(CsrAddr.Sstatus) {
+        readData  := sstatus
+        readValid := true.B
+        readWrite := true.B
+      }
+      is(CsrAddr.Sie) {
+        readData  := mieReg & midelegReg & "h00000222".U
+        readValid := true.B
+        readWrite := true.B
+      }
+      is(CsrAddr.Stvec) {
+        readData  := stvecReg
+        readValid := true.B
+        readWrite := true.B
+      }
+      is(CsrAddr.Scounteren) {
+        readData  := scounterenReg
+        readValid := true.B
+        readWrite := true.B
+      }
+      is(CsrAddr.Senvcfg) {
+        readData  := senvcfgReg
+        readValid := true.B
+        readWrite := true.B
+      }
+      is(CsrAddr.Sscratch) {
+        readData  := sscratch
+        readValid := true.B
+        readWrite := true.B
+      }
+      is(CsrAddr.Sepc) {
+        readData  := sepcReg
+        readValid := true.B
+        readWrite := true.B
+      }
+      is(CsrAddr.Scause) {
+        readData  := scauseReg
+        readValid := true.B
+        readWrite := true.B
+      }
+      is(CsrAddr.Stval) {
+        readData  := stvalReg
+        readValid := true.B
+        readWrite := true.B
+      }
+      is(CsrAddr.Sip) {
+        readData  := mip & midelegReg & "h00000222".U
+        readValid := true.B
+        readWrite := true.B
+      }
+      is(CsrAddr.Satp) {
+        readData  := satpReg
+        readValid := true.B
+        readWrite := true.B
+      }
       is(CsrAddr.Mstatus) {
         readData  := mstatus
         readValid := true.B
@@ -208,12 +371,12 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
         readWrite := true.B
       }
       is(CsrAddr.Medeleg) {
-        readData  := 0.U
+        readData  := medelegReg
         readValid := true.B
         readWrite := true.B
       }
       is(CsrAddr.Mideleg) {
-        readData  := 0.U
+        readData  := midelegReg
         readValid := true.B
         readWrite := true.B
       }
@@ -228,7 +391,12 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
         readWrite := true.B
       }
       is(CsrAddr.Mcounteren) {
-        readData  := 0.U
+        readData  := mcounterenReg
+        readValid := true.B
+        readWrite := true.B
+      }
+      is(CsrAddr.Menvcfg) {
+        readData  := menvcfgReg
         readValid := true.B
         readWrite := true.B
       }
@@ -331,12 +499,10 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   }
 
   io.readData  := readData
-  io.readValid := readValid
-  io.readWrite := readWrite
+  io.readValid := readValid && addrPrivOk && !satpBlocked && counterAccessOk
+  io.readWrite := readWrite && addrPrivOk && !satpBlocked && counterAccessOk
 
-  val nextMcycle = WireDefault(mcycle + 1.U)
-  // Precompute the possible retire increments so the 64-bit carry chain does
-  // not start from the late commit-count reduction.
+  val nextMcycle     = WireDefault(mcycle + 1.U)
   val minstretPlus1  = minstret + 1.U
   val minstretPlus2  = minstret + 2.U
   val minstretRetire = Mux(
@@ -346,70 +512,152 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   )
   val nextMinstret = WireDefault(minstretRetire)
 
+  def legalizeMpp(mpp: UInt): UInt =
+    Mux(mpp === 3.U, 3.U, Mux(mpp === 1.U, 1.U, 0.U))
+
   when(io.trap.valid) {
-    val old = mstatus
-    mstatusReg :=
-      ((old & "hffffff77".U) |
-        Mux(old(3), "h00000080".U, 0.U) | "h00001800".U)
-    mepcReg   := io.trap.bits.pc
-    mcauseReg := Cat(io.trap.bits.interrupt, 0.U(25.W), io.trap.bits.cause)
-    mtvalReg  := Mux(io.trap.bits.interrupt, 0.U, io.trap.bits.tval)
+    val old = mstatusReg
+    when(trapToS) {
+      val oldSie = old(1)
+      mstatusReg :=
+        ((old & ~"h00000122".U(32.W)) |
+          Mux(oldSie, "h00000020".U, 0.U) |
+          Mux(privReg(0), "h00000100".U, 0.U))
+      sepcReg   := io.trap.bits.pc & "hfffffffe".U
+      scauseReg := Cat(io.trap.bits.interrupt, 0.U(25.W), io.trap.bits.cause)
+      stvalReg  := Mux(io.trap.bits.interrupt, 0.U, io.trap.bits.tval)
+      privReg   := Priv.S
+    }.otherwise {
+      val oldMie = old(3)
+      mstatusReg :=
+        ((old & ~"h00001888".U(32.W)) |
+          Mux(oldMie, "h00000080".U, 0.U) |
+          (privReg << 11))
+      mepcReg   := io.trap.bits.pc & "hfffffffe".U
+      mcauseReg := Cat(io.trap.bits.interrupt, 0.U(25.W), io.trap.bits.cause)
+      mtvalReg  := Mux(io.trap.bits.interrupt, 0.U, io.trap.bits.tval)
+      privReg   := Priv.M
+    }
   }.elsewhen(io.mret) {
-    val old = mstatus
+    val old     = mstatusReg
+    val mpp     = legalizeMpp(old(12, 11))
+    val oldMpie = old(7)
+    val base    = (old & ~"h00001888".U(32.W)) |
+      Mux(oldMpie, "h00000008".U, 0.U) | "h00000080".U
+    mstatusReg := Mux(mpp === Priv.M, base, base & ~"h00020000".U(32.W))
+    privReg    := mpp
+  }.elsewhen(io.sret) {
+    val old     = mstatusReg
+    val oldSpie = old(5)
     mstatusReg :=
-      ((old & "hffffff77".U) |
-        Mux(old(7), "h00000008".U, 0.U) | "h00000080".U | "h00001800".U)
+      (((old & ~"h00000122".U(32.W)) |
+        Mux(oldSpie, "h00000002".U, 0.U) | "h00000020".U) &
+        ~"h00020000".U(32.W))
+    privReg := Mux(old(8), Priv.S, Priv.U)
   }.elsewhen(io.write.valid) {
+    val wdata = io.write.bits.data
     switch(io.write.bits.addr) {
       is(CsrAddr.Fflags) {
-        fflagsReg := io.write.bits.data(4, 0)
+        fflagsReg := wdata(4, 0)
       }
       is(CsrAddr.Frm) {
-        frmReg := io.write.bits.data(2, 0)
+        frmReg := wdata(2, 0)
       }
       is(CsrAddr.Fcsr) {
-        frmReg    := io.write.bits.data(7, 5)
-        fflagsReg := io.write.bits.data(4, 0)
+        frmReg    := wdata(7, 5)
+        fflagsReg := wdata(4, 0)
+      }
+      is(CsrAddr.Sstatus) {
+        mstatusReg :=
+          (mstatusReg & ~"h000c6122".U(32.W)) | (wdata & "h000c6122".U)
+      }
+      is(CsrAddr.Sie) {
+        val mask = midelegReg & "h00000222".U
+        mieReg := (mieReg & ~mask) | (wdata & mask)
+      }
+      is(CsrAddr.Stvec) {
+        val mode = Mux(wdata(1, 0) === 1.U, 1.U(2.W), 0.U(2.W))
+        stvecReg := Cat(wdata(31, 2), mode)
+      }
+      is(CsrAddr.Scounteren) {
+        scounterenReg := wdata & "h00000007".U
+      }
+      is(CsrAddr.Senvcfg) {
+        senvcfgReg := wdata & "h00000001".U
+      }
+      is(CsrAddr.Sscratch) {
+        sscratch := wdata
+      }
+      is(CsrAddr.Sepc) {
+        sepcReg := wdata & "hfffffffe".U
+      }
+      is(CsrAddr.Scause) {
+        scauseReg := wdata
+      }
+      is(CsrAddr.Stval) {
+        stvalReg := wdata
+      }
+      is(CsrAddr.Sip) {
+        when(midelegReg(1)) {
+          ssipReg := wdata(1)
+        }
+      }
+      is(CsrAddr.Satp) {
+        satpReg := wdata
       }
       is(CsrAddr.Mstatus) {
+        val mpp = legalizeMpp(wdata(12, 11))
         mstatusReg :=
-          (io.write.bits.data & "h00006088".U) | "h00001800".U
+          ((wdata & "h007e79aa".U) & ~"h00001800".U(32.W)) | (mpp << 11)
       }
       is(CsrAddr.Misa) {}
-      is(CsrAddr.Medeleg) {}
-      is(CsrAddr.Mideleg) {}
+      is(CsrAddr.Medeleg) {
+        medelegReg := wdata & "h0000b3fe".U
+      }
+      is(CsrAddr.Mideleg) {
+        midelegReg := wdata & "h00000222".U
+      }
       is(CsrAddr.Mie) {
-        mieReg := io.write.bits.data & "h00000888".U
+        mieReg := wdata & "h00000aaa".U
       }
       is(CsrAddr.Mtvec) {
-        val mode = Mux(io.write.bits.data(1, 0) === 1.U, 1.U(2.W), 0.U(2.W))
-        mtvecReg := Cat(io.write.bits.data(31, 2), mode)
+        val mode = Mux(wdata(1, 0) === 1.U, 1.U(2.W), 0.U(2.W))
+        mtvecReg := Cat(wdata(31, 2), mode)
       }
-      is(CsrAddr.Mcounteren) {}
+      is(CsrAddr.Mcounteren) {
+        mcounterenReg := wdata & "h00000007".U
+      }
+      is(CsrAddr.Menvcfg) {
+        menvcfgReg := wdata & "h00000001".U
+      }
       is(CsrAddr.Mstatush) {}
       is(CsrAddr.Mcountinhibit) {}
-      is(CsrAddr.Mscratch)(mscratch := io.write.bits.data)
-      is(CsrAddr.Mepc)(mepcReg      := io.write.bits.data & "hfffffffe".U)
-      is(CsrAddr.Mcause)(mcauseReg  := io.write.bits.data)
-      is(CsrAddr.Mtval)(mtvalReg    := io.write.bits.data)
-      is(CsrAddr.Mip) {}
+      is(CsrAddr.Mscratch)(mscratch := wdata)
+      is(CsrAddr.Mepc)(mepcReg      := wdata & "hfffffffe".U)
+      is(CsrAddr.Mcause)(mcauseReg  := wdata)
+      is(CsrAddr.Mtval)(mtvalReg    := wdata)
+      is(CsrAddr.Mip) {
+        ssipReg     := wdata(1)
+        stipReg     := wdata(5)
+        seipSoftReg := wdata(9)
+      }
       is(CsrAddr.Mcycle) {
-        nextMcycle := Cat(mcycle(63, 32), io.write.bits.data)
+        nextMcycle := Cat(mcycle(63, 32), wdata)
       }
       is(CsrAddr.Mcycleh) {
-        nextMcycle := Cat(io.write.bits.data, mcycle(31, 0))
+        nextMcycle := Cat(wdata, mcycle(31, 0))
       }
       is(CsrAddr.Minstret) {
-        nextMinstret := Cat(minstret(63, 32), io.write.bits.data)
+        nextMinstret := Cat(minstret(63, 32), wdata)
       }
       is(CsrAddr.Minstreth) {
-        nextMinstret := Cat(io.write.bits.data, minstret(31, 0))
+        nextMinstret := Cat(wdata, minstret(31, 0))
       }
     }
   }
 
-  when(!io.trap.valid && !io.mret && !io.write.valid && io.fpDirty &&
-    mstatusFS =/= 0.U) {
+  when(!io.trap.valid && !io.mret && !io.sret && !io.write.valid &&
+    io.fpDirty && mstatusFS =/= 0.U) {
     mstatusReg := (mstatusReg & "hffff9fff".U) | "h00006000".U
   }
 
@@ -422,6 +670,8 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
 
   io.state.mstatus  := mstatus
   io.state.misa     := misaValue
+  io.state.medeleg  := medelegReg
+  io.state.mideleg  := midelegReg
   io.state.mie      := mieReg
   io.state.mtvec    := mtvecReg
   io.state.mscratch := mscratch
@@ -434,4 +684,11 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   io.state.fflags   := fflagsReg
   io.state.frm      := frmReg
   io.state.fcsr     := Cat(0.U(24.W), frmReg, fflagsReg)
+  io.state.priv     := privReg
+  io.state.stvec    := stvecReg
+  io.state.sscratch := sscratch
+  io.state.sepc     := sepcReg
+  io.state.scause   := scauseReg
+  io.state.stval    := stvalReg
+  io.state.satp     := satpReg
 }

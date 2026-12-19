@@ -79,9 +79,10 @@ struct Emulator {
   bool bus_tx_fault      = false;
 
   void clearInputs() {
-    top->io_interrupts_software = 0;
-    top->io_interrupts_timer    = 0;
-    top->io_interrupts_external = 0;
+    top->io_interrupts_software           = 0;
+    top->io_interrupts_timer              = 0;
+    top->io_interrupts_external           = 0;
+    top->io_interrupts_supervisorExternal = memory.irqSupervisorExternal();
     top->io_biu_req_ready       = 0;
     top->io_biu_wdata_ready     = 0;
     top->io_biu_resp_valid      = 0;
@@ -180,6 +181,16 @@ struct Emulator {
     state.mcause   = top->io_sim_state_csrs_mcause;
     state.mtval    = top->io_sim_state_csrs_mtval;
     state.mip      = top->io_sim_state_csrs_mip;
+    state.priv     = top->io_sim_state_csrs_priv;
+    state.sstatus  = state.mstatus & 0x800c6162u;
+    state.medeleg  = top->io_sim_state_csrs_medeleg;
+    state.mideleg  = top->io_sim_state_csrs_mideleg;
+    state.stvec    = top->io_sim_state_csrs_stvec;
+    state.sscratch = top->io_sim_state_csrs_sscratch;
+    state.sepc     = top->io_sim_state_csrs_sepc;
+    state.scause   = top->io_sim_state_csrs_scause;
+    state.stval    = top->io_sim_state_csrs_stval;
+    state.satp     = top->io_sim_state_csrs_satp;
     return state;
   }
 
@@ -193,9 +204,10 @@ struct Emulator {
     top->io_biu_resp_bits_fault = bus_resp_fault;
     top->io_biu_resp_bits_last  = bus_resp_last;
 
-    top->io_interrupts_software = memory.irqSoftware();
-    top->io_interrupts_timer    = memory.irqTimer();
-    top->io_interrupts_external = memory.irqExternal();
+    top->io_interrupts_software           = memory.irqSoftware();
+    top->io_interrupts_timer              = memory.irqTimer();
+    top->io_interrupts_external           = memory.irqExternal();
+    top->io_interrupts_supervisorExternal = memory.irqSupervisorExternal();
 
     top->eval();
 

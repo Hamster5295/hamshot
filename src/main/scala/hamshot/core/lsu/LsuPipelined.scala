@@ -315,8 +315,12 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
     comp.valid := true.B
     when(io.dmem.resp.bits.fault) {
       comp.exc   := true.B
-      comp.cause := TrapCause.LoadAccessFault.U
-      comp.tval  := headMeta.eff
+      comp.cause := Mux(
+        io.dmem.resp.bits.pageFault,
+        TrapCause.LoadPageFault.U,
+        TrapCause.LoadAccessFault.U,
+      )
+      comp.tval := headMeta.eff
     }.otherwise {
       comp.result := respLoaded
     }
@@ -338,7 +342,10 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   io.storeRespHandshake := storeRespValid
   io.storeRetire        := storeRetire
   io.storeFault         := storeFaultWire
+  io.storeFaultPage     := storeFaultWire && io.dmem.resp.bits.pageFault
   io.loadFull           := lqFull || draining
+  io.idle               := metaEmpty && lqEmpty && !storeInFlight &&
+    !draining && !fastReplayPending
 
   // Load queue bookkeeping.
   private val lqHeadNext = (lqHead + 1.U)(lqPtrW - 1, 0)

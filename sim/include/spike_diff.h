@@ -37,6 +37,16 @@ struct DutState {
   uint32_t mcause;
   uint32_t mtval;
   uint32_t mip;
+  uint32_t priv;
+  uint32_t sstatus;
+  uint32_t medeleg;
+  uint32_t mideleg;
+  uint32_t stvec;
+  uint32_t sscratch;
+  uint32_t sepc;
+  uint32_t scause;
+  uint32_t stval;
+  uint32_t satp;
 };
 
 class SpikeDiff {

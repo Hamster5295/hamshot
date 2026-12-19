@@ -35,6 +35,7 @@ public:
   bool irqSoftware() const { return (irqPending_ & 1u) != 0; }
   bool irqTimer() const { return (irqPending_ & 2u) != 0; }
   bool irqExternal() const { return (irqPending_ & 4u) != 0; }
+  bool irqSupervisorExternal() const { return (irqPending_ & 8u) != 0; }
 
 private:
   std::vector<uint8_t> ram_;
