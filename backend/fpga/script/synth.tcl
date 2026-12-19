@@ -10,6 +10,7 @@ place_design -directive ExtraTimingOpt
 phys_opt_design -directive AggressiveExplore
 report_timing -sort_by group -max_paths 64 -path_type summary -file ../report/timing.place.summary.rpt
 route_design -directive Explore
+phys_opt_design -directive AggressiveFanoutOpt
 phys_opt_design -directive AggressiveExplore
 
 report_timing -sort_by group -max_paths 256 -path_type summary -file ../report/timing.summary.rpt
