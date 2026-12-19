@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -32,12 +33,18 @@ public:
   uint8_t debugRead8(uint32_t addr) const;
   void debugWrite8(uint32_t addr, uint8_t value);
 
-  bool irqSoftware() const { return (irqPending_ & 1u) != 0; }
-  bool irqTimer() const { return (irqPending_ & 2u) != 0; }
-  bool irqExternal() const { return (irqPending_ & 4u) != 0; }
+  bool irqSoftware(int hart = 0) const {
+    return (irqPending_.at(hart) & 1u) != 0;
+  }
+  bool irqTimer(int hart = 0) const {
+    return (irqPending_.at(hart) & 2u) != 0;
+  }
+  bool irqExternal(int hart = 0) const {
+    return (irqPending_.at(hart) & 4u) != 0;
+  }
 
 private:
   std::vector<uint8_t> ram_;
   std::vector<uint8_t> clint_;
-  uint8_t irqPending_ = 0;
+  std::array<uint8_t, 2> irqPending_ = {0, 0};
 };

@@ -1,10 +1,11 @@
 TARGET ?= $(notdir $(shell pwd))
+CORE ?= single
 BUILD_DIR = ../build
 OBJ_DIR = $(BUILD_DIR)/$(TARGET)
 IMAGE = $(OBJ_DIR)/$(TARGET)
 $(shell mkdir -p $(OBJ_DIR))
 
-SIM_FLAGS = $(if $(DIFF),DIFF=$(DIFF)) $(if $(CYCLES),CYCLES=$(CYCLES)) \
+SIM_FLAGS = CORE=$(CORE) $(if $(DIFF),DIFF=$(DIFF)) $(if $(CYCLES),CYCLES=$(CYCLES)) \
             $(if $(VERBOSE),VERBOSE=$(VERBOSE)) $(if $(STATS),STATS=$(STATS))
 
 sim: image

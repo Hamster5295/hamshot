@@ -1,10 +1,15 @@
-TOP = Hamshot
+CORE ?= single
+ifeq ($(filter $(CORE),single dual),)
+$(error CORE must be single or dual, got '$(CORE)')
+endif
+TOP = $(if $(filter dual,$(CORE)),HamshotDual,Hamshot)
 
 VERILATOR := verilator
 
-BUILD_DIR = build
+BUILD_DIR = build/$(CORE)
 OBJ_DIR = $(BUILD_DIR)/obj/sim
-LIB_DIR = $(BUILD_DIR)/obj
+LIB_DIR = build/obj
+RTL_DIR ?= rtl/$(CORE)
 BIN_NAME = emu
 BIN = $(BUILD_DIR)/$(BIN_NAME)
 
@@ -35,10 +40,11 @@ LDFLAGS += $(addprefix -L, $(abspath $(LIB_DIR)))
 LDFLAGS += -Wl,-rpath,$(abspath $(LIB_DIR)) -lgdbstub -lriscv
 
 VFLAGS += --no-timing
-VFLAGS += -Irtl/verification
+VFLAGS += -I$(RTL_DIR)/verification
 
-CSRCS = $(shell find -L src -name "*.c") $(shell find -L src -name "*.cpp")
-VSRCS = $(shell find -L rtl -name "*.sv")
+COMMON_CSRCS = $(shell find -L src -name "*.c" ! -path "src/port/*") $(shell find -L src -name "*.cpp" ! -path "src/port/*")
+CSRCS = $(COMMON_CSRCS) src/port/$(CORE).cpp
+VSRCS = $(shell find -L $(RTL_DIR) -name "*.sv")
 SRCS = $(VSRCS) $(CSRCS)
 
 $(LIBS):
@@ -46,7 +52,7 @@ $(LIBS):
 
 build: $(LIBS)
 	-@rm -f $(BIN)
-	@mkdir -p $(OBJ_DIR)
+	@mkdir -p $(OBJ_DIR) $(BUILD_DIR)
 	@$(VERILATOR) --cc --build -j 0 \
 		$(SRCS) \
 		$(VFLAGS) \

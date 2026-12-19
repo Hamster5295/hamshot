@@ -71,9 +71,10 @@ uint32_t Memory::read(uint32_t addr, bool &fault) {
     fault = false;
     return 0;
   }
-  if (addr == kIrqBase) {
+  if (addr >= kIrqBase && addr < kIrqBase + 8) {
     fault = false;
-    return irqPending_;
+    const uint32_t hart = (addr - kIrqBase) / 4;
+    return irqPending_[hart];
   }
   if (isClint(addr) && isClint(addr + 3)) {
     fault = false;
@@ -104,7 +105,7 @@ bool Memory::write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
     const bool is_mmio =
         (byte_addr >= kUartBase && byte_addr < kUartBase + 4) ||
         (byte_addr >= kSimResultBase && byte_addr < kSimResultBase + 4) ||
-        (byte_addr >= kIrqBase && byte_addr < kIrqBase + 4);
+        (byte_addr >= kIrqBase && byte_addr < kIrqBase + 8);
     if (!is_mmio && !isRam(byte_addr) && !isClint(byte_addr))
       return true;
   }
@@ -125,9 +126,9 @@ bool Memory::write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
         result = value;
         stop   = true;
       }
-    } else if (byte_addr >= kIrqBase && byte_addr < kIrqBase + 4) {
-      if (byte_addr == kIrqBase)
-        irqPending_ = value;
+    } else if (byte_addr >= kIrqBase && byte_addr < kIrqBase + 8) {
+      const uint32_t hart = (byte_addr - kIrqBase) / 4;
+      irqPending_[hart] = value;
     } else if (isClint(byte_addr)) {
       clint_[byte_addr - kClintBase] = value;
     } else {
