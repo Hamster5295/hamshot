@@ -56,6 +56,19 @@ static void worker(void) {
   if (p[0] != 0x88 || p[1] != 0x77 || p[2] != 0x66 || p[3] != 0x55)
     fail(201);
 
+  // Byte and halfword stores exercise the partial L2 write-hit path.
+  ((volatile uint8_t *)&shared[16])[1] = 0xaau;
+  fence_rw();
+  if (shared[16] != 0x5566aa88u)
+    fail(202);
+  shared[17] = 0x11223344u;
+  volatile uint8_t *p17 = (volatile uint8_t *)&shared[17];
+  p17[0] = 0xefu;
+  p17[1] = 0xbeu;
+  fence_rw();
+  if (shared[17] != 0x1122beefu)
+    fail(203);
+
   sum = shared[0] + shared[15];
   done_flag = sum;
   fence_rw();
@@ -98,7 +111,7 @@ int main(void) {
       return 3;
     }
   }
-  if (shared[16] != 0x55667788u) {
+  if (shared[16] != 0x5566aa88u || shared[17] != 0x1122beefu) {
     stop(4);
     return 4;
   }

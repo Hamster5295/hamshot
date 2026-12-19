@@ -139,6 +139,7 @@ struct Emulator {
     bus_in.resp_last = bus_resp_last;
     port->setBusIn(bus_in);
 
+    memory.tick();
     const int harts = port->numHarts();
     for (int h = 0; h < harts; ++h) {
       DutInterrupts irq;

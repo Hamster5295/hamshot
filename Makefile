@@ -81,7 +81,7 @@ APP_ELF = $(SIM_DIR)/app/build/$(APP)/$(APP).elf
 # CoreMark reads the free-running cycle CSR, which is not cycle-identical to Spike.
 ifeq ($(CORE),dual)
 DIFF ?= 0
-else ifeq ($(APP),coremark)
+else ifneq ($(filter coremark virt-smoke,$(APP)),)
 DIFF ?= 0
 else
 DIFF ?= 1

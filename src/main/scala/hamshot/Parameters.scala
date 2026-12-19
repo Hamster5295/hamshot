@@ -129,7 +129,9 @@ case class PmaRegion(
 object PmaRegion {
   val Defaults: List[PmaRegion] = List(
     PmaRegion("x80000000", "x00100000", Execute = true, Cacheable = true),
+    PmaRegion("x00100000", "x00001000", Cacheable = false),
     PmaRegion("x02000000", "x00010000", Cacheable = false),
+    PmaRegion("x0c000000", "x00400000", Cacheable = false),
     PmaRegion("x10000000", "x00001000", Cacheable = false),
     PmaRegion("x10001000", "x00001000", Cacheable = false),
     PmaRegion("xf0000000", "x00001000", Cacheable = false),
