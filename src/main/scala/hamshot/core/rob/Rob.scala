@@ -20,6 +20,8 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val mulBypass         = Input(Vec(2, Valid(new RegWrite)))
   val mulWake           = Input(Valid(UInt(p.PhysWidth.W)))
   val directWake        = Input(Valid(UInt(p.PhysWidth.W)))
+  val wakeComp2         = Input(Valid(UInt(p.PhysWidth.W)))
+  val wakeSerial        = Input(Valid(UInt(p.PhysWidth.W)))
   val issue             = Output(Vec(2, Valid(new IssueToken)))
   val issueSpace        = Output(UInt(2.W))
   val waiting           = Output(Bool())
@@ -191,6 +193,12 @@ class Rob(implicit p: HamshotParameter) extends Module {
         !e.load && !e.store && !e.mul && !e.div && !e.fp && e.pd.orR
       iq.io.wake(i).valid := early
       iq.io.wake(i).bits  := e.pd
+    } else if (i == 2) {
+      // CSR/system/atomic completions are serialized and have no younger
+      // waiters in the IQ. Drive the wake port only from non-serial completion
+      // sources (loads and multiplies) to keep the head/CSR cone off issue.
+      iq.io.wake(i).valid := io.wakeComp2.valid
+      iq.io.wake(i).bits  := io.wakeComp2.bits
     } else {
       iq.io.wake(i).valid := w.valid
       iq.io.wake(i).bits  := pd
@@ -201,6 +209,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   iq.io.wake(4).bits  := io.mulWake.bits
   iq.io.wake(5).valid := io.directWake.valid && io.directWake.bits.orR
   iq.io.wake(5).bits  := io.directWake.bits
+  iq.io.wakeSerial    := io.wakeSerial
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
   }.reduce(_ | _)

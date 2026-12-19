@@ -102,6 +102,23 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   if (p.Sim) assert(PopCount(comp2Sel) <= 1.U)
   comp(2) := Mux1H(comp2Sel, comp2Sources)
   comp(3) := exu.io.bypassComp
+  // Only load and multiply completions can wake a younger instruction in the
+  // issue queue; serial CSR/system/atomic completions never share the window
+  // with a younger waiter and stay off the wake/issue timing cone.
+  val wakeComp2Cand = VecInit(lsu.io.comp, exu.io.mulComp.bits)
+  val wakeComp2Ok   = VecInit(wakeComp2Cand.map(c =>
+    c.valid && !c.exc && c.pd.orR,
+  ))
+  val wakeComp2 = WireDefault(0.U.asTypeOf(Valid(UInt(p.PhysWidth.W))))
+  wakeComp2.valid := wakeComp2Ok.asUInt.orR
+  wakeComp2.bits  := Mux1H(wakeComp2Ok, wakeComp2Cand.map(_.pd))
+  val wakeSerialCand = VecInit(csrComp, sysExcComp, atomicComp)
+  val wakeSerialOk   = VecInit(wakeSerialCand.map(c =>
+    c.valid && !c.exc && c.pd.orR,
+  ))
+  val wakeSerial = WireDefault(0.U.asTypeOf(Valid(UInt(p.PhysWidth.W))))
+  wakeSerial.valid := wakeSerialOk.asUInt.orR
+  wakeSerial.bits  := Mux1H(wakeSerialOk, wakeSerialCand.map(_.pd))
 
   val branchFlush       = exu.io.branchFlush
   val branchFlushIdx    = exu.io.branchFlushIdx
@@ -675,6 +692,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.alloc(1).bits     := frontend.io.allocEntry1
   robUnit.io.firstSerial       := frontend.io.firstSerial
   robUnit.io.comp              := comp
+  robUnit.io.wakeComp2         := wakeComp2
+  robUnit.io.wakeSerial        := wakeSerial
   robUnit.io.trapValid         := trapValid
   robUnit.io.trapPc            := csr.io.trapPc
   robUnit.io.branchFlush       := branchFlushQ

@@ -10,17 +10,18 @@ class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
   val token   = Input(Vec(2, new IssueToken))
   val waitSrc =
     Input(Vec(2, Vec(if (p.ExtF) 3 else 2, UInt(p.PhysWidth.W))))
-  val rawDep  = Input(Vec(2, Vec(if (p.ExtF) 3 else 2, Bool())))
-  val dest    = Input(Vec(2, UInt(p.PhysWidth.W)))
-  val wake    = Input(Vec(6, Valid(UInt(p.PhysWidth.W))))
-  val head    = Input(UInt(RobConfig.IdxWidth.W))
-  val flush   = Input(Valid(UInt(RobConfig.IdxWidth.W)))
-  val trap    = Input(Bool())
-  val hold    = Input(Bool())
-  val issue   = Output(Vec(2, Valid(new IssueToken)))
-  val space   = Output(UInt(2.W))
-  val waiting = Output(Bool())
-  val ready   = Output(Bool())
+  val rawDep     = Input(Vec(2, Vec(if (p.ExtF) 3 else 2, Bool())))
+  val dest       = Input(Vec(2, UInt(p.PhysWidth.W)))
+  val wake       = Input(Vec(6, Valid(UInt(p.PhysWidth.W))))
+  val wakeSerial = Input(Valid(UInt(p.PhysWidth.W)))
+  val head       = Input(UInt(RobConfig.IdxWidth.W))
+  val flush      = Input(Valid(UInt(RobConfig.IdxWidth.W)))
+  val trap       = Input(Bool())
+  val hold       = Input(Bool())
+  val issue      = Output(Vec(2, Valid(new IssueToken)))
+  val space      = Output(UInt(2.W))
+  val waiting    = Output(Bool())
+  val ready      = Output(Bool())
 }
 
 /** Compact scheduler: only physical tags and scheduling classes are searched.
@@ -51,7 +52,13 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
   )
   val earlyMasks = wakeMasks.take(2).reduce(_ | _)
   val lateMasks  = wakeMasks.drop(2).reduce(_ | _)
-  busy := (busy & ~(lateMasks | Mux(io.hold, 0.U, earlyMasks))) | newBusy
+  val serialMask = Mux(
+    io.wakeSerial.valid,
+    UIntToOH(io.wakeSerial.bits, p.PhysCount),
+    0.U,
+  )
+  busy := (busy & ~(lateMasks | serialMask | Mux(io.hold, 0.U, earlyMasks))) |
+    newBusy
   def hitEarly(src: UInt) =
     io.wake.take(2).map(w => w.valid && w.bits === src).reduce(_ || _)
   def hitLate(src: UInt) =
@@ -94,9 +101,15 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
       val lateHit  = hitLate(src)
       waiting(i)(j) && !(lateHit || (!io.hold && earlyHit))
     })
-    // waitState uses the same wake visibility as issue selection; hold blocks
-    // issue anyway, so ready only differs during held cycles (sim stall stats).
-    waiting(i)       := waitState
+    val serialHit = VecInit(s.token.src.map { src =>
+      io.wakeSerial.valid && io.wakeSerial.bits === src
+    })
+    // Serial completions clear the busy/waiting state at the edge but do not
+    // enter same-cycle issue selection: serialized instructions have no
+    // younger waiters yet, and this keeps the head/CSR cone off the issue path.
+    waiting(i) := VecInit(waitState.zip(serialHit).map {
+      case (w, s) => w && !s
+    })
     operandsReady(i) := valid(i) && !waitState.asUInt.orR
     val priorStore = (older(i) & store).orR
     eligible(i) := operandsReady(i) && (!s.token.load || !priorStore)
