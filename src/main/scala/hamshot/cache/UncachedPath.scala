@@ -47,9 +47,10 @@ class UncachedFetch(implicit p: HamshotParameter) extends Module {
   io.biu.wdata.bits     := 0.U.asTypeOf(new BiuWriteData)
   io.biu.resp.ready     := state === sWait
 
-  io.resp.valid      := state === sResp
-  io.resp.bits.inst  := respData
-  io.resp.bits.fault := respFault
+  io.resp.valid          := state === sResp
+  io.resp.bits.inst      := respData
+  io.resp.bits.fault     := respFault
+  io.resp.bits.pageFault := false.B
 
   when(io.req.fire) {
     when(io.reqFault) {
@@ -123,9 +124,10 @@ class UncachedData(implicit p: HamshotParameter) extends Module {
   io.biu.wdata.bits.last := true.B
   io.biu.resp.ready      := state === tWait
 
-  io.resp.valid      := state === tResp
-  io.resp.bits.rdata := respData
-  io.resp.bits.fault := respFault
+  io.resp.valid          := state === tResp
+  io.resp.bits.rdata     := respData
+  io.resp.bits.fault     := respFault
+  io.resp.bits.pageFault := false.B
 
   when(io.req.fire) {
     reqReg := io.req.bits

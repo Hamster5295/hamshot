@@ -42,6 +42,9 @@ public:
   bool irqExternal(int hart = 0) const {
     return (irqPending_.at(hart) & 4u) != 0;
   }
+  bool irqSupervisorExternal(int hart = 0) const {
+    return (irqPending_.at(hart) & 8u) != 0;
+  }
 
 private:
   std::vector<uint8_t> ram_;

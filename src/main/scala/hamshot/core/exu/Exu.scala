@@ -21,7 +21,6 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val active    = Output(Vec(2, Bool()))
   val operands  = Input(Vec(2, new ExecuteEntry))
   val hold      = Output(Bool())
-  val slowReady = Output(Bool())
   val stallMdu  = Output(Bool())
   val draining  = Input(Bool())
 
@@ -109,6 +108,16 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val fpuIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
   val fpuPd    = RegInit(0.U(p.PhysWidth.W))
 
+  val killActive = RegInit(false.B)
+  val killHead   = RegInit(0.U(RobConfig.IdxWidth.W))
+  val killAge    = RegInit(0.U(RobConfig.IdxWidth.W))
+  // Slow in-flight operations cannot survive a redirect that targets an older
+  // control instruction; their completion would otherwise escape the flush.
+  val mduKilled = mduState =/= mduIdle && killActive &&
+    ((mduIdx - killHead) > killAge)
+  val fpuKilled = fpuState =/= fpuIdle && killActive &&
+    ((fpuIdx - killHead) > killAge)
+
   val mulPending = RegInit(
     VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new MulResult)))),
   )
@@ -135,9 +144,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   val activeTok   = Reg(Vec(2, new IssueToken))
   val activeValid = RegInit(VecInit(Seq.fill(2)(false.B)))
-  val killActive  = RegInit(false.B)
-  val killHead    = RegInit(0.U(RobConfig.IdxWidth.W))
-  val killAge     = RegInit(0.U(RobConfig.IdxWidth.W))
   // Compare captured tokens against the registered flush reference instead of
   // feeding issue selection through the kill decision in one cycle.
   val activeKilled = VecInit((0 until 2).map { k =>
@@ -244,9 +250,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val e0          = io.operands(0)
   val e1          = io.operands(1)
   val drain       = io.draining
-  val mduRespTake = mduState === mduRsp && mdu.io.resp.valid && !drain
-  val fpuRespTake = fpuState === fpuBusy && fpuRespValid && !drain
-  val asyncResp   = mduRespTake || fpuRespTake
+  val mduRespTake =
+    mduState === mduRsp && mdu.io.resp.valid && !drain && !mduKilled
+  val fpuRespTake =
+    fpuState === fpuBusy && fpuRespValid && !drain && !fpuKilled
+  val asyncResp = mduRespTake || fpuRespTake
   // Keep kill decisions off the stage-hold path; a killed load/mul can only
   // cause an unnecessary conservative stall when its resource is full.
   val stage0IsLoad     = activeValid(0) && tok0.load
@@ -254,8 +262,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val stageLoadBlocked = (stage0IsLoad || stage1IsLoad) && io.lsuLoadFull
   val aguBlocked       = aguValid && aguReq.load && io.lsuLoadFull
   val mulStall         = activeValid(0) && tok0.mul && !mulSpace
-  val stageHold        =
-    stageLoadBlocked || aguBlocked || asyncResp || drain || mulStall
+  val slowBlocked      = activeValid(0) && (tok0.div || tok0.fp) &&
+    (mduState =/= mduIdle || fpuState =/= fpuIdle)
+  val stageHold =
+    stageLoadBlocked || aguBlocked || asyncResp || drain || mulStall ||
+      slowBlocked
   val execEnable  = !stageHold
   val stageValid0 = issValid0 && execEnable
   val stageValid1 = issValid1 && execEnable
@@ -333,8 +344,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
     fp.io.req.bits.src2 := e0.src2Val
     fp.io.req.bits.src3 := e0.src3Val
     fp.io.req.bits.rm   := fpRmResolved
-    fp.io.resp.ready    := fpuState === fpuBusy && !drain
-    fp.io.flush         := io.trapValid
+    fp.io.resp.ready    := fpuState === fpuBusy && !drain && !fpuKilled
+    fp.io.flush         := io.trapValid || fpuKilled
     fpuReqReady         := fp.io.req.ready
     fpuRespValid        := fp.io.resp.valid
     fpuRespResult       := fp.io.resp.bits.result
@@ -482,12 +493,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
   mdu.io.req.bits.op := e0.info.funct3
   mdu.io.req.bits.a  := e0.src1Val
   mdu.io.req.bits.b  := e0.src2Val
-  mdu.io.resp.ready  := mduState === mduRsp && !drain
-  mdu.io.flush       := io.trapValid
+  mdu.io.resp.ready  := mduState === mduRsp && !drain && !mduKilled
+  mdu.io.flush       := io.trapValid || mduKilled
 
-  val slowStarting = issValid0 && (tok0.div || tok0.fp)
-  io.slowReady := mduState === mduIdle && fpuState === fpuIdle && !slowStarting
-  io.hold      := stageHold
+  io.hold := stageHold
   // Select redirect metadata from the control slot without waiting for the
   // compare/mispredict decision; flushNow only qualifies it at the core top.
   val flushSlot1 = issValid1 && isCtrlClass(e1.info.opClass)
@@ -594,6 +603,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
         mduState := mduIdle
       }
     }
+    when(mduKilled) {
+      mduState := mduIdle
+    }
 
     when(fpuState === fpuIdle) {
       when(fpuReqFire) {
@@ -605,6 +617,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
       when(fpuRespTake) {
         fpuState := fpuIdle
       }
+    }
+    when(fpuKilled) {
+      fpuState := fpuIdle
     }
   }
 }

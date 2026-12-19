@@ -17,6 +17,7 @@ import hamshot.biu.BiuWriteData
 class MemorySubsystemIO(implicit p: HamshotParameter) extends Bundle {
   val imem             = Flipped(new FetchPort)
   val dmem             = Flipped(new DataPort)
+  val ptw              = Flipped(new DataPort)
   val biu              = Vec(Biu.ClientCount, new BiuClient)
   val iSnoop           = Flipped(Decoupled(new CacheSnoopReq))
   val dSnoop           = Flipped(Decoupled(new CacheSnoopReq))
@@ -39,9 +40,10 @@ class MemorySubsystemIO(implicit p: HamshotParameter) extends Bundle {
 class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   val io = IO(new MemorySubsystemIO)
 
-  private val pma    = Module(new Pma)
-  private val ufetch = Module(new UncachedFetch)
-  private val udata  = Module(new UncachedData)
+  private val pma     = Module(new Pma)
+  private val ufetch  = Module(new UncachedFetch)
+  private val udata   = Module(new UncachedData)
+  private val ptwData = Module(new UncachedData)
 
   private val iCacheOn = p.L1Cache.I.Enabled
   private val dCacheOn = p.L1Cache.D.Enabled
@@ -87,11 +89,13 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   }
   attach(io.biu(Biu.IUncachedClient), ufetch.io.biu)
   attach(io.biu(Biu.DUncachedClient), udata.io.biu)
+  attach(io.biu(Biu.PtwClient), ptwData.io.biu)
 
   // PMA decode on the incoming demand requests.
   pma.io.iAddr  := io.imem.req.bits.addr
   pma.io.dAddr  := io.dmem.req.bits.addr
   pma.io.dWrite := io.dmem.req.bits.write
+  pma.io.pAddr  := io.ptw.req.bits.addr
 
   private val iAllowed   = pma.io.iExec
   private val iCacheable = pma.io.iCacheable && iCacheOn.B
@@ -281,6 +285,15 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   io.dmem.resp.bits   := Mux(dSlowActive, udata.io.resp.bits, dcRespBits)
   dcRespReady         := !dSlowActive && io.dmem.resp.ready
   udata.io.resp.ready := dSlowActive && io.dmem.resp.ready
+
+  // Page-table walker physical read port (uncached, separate BIU client).
+  ptwData.io.req.valid  := io.ptw.req.valid
+  ptwData.io.req.bits   := io.ptw.req.bits
+  ptwData.io.reqFault   := !pma.io.pAllowed
+  io.ptw.req.ready      := ptwData.io.req.ready
+  io.ptw.resp.valid     := ptwData.io.resp.valid
+  io.ptw.resp.bits      := ptwData.io.resp.bits
+  ptwData.io.resp.ready := io.ptw.resp.ready
 
   if (iCacheOn) {
     io.iStats := icache.get.io.stats

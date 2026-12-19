@@ -76,8 +76,9 @@ bool SpikeDiff::init(const std::vector<uint8_t> &image, bool extF,
   };
 
   impl_->cfg.isa =
-      extF ? "RV32IMFC_zicsr_zifencei_zicntr" : "RV32IMC_zicsr_zifencei_zicntr";
-  impl_->cfg.priv = "M";
+      extF ? "RV32IMAFC_zicsr_zifencei_zicntr"
+           : "RV32IMAC_zicsr_zifencei_zicntr";
+  impl_->cfg.priv = "MSU";
   impl_->cfg.mem_layout = {
       mem_cfg_t(kClintBase, kClintSize),
       mem_cfg_t(kResetVector, kMemSize),
@@ -131,6 +132,12 @@ bool SpikeDiff::step(const CommitRecord &record, const Memory &memory,
 bool SpikeDiff::compare(const DutState &dut, std::string &error) {
   state_t *state = impl_->model->get_core(0)->get_state();
 
+  if (dut.priv != static_cast<uint32_t>(state->prv)) {
+    error = format("priv mismatch: DUT %u, REF %u", dut.priv,
+                   static_cast<uint32_t>(state->prv));
+    return false;
+  }
+
   if (dut.pc != static_cast<uint32_t>(state->pc)) {
     error = format("PC mismatch: DUT 0x%08x, REF 0x%08x", dut.pc,
                    static_cast<uint32_t>(state->pc));
@@ -166,6 +173,8 @@ bool SpikeDiff::compare(const DutState &dut, std::string &error) {
       {0x003, dut.fcsr, "fcsr"},
       {0x300, dut.mstatus, "mstatus"},
       {0x301, dut.misa, "misa"},
+      {0x302, dut.medeleg, "medeleg"},
+      {0x303, dut.mideleg, "mideleg"},
       {0x304, dut.mie, "mie"},
       {0x305, dut.mtvec, "mtvec"},
       {0x340, dut.mscratch, "mscratch"},
@@ -173,6 +182,13 @@ bool SpikeDiff::compare(const DutState &dut, std::string &error) {
       {0x342, dut.mcause, "mcause"},
       {0x343, dut.mtval, "mtval"},
       {0x344, dut.mip, "mip"},
+      {0x100, dut.sstatus, "sstatus"},
+      {0x105, dut.stvec, "stvec"},
+      {0x140, dut.sscratch, "sscratch"},
+      {0x141, dut.sepc, "sepc"},
+      {0x142, dut.scause, "scause"},
+      {0x143, dut.stval, "stval"},
+      {0x180, dut.satp, "satp"},
   };
 
   for (const auto &check : checks) {

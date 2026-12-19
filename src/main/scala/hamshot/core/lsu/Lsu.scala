@@ -72,7 +72,9 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val storeRespHandshake = Output(Bool())
   val storeRetire        = Output(Bool())
   val storeFault         = Output(Bool())
+  val storeFaultPage     = Output(Bool())
   val loadFull           = Output(Bool())
+  val idle               = Output(Bool())
 }
 
 /**
@@ -296,8 +298,12 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
     comp.valid := true.B
     when(io.dmem.resp.bits.fault) {
       comp.exc   := true.B
-      comp.cause := TrapCause.LoadAccessFault.U
-      comp.tval  := memEffAddr
+      comp.cause := Mux(
+        io.dmem.resp.bits.pageFault,
+        TrapCause.LoadPageFault.U,
+        TrapCause.LoadAccessFault.U,
+      )
+      comp.tval := memEffAddr
     }.otherwise {
       comp.result := respLoaded
     }
@@ -317,7 +323,9 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   io.storeRespHandshake := storeRespHandshake
   io.storeRetire        := storeRetire
   io.storeFault         := storeFault
+  io.storeFaultPage     := storeFault && io.dmem.resp.bits.pageFault
   io.loadFull           := lqFull
+  io.idle               := memState === memIdle && lqEmpty && !lqSkipValid
 
   // The SQ head remains stable through request backpressure and response.
   val storeReq = storeCommitStart || memState === memStoReq

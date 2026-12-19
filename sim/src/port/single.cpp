@@ -116,9 +116,10 @@ public:
   }
 
   void setInterrupts(int, const DutInterrupts &irq) override {
-  top->io_interrupts_software = irq.software;
-  top->io_interrupts_timer = irq.timer;
-  top->io_interrupts_external = irq.external;
+    top->io_interrupts_software = irq.software;
+    top->io_interrupts_timer = irq.timer;
+    top->io_interrupts_external = irq.external;
+    top->io_interrupts_supervisorExternal = irq.supervisorExternal;
   }
 
   DutTraceSample sampleTrace(int) const override {
@@ -262,6 +263,16 @@ public:
   st.mcause = top->io_sim_state_csrs_mcause;
   st.mtval = top->io_sim_state_csrs_mtval;
   st.mip = top->io_sim_state_csrs_mip;
+  st.priv = top->io_sim_state_csrs_priv;
+  st.sstatus = st.mstatus & 0x800c6162u;
+  st.medeleg = top->io_sim_state_csrs_medeleg;
+  st.mideleg = top->io_sim_state_csrs_mideleg;
+  st.stvec = top->io_sim_state_csrs_stvec;
+  st.sscratch = top->io_sim_state_csrs_sscratch;
+  st.sepc = top->io_sim_state_csrs_sepc;
+  st.scause = top->io_sim_state_csrs_scause;
+  st.stval = top->io_sim_state_csrs_stval;
+  st.satp = top->io_sim_state_csrs_satp;
   st.fflags = top->io_sim_state_csrs_fflags;
   st.frm = top->io_sim_state_csrs_frm;
   st.fcsr = top->io_sim_state_csrs_fcsr;

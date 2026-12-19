@@ -51,6 +51,7 @@ class HamshotDual(implicit p: HamshotParameter) extends Module {
   for (i <- 0 until 2) {
     cores(i).io.imem <> mems(i).io.imem
     cores(i).io.dmem <> mems(i).io.dmem
+    cores(i).io.ptw <> mems(i).io.ptw
     cores(i).io.hartId := i.U
 
     mems(i).io.ifetchFlush       := cores(i).io.ifetchFlush
@@ -68,6 +69,7 @@ class HamshotDual(implicit p: HamshotParameter) extends Module {
     // Coherent cache clients: L2 port order I0, D0, I1, D1.
     mems(i).io.biu(Biu.IcacheClient) <> l2.io.clients(2 * i)
     mems(i).io.biu(Biu.DcacheClient) <> l2.io.clients(2 * i + 1)
+    mems(i).io.biu(Biu.PtwClient) <> l2.io.clients(4 + i)
 
     mems(i).io.iSnoop <> l2.io.snoop(2 * i)
     mems(i).io.dSnoop <> l2.io.snoop(2 * i + 1)

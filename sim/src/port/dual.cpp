@@ -204,10 +204,12 @@ r.records[0].store_strb = top->io_sim_1_trace_storeStrb;
       top->io_interrupts_0_software = irq.software;
       top->io_interrupts_0_timer = irq.timer;
       top->io_interrupts_0_external = irq.external;
+      top->io_interrupts_0_supervisorExternal = irq.supervisorExternal;
     } else if (hart == 1) {
       top->io_interrupts_1_software = irq.software;
       top->io_interrupts_1_timer = irq.timer;
       top->io_interrupts_1_external = irq.external;
+      top->io_interrupts_1_supervisorExternal = irq.supervisorExternal;
     }
   }
 
@@ -346,6 +348,16 @@ r.records[0].store_strb = top->io_sim_1_trace_storeStrb;
       st.mcause = top->io_sim_0_state_csrs_mcause;
       st.mtval = top->io_sim_0_state_csrs_mtval;
       st.mip = top->io_sim_0_state_csrs_mip;
+      st.priv = top->io_sim_0_state_csrs_priv;
+      st.sstatus = st.mstatus & 0x800c6162u;
+      st.medeleg = top->io_sim_0_state_csrs_medeleg;
+      st.mideleg = top->io_sim_0_state_csrs_mideleg;
+      st.stvec = top->io_sim_0_state_csrs_stvec;
+      st.sscratch = top->io_sim_0_state_csrs_sscratch;
+      st.sepc = top->io_sim_0_state_csrs_sepc;
+      st.scause = top->io_sim_0_state_csrs_scause;
+      st.stval = top->io_sim_0_state_csrs_stval;
+      st.satp = top->io_sim_0_state_csrs_satp;
       st.fflags = top->io_sim_0_state_csrs_fflags;
       st.frm = top->io_sim_0_state_csrs_frm;
       st.fcsr = top->io_sim_0_state_csrs_fcsr;
@@ -424,6 +436,16 @@ r.records[0].store_strb = top->io_sim_1_trace_storeStrb;
       st.mcause = top->io_sim_1_state_csrs_mcause;
       st.mtval = top->io_sim_1_state_csrs_mtval;
       st.mip = top->io_sim_1_state_csrs_mip;
+      st.priv = top->io_sim_1_state_csrs_priv;
+      st.sstatus = st.mstatus & 0x800c6162u;
+      st.medeleg = top->io_sim_1_state_csrs_medeleg;
+      st.mideleg = top->io_sim_1_state_csrs_mideleg;
+      st.stvec = top->io_sim_1_state_csrs_stvec;
+      st.sscratch = top->io_sim_1_state_csrs_sscratch;
+      st.sepc = top->io_sim_1_state_csrs_sepc;
+      st.scause = top->io_sim_1_state_csrs_scause;
+      st.stval = top->io_sim_1_state_csrs_stval;
+      st.satp = top->io_sim_1_state_csrs_satp;
       st.fflags = top->io_sim_1_state_csrs_fflags;
       st.frm = top->io_sim_1_state_csrs_frm;
       st.fcsr = top->io_sim_1_state_csrs_fcsr;

@@ -52,7 +52,8 @@ object Biu {
   val DcacheClient:    Int = 1
   val IUncachedClient: Int = 2
   val DUncachedClient: Int = 3
-  val ClientCount:     Int = 4
+  val PtwClient:       Int = 4
+  val ClientCount:     Int = 5
 }
 
 private class BiuArbRequest extends Bundle {

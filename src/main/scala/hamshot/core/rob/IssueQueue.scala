@@ -6,20 +6,18 @@ import hamshot.HamshotParameter
 import hamshot.isa.OpClass
 
 class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
-  val alloc     = Input(Vec(2, Valid(new DispatchEntry)))
-  val token     = Input(Vec(2, new IssueToken))
-  val dest      = Input(Vec(2, UInt(p.PhysWidth.W)))
-  val wake      = Input(Vec(6, Valid(UInt(p.PhysWidth.W))))
-  val head      = Input(UInt(RobConfig.IdxWidth.W))
-  val flush     = Input(Valid(UInt(RobConfig.IdxWidth.W)))
-  val trap      = Input(Bool())
-  val hold      = Input(Bool())
-  val slowReady = Input(Bool())
-  val loadReady = Input(Bool())
-  val issue     = Output(Vec(2, Valid(new IssueToken)))
-  val space     = Output(UInt(2.W))
-  val waiting   = Output(Bool())
-  val ready     = Output(Bool())
+  val alloc   = Input(Vec(2, Valid(new DispatchEntry)))
+  val token   = Input(Vec(2, new IssueToken))
+  val dest    = Input(Vec(2, UInt(p.PhysWidth.W)))
+  val wake    = Input(Vec(6, Valid(UInt(p.PhysWidth.W))))
+  val head    = Input(UInt(RobConfig.IdxWidth.W))
+  val flush   = Input(Valid(UInt(RobConfig.IdxWidth.W)))
+  val trap    = Input(Bool())
+  val hold    = Input(Bool())
+  val issue   = Output(Vec(2, Valid(new IssueToken)))
+  val space   = Output(UInt(2.W))
+  val waiting = Output(Bool())
+  val ready   = Output(Bool())
 }
 
 /** Compact scheduler: only physical tags and scheduling classes are searched.
@@ -27,17 +25,16 @@ class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
   * leaves on the edge, before its execution, and no dequeue occurs on hold.
   * The execution pair advances atomically, so stores/branches selected one
   * cycle earlier will have executed before a dependent memory op starts.
+  * Issue selection builds the first and second one-hot schedules independently
+  * and performs a single token read per port after selection; wake visibility
+  * is shared between the slot state update and the selection-ready path.
   */
 class IssueQueue(implicit p: HamshotParameter) extends Module {
   val io = IO(new IssueQueueIO)
   val n  = p.IssueDepth
   class Slot extends Bundle {
-    val token   = new IssueToken
-    val ctrl    = Bool()
-    val store   = Bool()
-    val load    = Bool()
-    val special = Bool()
-    val slow    = Bool()
+    val token = new IssueToken
+    val ctrl  = Bool()
   }
   val slots   = Reg(Vec(n, new Slot))
   val valid   = RegInit(0.U(n.W))
@@ -56,9 +53,8 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     io.wake.take(2).map(w => w.valid && w.bits === src).reduce(_ || _)
   def hitLate(src: UInt) =
     io.wake.drop(2).map(w => w.valid && w.bits === src).reduce(_ || _)
-  def hit(src: UInt) = hitEarly(src) || hitLate(src)
-  val free           = ~valid
-  val grants         =
+  val free   = ~valid
+  val grants =
     Seq(PriorityEncoderOH(free), Reverse(PriorityEncoderOH(Reverse(free))))
   io.space := Mux(!free.orR, 0.U, Mux(grants(0) === grants(1), 1.U, 2.U))
   val push = (0 until 2).map { i =>
@@ -68,12 +64,8 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     val s  = Wire(new Slot)
     s.token := io.token(i)
     s.ctrl := op === OpClass.branch || op === OpClass.jal || op === OpClass.jalr
-    s.store   := op === OpClass.store
-    s.load    := op === OpClass.load
-    s.special := op === OpClass.mdu || op === OpClass.fp
-    s.slow    := op === OpClass.fp || (op === OpClass.mdu && d.funct3(2))
     val enqueue = a.valid && !a.bits.exc && op =/= OpClass.system &&
-      op =/= OpClass.csr
+      op =/= OpClass.csr && op =/= OpClass.atomic
     val waits = VecInit(s.token.src.map { src =>
       val raw  = if (i == 1) src.orR && src === io.dest(0) else false.B
       val woke = hitLate(src) || (!io.hold && hitEarly(src))
@@ -84,62 +76,55 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
 
   def mask(f: Slot => Bool) = VecInit(slots.map(f)).asUInt
   val ctrl                  = mask(_.ctrl)
-  val store                 = mask(_.store)
-  val mem                   = store | mask(_.load)
-  val special               = mask(_.special)
-  val operandsReady         = Wire(Vec(n, Bool()))
-  val eligible              = Wire(Vec(n, Bool()))
-  val killed                = Wire(Vec(n, Bool()))
+  val store                 = mask(_.token.store)
+  val load                  = mask(_.token.load)
+  val mem                   = store | load
+  val special       = mask(s => s.token.mul || s.token.div || s.token.fp)
+  val operandsReady = Wire(Vec(n, Bool()))
+  val eligible      = Wire(Vec(n, Bool()))
+  val killed        = Wire(Vec(n, Bool()))
   for (i <- 0 until n) {
-    val s        = slots(i)
-    val waitComb = VecInit(s.token.src.zipWithIndex.map { case (src, j) =>
-      waiting(i)(j) && !hit(src)
-    })
+    val s         = slots(i)
     val waitState = VecInit(s.token.src.zipWithIndex.map { case (src, j) =>
-      waiting(i)(j) && !(hitLate(src) || (!io.hold && hitEarly(src)))
+      val earlyHit = hitEarly(src)
+      val lateHit  = hitLate(src)
+      waiting(i)(j) && !(lateHit || (!io.hold && earlyHit))
     })
+    // waitState uses the same wake visibility as issue selection; hold blocks
+    // issue anyway, so ready only differs during held cycles (sim stall stats).
     waiting(i)       := waitState
-    operandsReady(i) := valid(i) && !waitComb.asUInt.orR
-    val priorCtrl  = (older(i) & ctrl).orR
+    operandsReady(i) := valid(i) && !waitState.asUInt.orR
     val priorStore = (older(i) & store).orR
-    eligible(i) := operandsReady(i) &&
-      (!s.load || (io.loadReady && !priorStore)) &&
-      (!s.slow || (!priorCtrl && io.slowReady))
-    killed(i) := (s.token.idx - io.head) > (io.flush.bits - io.head)
+    eligible(i) := operandsReady(i) && (!s.token.load || !priorStore)
+    killed(i)   := (s.token.idx - io.head) > (io.flush.bits - io.head)
   }
   def oldest(candidates: UInt) = VecInit((0 until n).map(i =>
     candidates(i) && !(older(i) & candidates).orR,
   )).asUInt
-  def oldest2(candidates: UInt): (UInt, UInt) = {
-    val first  = Wire(Vec(n, Bool()))
-    val second = Wire(Vec(n, Bool()))
-    for (i <- 0 until n) {
-      val olderCand = older(i) & candidates
-      val rank      = PopCount(olderCand)
-      first(i)  := candidates(i) && rank === 0.U
-      second(i) := candidates(i) && rank === 1.U
-    }
-    (first.asUInt, second.asUInt)
-  }
-  val first          = oldest(eligible.asUInt)
-  val firstCtrl      = (first & ctrl).orR
-  val firstMem       = (first & mem).orR
-  val firstSpec      = (first & special).orR
-  val sAny           = eligible.asUInt & ~special
-  val sNoMem         = sAny & ~mem
-  val sNoCtrl        = sNoMem & ~ctrl
-  val (oAny1, oAny2) = oldest2(sAny)
-  val oNoMem         = oldest(sNoMem)
-  val oNoCtrl        = oldest(sNoCtrl)
-  val second         = Mux(
+  val eligibleMask = eligible.asUInt
+  val first        = oldest(eligibleMask)
+  val firstCtrl    = (first & ctrl).orR
+  val firstMem     = (first & mem).orR
+  val sAny         = eligibleMask & ~special
+  val sNoMem       = sAny & ~mem
+  val sNoCtrl      = sNoMem & ~ctrl
+  // The ctrl/mem restrictions are independent of the first slot's class, so
+  // their oldest scans run in parallel with the first-slot scan instead of
+  // waiting for a serial candidate-mask mux. For the remaining branch,
+  // masking out `first` from sAny yields oAny1 when first is special (it is
+  // not in sAny) and oAny2 when it is ordinary (it is the oldest in sAny).
+  val oNoCtrl  = oldest(sNoCtrl)
+  val oNoMem   = oldest(sNoMem)
+  val oAnyNext = oldest(sAny & ~first)
+  val second   = Mux(
     firstCtrl,
     oNoCtrl,
-    Mux(firstMem, oNoMem, Mux(firstSpec, oAny1, oAny2)),
+    Mux(firstMem, oNoMem, oAnyNext),
   )
-  val secondValid = Mux(
+  val secondAny = Mux(
     firstCtrl,
-    oNoCtrl.orR,
-    Mux(firstMem, oNoMem.orR, Mux(firstSpec, oAny1.orR, oAny2.orR)),
+    sNoCtrl.orR,
+    Mux(firstMem, sNoMem.orR, (sAny & ~first).orR),
   )
   val advance =
     !io.hold && !io.flush.valid
@@ -158,24 +143,19 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     }
   }
   valid := Mux(io.trap, 0.U, remaining | push.head._1 | push.last._1)
-  val tokens     = slots.map(_.token)
-  val issue0Bits = Mux1H(first, tokens)
-  val issue1Bits = Mux(
+  val tokens         = slots.map(_.token)
+  val issue0Bits     = Mux1H(first, tokens)
+  val issue1BitsCtrl = Mux1H(oNoCtrl, tokens)
+  val issue1BitsMem  = Mux1H(oNoMem, tokens)
+  val issue1BitsAny  = Mux1H(oAnyNext, tokens)
+  val issue1Bits     = Mux(
     firstCtrl,
-    Mux1H(oNoCtrl, tokens),
-    Mux(
-      firstMem,
-      Mux1H(oNoMem, tokens),
-      Mux(
-        firstSpec,
-        Mux1H(oAny1, tokens),
-        Mux1H(oAny2, tokens),
-      ),
-    ),
+    issue1BitsCtrl,
+    Mux(firstMem, issue1BitsMem, issue1BitsAny),
   )
-  io.issue(0).valid := advance && first.orR
+  io.issue(0).valid := advance && eligibleMask.orR
   io.issue(0).bits  := issue0Bits
-  io.issue(1).valid := advance && secondValid
+  io.issue(1).valid := advance && secondAny
   io.issue(1).bits  := issue1Bits
   if (p.Sim) {
     assert(PopCount(first) <= 1.U)

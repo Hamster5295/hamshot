@@ -25,8 +25,10 @@ import hamshot.biu.BiuWriteData
   * externally visible protocol.
   */
 class L2CacheIO(implicit p: HamshotParameter) extends Bundle {
-  // Port order: 0 = I0, 1 = D0, 2 = I1, 3 = D1.
-  val clients = Vec(4, Flipped(new BiuClient))
+  // Port order: 0 = I0, 1 = D0, 2 = I1, 3 = D1, 4 = PTW0, 5 = PTW1.
+  // Page-table-walker ports read one word through the coherent L2 but do not
+  // own a directory bit because they are not caching structures.
+  val clients = Vec(6, Flipped(new BiuClient))
   val snoop   = Vec(4, Decoupled(new CacheSnoopReq))
   val biu     = new BiuClient
 }
@@ -80,8 +82,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
 
   private val lineBuf       = Reg(Vec(lineWords, UInt(32.W)))
   private val snoopMask     = RegInit(0.U(4.W))
-  private val activeClient  = RegInit(0.U(2.W))
-  private val rrPtr         = RegInit(0.U(2.W))
+  private val activeClient  = RegInit(0.U(3.W))
+  private val rrPtr         = RegInit(0.U(3.W))
   private val opWrite       = RegInit(false.B)
   private val opAddr        = RegInit(0.U(32.W))
   private val opLen         = RegInit(0.U(4.W))
@@ -129,13 +131,15 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
   private val state = RegInit(sIdle)
 
   // Default idle client/BIU/snoop interfaces.
-  for (i <- 0 until 4) {
+  for (i <- 0 until 6) {
     io.clients(i).req.ready   := false.B
     io.clients(i).wdata.ready := false.B
     io.clients(i).resp.valid  := false.B
     io.clients(i).resp.bits   := 0.U.asTypeOf(new BiuResponse)
-    io.snoop(i).valid         := false.B
-    io.snoop(i).bits.addr     := 0.U
+  }
+  for (i <- 0 until 4) {
+    io.snoop(i).valid     := false.B
+    io.snoop(i).bits.addr := 0.U
   }
   io.biu.req.valid   := false.B
   io.biu.req.bits    := 0.U.asTypeOf(new BiuRequest)
@@ -146,21 +150,21 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
   private val lastBeat = beatIdx === (lineWords - 1).U
   private val lastWord = wrIdx === (lineWords - 1).U
 
-  // Round-robin request selection while idle.
-  private val reqValid = VecInit((0 until 4).map(i => io.clients(i).req.valid))
-  private val rrRot    = VecInit((0 until 4).map { off =>
-    val idx = (rrPtr + off.U)(1, 0)
-    reqValid(idx)
-  })
+  // Round-robin request selection while idle over six clients.
+  private def wrap6(raw: UInt): UInt =
+    Mux(raw >= 6.U, raw - 6.U, raw)(2, 0)
+  private val reqValid = VecInit((0 until 6).map(i => io.clients(i).req.valid))
+  private val rrRot    =
+    VecInit((0 until 6).map(off => reqValid(wrap6(rrPtr +& off.U))))
   private val selOff = PriorityEncoder(rrRot)
-  private val selIdx = (rrPtr + selOff)(1, 0)
+  private val selIdx = wrap6(rrPtr +& selOff)
   when(state === sIdle) {
     when(reqValid.asUInt.orR) {
       io.clients(selIdx).req.ready := true.B
     }
     when(io.clients(selIdx).req.valid && io.clients(selIdx).req.ready) {
       activeClient := selIdx
-      rrPtr        := (selIdx + 1.U)(1, 0)
+      rrPtr        := Mux(selIdx === 5.U, 0.U, selIdx + 1.U)
       opWrite      := io.clients(selIdx).req.bits.write
       opAddr       := io.clients(selIdx).req.bits.addr
       opLen        := io.clients(selIdx).req.bits.len
@@ -199,8 +203,11 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
   private val lkVictimValid = valid(lkVictim)(opSet)
   private val lkVictimDirty = dirty(lkVictim)(opSet)
   private val lkVictimDir   = dir(lkVictim)(opSet)
-  private val writerDMask   =
-    Mux(activeClient === 3.U, "b1000".U(4.W), "b0010".U(4.W))
+  private val writerDMask   = Mux(
+    activeClient === 3.U,
+    "b1000".U(4.W),
+    Mux(activeClient === 1.U, "b0010".U(4.W), 0.U),
+  )
 
   when(state === sLookup) {
     when(opWrite) {
@@ -214,9 +221,11 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
       }
     }.otherwise {
       when(lkHit) {
-        opWay                := lkHitWay
-        dir(lkHitWay)(opSet) :=
-          dir(lkHitWay)(opSet) | (1.U(4.W) << activeClient)
+        opWay := lkHitWay
+        when(activeClient < 4.U) {
+          dir(lkHitWay)(opSet) :=
+            dir(lkHitWay)(opSet) | (1.U(4.W) << activeClient(1, 0))
+        }
         lineAction := LA_RD
         rdIssue    := 0.U
         respFault  := false.B
@@ -309,7 +318,7 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     when(rdIssue === lineWords.U) {
       when(lineAction === LA_RD) {
         respFault := false.B
-        beatIdx   := 0.U
+        beatIdx   := Mux(opLen === 0.U, opWord, 0.U)
         state     := sRespRead
       }.elsewhen(lineAction === LA_VICTIM) {
         beatIdx := 0.U
@@ -419,13 +428,17 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
             tagMem(w).write(opSet, opTag)
             valid(w)(opSet) := true.B
             dirty(w)(opSet) := false.B
-            dir(w)(opSet)   := 1.U(4.W) << activeClient
+            dir(w)(opSet)   := Mux(
+              activeClient < 4.U,
+              1.U(4.W) << activeClient(1, 0),
+              0.U,
+            )
           }
         }
         rr(opSet) := (opWay + 1.U)(wayW - 1, 0)
       }
       respFault := fillFault
-      beatIdx   := 0.U
+      beatIdx   := Mux(opLen === 0.U, opWord, 0.U)
       state     := sRespRead
     }.otherwise {
       wrIdx := wrIdx + 1.U
@@ -460,14 +473,18 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  // Response stream back to the active L1 client.
+  // Response stream back to the active L1/PTW client. PTW reads are single
+  // word transfers; L1 fills stream the whole line.
+  private val respWordOnly = opLen === 0.U
+  private val respLastBeat =
+    Mux(respWordOnly, true.B, beatIdx === (lineWords - 1).U)
   when(state === sRespRead) {
     io.clients(activeClient).resp.valid      := true.B
     io.clients(activeClient).resp.bits.data  := lineBuf(beatIdx)
-    io.clients(activeClient).resp.bits.fault := respFault && lastBeat
-    io.clients(activeClient).resp.bits.last  := lastBeat
+    io.clients(activeClient).resp.bits.fault := respFault && respLastBeat
+    io.clients(activeClient).resp.bits.last  := respLastBeat
     when(io.clients(activeClient).resp.ready) {
-      when(lastBeat) {
+      when(respLastBeat) {
         state := sIdle
       }.otherwise {
         beatIdx := beatIdx + 1.U

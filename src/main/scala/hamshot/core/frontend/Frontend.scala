@@ -8,6 +8,7 @@ import hamshot.core.rob.DispatchEntry
 import hamshot.core.rob.RobConfig
 import hamshot.isa.DecodeInfo
 import hamshot.isa.OpClass
+import hamshot.isa.Priv
 import hamshot.isa.SystemOp
 import hamshot.isa.TrapCause
 
@@ -22,6 +23,7 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
 
   val csrMstatusFS = Input(UInt(2.W))
   val csrFrm       = Input(UInt(3.W))
+  val csrPriv      = Input(UInt(2.W))
   val irqValid     = Input(Bool())
 
   val trapRedirect      = Input(Bool())
@@ -119,9 +121,10 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     (di0.systemOp === SystemOp.ecall || di0.systemOp === SystemOp.ebreak)
   val firstExc    = out0Valid && (firstFetchExc || firstSysTrap)
   val firstSerial = firstExc || di0.opClass === OpClass.csr ||
-    di0.opClass === OpClass.system
+    di0.opClass === OpClass.system || di0.opClass === OpClass.atomic
   val secondOk = out1Valid && !f1.fault && f1.legal && di1.legal &&
-    fpLegal1 && di1.opClass =/= OpClass.csr && di1.opClass =/= OpClass.system
+    fpLegal1 && di1.opClass =/= OpClass.csr &&
+    di1.opClass =/= OpClass.system && di1.opClass =/= OpClass.atomic
   val secondEligible = secondOk
 
   val redirectValid = io.trapRedirect || io.branchFlush ||
@@ -210,27 +213,40 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   )
   def dispatch(f: FetchInst, di: DecodeInfo): DispatchEntry = {
     val e = WireDefault(0.U.asTypeOf(new DispatchEntry))
-    e.pc           := f.pc
-    e.inst         := (if (p.Sim) f.inst else 0.U)
-    e.len          := f.len
-    e.info         := di
-    e.predTaken    := f.predTaken
-    e.targetAddr   := Mux(di.opClass === OpClass.csr, rawInst(f), f.predTarget)
+    e.pc         := f.pc
+    e.inst       := (if (p.Sim) f.inst else 0.U)
+    e.len        := f.len
+    e.info       := di
+    e.predTaken  := f.predTaken
+    e.targetAddr := Mux(
+      di.opClass === OpClass.csr || di.opClass === OpClass.system,
+      rawInst(f),
+      f.predTarget,
+    )
     e.predBhtIndex := f.predBhtIndex
     e.predRasPtr   := f.predRasPtr
     e
   }
   val entry0 = dispatch(f0, di0)
-  entry0.tval  := initialTval
-  entry0.exc   := firstExc
+  entry0.tval := initialTval
+  entry0.exc  := firstExc
+  val ecallCause = Mux(
+    io.csrPriv === Priv.U,
+    TrapCause.EcallFromU.U,
+    Mux(io.csrPriv === Priv.S, TrapCause.EcallFromS.U, TrapCause.EcallFromM.U),
+  )
   entry0.cause := Mux(
     f0.fault,
-    TrapCause.InstructionAccessFault.U,
+    Mux(
+      f0.faultPage,
+      TrapCause.InstructionPageFault.U,
+      TrapCause.InstructionAccessFault.U,
+    ),
     Mux(
       firstSysTrap,
       Mux(
         di0.systemOp === SystemOp.ecall,
-        TrapCause.EcallFromM.U,
+        ecallCause,
         TrapCause.Breakpoint.U,
       ),
       TrapCause.IllegalInstruction.U,

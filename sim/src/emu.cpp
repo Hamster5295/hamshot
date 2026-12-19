@@ -145,6 +145,7 @@ struct Emulator {
       irq.software = memory.irqSoftware(h);
       irq.timer = memory.irqTimer(h);
       irq.external = memory.irqExternal(h);
+      irq.supervisorExternal = memory.irqSupervisorExternal(h);
       port->setInterrupts(h, irq);
     }
 

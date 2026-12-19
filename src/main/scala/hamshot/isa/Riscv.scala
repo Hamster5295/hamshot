@@ -9,8 +9,12 @@ object AluOp extends ChiselEnum {
 }
 
 object OpClass extends ChiselEnum {
-  val lui, auipc, jal, jalr, branch, load, store, alu, mdu, csr, system, fp =
-    Value
+  val lui, auipc, jal, jalr, branch, load, store, alu, mdu, csr, system, fp,
+      atomic = Value
+}
+
+object AtomicOp extends ChiselEnum {
+  val lr, sc, swap, add, xor, bitAnd, bitOr, min, max, minu, maxu = Value
 }
 
 object FpOp extends ChiselEnum {
@@ -24,7 +28,13 @@ object FpOp extends ChiselEnum {
 }
 
 object SystemOp extends ChiselEnum {
-  val none, ecall, ebreak, mret, wfi, fence, fencei = Value
+  val none, ecall, ebreak, mret, sret, wfi, fence, fencei, sfenceVma = Value
+}
+
+object Priv {
+  val U = 0.U(2.W)
+  val S = 1.U(2.W)
+  val M = 3.U(2.W)
 }
 
 object TrapCause {
@@ -36,7 +46,12 @@ object TrapCause {
   val LoadAccessFault              = 5
   val StoreAddressMisaligned       = 6
   val StoreAccessFault             = 7
+  val EcallFromU                   = 8
+  val EcallFromS                   = 9
   val EcallFromM                   = 11
+  val InstructionPageFault         = 12
+  val LoadPageFault                = 13
+  val StorePageFault               = 15
 }
 
 class DecodeInfo(implicit p: HamshotParameter) extends Bundle {
@@ -53,6 +68,8 @@ class DecodeInfo(implicit p: HamshotParameter) extends Bundle {
   val useRs2   = Bool()
   val useImm   = Bool()
   val writeRd  = Bool()
+
+  val atomicOp = AtomicOp()
 
   val fpOp      = FpOp()
   val rs3       = UInt(5.W)

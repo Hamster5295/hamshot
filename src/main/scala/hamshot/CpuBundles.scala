@@ -12,8 +12,9 @@ class FetchReq extends Bundle {
 
 /** Aligned 64-bit fetch response for the accepted request. */
 class FetchResp extends Bundle {
-  val inst  = UInt(64.W)
-  val fault = Bool()
+  val inst      = UInt(64.W)
+  val fault     = Bool()
+  val pageFault = Bool()
 }
 
 /**
@@ -39,8 +40,9 @@ class DataReq extends Bundle {
 
 /** 32-bit data response returning the aligned word containing `addr`. */
 class DataResp extends Bundle {
-  val rdata = UInt(32.W)
-  val fault = Bool()
+  val rdata     = UInt(32.W)
+  val fault     = Bool()
+  val pageFault = Bool()
 }
 
 /**
