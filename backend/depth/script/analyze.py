@@ -353,15 +353,20 @@ def main():
         lines.append("")
         lines.append("Top endpoints:")
         seen_labels = set()
+        seen_starts = set()
         shown = 0
         for level, bit, label in endpoints:
             if label in seen_labels:
                 continue
             seen_labels.add(label)
             start, _ = trace(bit)
-            lines.append(f"  {level:4d}  {label} <- {bit_name(start)}")
+            start_label = bit_name(start)
+            if start_label in seen_starts:
+                continue
+            seen_starts.add(start_label)
+            lines.append(f"  {level:4d}  {label} <- {start_label}")
             shown += 1
-            if shown >= 10:
+            if shown >= 20:
                 break
 
     report = "\n".join(lines) + "\n"

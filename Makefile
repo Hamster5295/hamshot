@@ -43,11 +43,13 @@ verilog-synth:
 
 verilog-asic:
 	@echo "Exporting SystemVerilog for ASIC Analysis ($(CORE))..."
+	@rm -f $(ASIC_DIR)/rtl/Hamshot.sv
 	@rm -rf $(ASIC_DIR)/rtl/$(CORE)
 	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(ASIC_DIR)/rtl/$(CORE) --config config/asic.toml --core $(CORE)
 
 verilog-fpga:
 	@echo "Exporting SystemVerilog for FPGA Analysis ($(CORE))..."
+	@rm -f $(FPGA_DIR)/rtl/Hamshot.sv
 	@rm -rf $(FPGA_DIR)/rtl/$(CORE)
 	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(FPGA_DIR)/rtl/$(CORE) --config config/fpga.toml --core $(CORE)
 
