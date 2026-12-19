@@ -6,20 +6,18 @@ import hamshot.HamshotParameter
 import hamshot.isa.OpClass
 
 class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
-  val alloc     = Input(Vec(2, Valid(new DispatchEntry)))
-  val token     = Input(Vec(2, new IssueToken))
-  val dest      = Input(Vec(2, UInt(p.PhysWidth.W)))
-  val wake      = Input(Vec(6, Valid(UInt(p.PhysWidth.W))))
-  val head      = Input(UInt(RobConfig.IdxWidth.W))
-  val flush     = Input(Valid(UInt(RobConfig.IdxWidth.W)))
-  val trap      = Input(Bool())
-  val hold      = Input(Bool())
-  val slowReady = Input(Bool())
-  val loadReady = Input(Bool())
-  val issue     = Output(Vec(2, Valid(new IssueToken)))
-  val space     = Output(UInt(2.W))
-  val waiting   = Output(Bool())
-  val ready     = Output(Bool())
+  val alloc   = Input(Vec(2, Valid(new DispatchEntry)))
+  val token   = Input(Vec(2, new IssueToken))
+  val dest    = Input(Vec(2, UInt(p.PhysWidth.W)))
+  val wake    = Input(Vec(6, Valid(UInt(p.PhysWidth.W))))
+  val head    = Input(UInt(RobConfig.IdxWidth.W))
+  val flush   = Input(Valid(UInt(RobConfig.IdxWidth.W)))
+  val trap    = Input(Bool())
+  val hold    = Input(Bool())
+  val issue   = Output(Vec(2, Valid(new IssueToken)))
+  val space   = Output(UInt(2.W))
+  val waiting = Output(Bool())
+  val ready   = Output(Bool())
 }
 
 /** Compact scheduler: only physical tags and scheduling classes are searched.
@@ -82,7 +80,6 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
   val load                  = mask(_.token.load)
   val mem                   = store | load
   val special       = mask(s => s.token.mul || s.token.div || s.token.fp)
-  val slow          = mask(s => s.token.fp || s.token.div)
   val operandsReady = Wire(Vec(n, Bool()))
   val eligible      = Wire(Vec(n, Bool()))
   val killed        = Wire(Vec(n, Bool()))
@@ -97,12 +94,9 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     // issue anyway, so ready only differs during held cycles (sim stall stats).
     waiting(i)       := waitState
     operandsReady(i) := valid(i) && !waitState.asUInt.orR
-    val priorCtrl  = (older(i) & ctrl).orR
     val priorStore = (older(i) & store).orR
-    eligible(i) := operandsReady(i) &&
-      (!s.token.load || (io.loadReady && !priorStore)) &&
-      (!slow(i) || (!priorCtrl && io.slowReady))
-    killed(i) := (s.token.idx - io.head) > (io.flush.bits - io.head)
+    eligible(i) := operandsReady(i) && (!s.token.load || !priorStore)
+    killed(i)   := (s.token.idx - io.head) > (io.flush.bits - io.head)
   }
   def oldest(candidates: UInt) = VecInit((0 until n).map(i =>
     candidates(i) && !(older(i) & candidates).orR,

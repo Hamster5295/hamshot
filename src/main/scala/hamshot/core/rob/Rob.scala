@@ -17,8 +17,6 @@ class RobIO(implicit p: HamshotParameter) extends Bundle {
   val branchFlushTaken  = Input(Bool())
   val storeRetire       = Input(Bool())
   val hold              = Input(Bool())
-  val slowReady         = Input(Bool())
-  val loadReady         = Input(Bool())
   val mulBypass         = Input(Vec(2, Valid(new RegWrite)))
   val mulWake           = Input(Valid(UInt(p.PhysWidth.W)))
   val directWake        = Input(Valid(UInt(p.PhysWidth.W)))
@@ -136,8 +134,6 @@ class Rob(implicit p: HamshotParameter) extends Module {
   iq.io.flush.bits     := io.branchFlushIdx
   iq.io.trap           := io.trapValid
   iq.io.hold           := io.hold
-  iq.io.slowReady      := io.slowReady
-  iq.io.loadReady      := io.loadReady
   io.issue             := iq.io.issue
   io.issueSpace        := iq.io.space
   io.waiting           := iq.io.waiting

@@ -481,8 +481,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.executing := exu.io.executing
   robUnit.io.active    := exu.io.active
   robUnit.io.hold      := exu.io.hold
-  robUnit.io.slowReady := exu.io.slowReady
-  robUnit.io.loadReady := !lsu.io.loadFull
   robUnit.io.mulBypass := exu.io.mulBypass
   robUnit.io.mulWake   := exu.io.mulWake
   val directWake = WireDefault(0.U.asTypeOf(Valid(UInt(p.PhysWidth.W))))
