@@ -3,14 +3,36 @@
 #include <cstdio>
 #include <fstream>
 
-Memory::Memory() : ram_(kMemSize, 0), clint_(kClintSize, 0) {}
+namespace {
+bool inRange(uint32_t addr, uint32_t base, uint32_t size) {
+  return addr >= base && (addr - base) < size;
+}
+bool legacyIrqBit(const std::array<uint8_t, 2> &pending, int hart,
+                  uint8_t mask) {
+  return hart >= 0 && hart < 2 && (pending[hart] & mask) != 0;
+}
+} // namespace
+
+Memory::Memory() : ram_(kMemSize, 0) {}
 
 bool Memory::isRam(uint32_t addr) const {
   return addr >= kResetVector && (addr - kResetVector) < kMemSize;
 }
 
 bool Memory::isClint(uint32_t addr) const {
-  return addr >= kClintBase && (addr - kClintBase) < kClintSize;
+  return inRange(addr, kClintBase, kClintSize);
+}
+
+bool Memory::isPlic(uint32_t addr) const {
+  return inRange(addr, kPlicBase, kPlicSize);
+}
+
+bool Memory::isUart(uint32_t addr) const {
+  return inRange(addr, kUartBase, kUartSize);
+}
+
+bool Memory::isTestFinisher(uint32_t addr) const {
+  return inRange(addr, kTestFinisherBase, kTestFinisherSize);
 }
 
 uint8_t Memory::peek8(uint32_t addr) const {
@@ -18,22 +40,32 @@ uint8_t Memory::peek8(uint32_t addr) const {
 }
 
 bool Memory::debugMapped(uint32_t addr) const {
-  return isRam(addr) || isClint(addr);
+  return isRam(addr) || isClint(addr) || isPlic(addr) || isUart(addr) ||
+         isTestFinisher(addr) ||
+         inRange(addr, kIrqBase, kIrqSize) ||
+         inRange(addr, kSimResultBase, kSimResultSize);
 }
 
-uint8_t Memory::debugRead8(uint32_t addr) const {
+uint8_t Memory::debugRead8(uint32_t addr) {
   if (isRam(addr))
     return ram_[addr - kResetVector];
-  if (isClint(addr))
-    return clint_[addr - kClintBase];
-  return 0;
+  bool fault = false;
+  const uint32_t word = read(addr & ~3u, fault);
+  if (fault)
+    return 0;
+  return static_cast<uint8_t>(word >> (8u * (addr & 3u)));
 }
 
 void Memory::debugWrite8(uint32_t addr, uint8_t value) {
-  if (isRam(addr))
+  if (isRam(addr)) {
     ram_[addr - kResetVector] = value;
-  else if (isClint(addr))
-    clint_[addr - kClintBase] = value;
+    return;
+  }
+  bool stop = false;
+  int result = 0;
+  const uint32_t shift = 8u * (addr & 3u);
+  write(addr & ~3u, static_cast<uint32_t>(value) << shift,
+        static_cast<uint8_t>(1u << (addr & 3u)), stop, result);
 }
 
 bool Memory::loadImage(const std::string &path, std::string &error) {
@@ -44,13 +76,18 @@ bool Memory::loadImage(const std::string &path, std::string &error) {
   }
 
   const auto size = file.tellg();
-  if (size < 0 || static_cast<uint32_t>(size) > kMemSize) {
+  if (size < 0) {
+    error = "image '" + path + "' has invalid size";
+    return false;
+  }
+  if (static_cast<uint32_t>(size) > kMemSize) {
     error = "image '" + path + "' does not fit in memory";
     return false;
   }
-
-  file.seekg(0);
-  file.read(reinterpret_cast<char *>(ram_.data()), size);
+  if (size > 0) {
+    file.seekg(0);
+    file.read(reinterpret_cast<char *>(ram_.data()), size);
+  }
   return true;
 }
 
@@ -67,27 +104,28 @@ uint64_t Memory::fetch(uint32_t addr, bool &fault) {
 }
 
 uint32_t Memory::read(uint32_t addr, bool &fault) {
-  if (addr == kUartBase || addr == kSimResultBase) {
-    fault = false;
+  fault = false;
+  if (isUart(addr)) {
+    const uint32_t value = uart_.readWord(addr - kUartBase);
+    syncPeripherals();
+    return value;
+  }
+  if (isClint(addr))
+    return clint_.readWord(addr - kClintBase);
+  if (isPlic(addr))
+    return plic_.readWord(addr - kPlicBase);
+  if (isTestFinisher(addr) || inRange(addr, kSimResultBase, kSimResultSize))
+    return 0;
+  if (inRange(addr, kIrqBase, kIrqSize)) {
+    const uint32_t offset = addr - kIrqBase;
+    if ((offset & 3u) == 0 && offset / 4u < 2u)
+      return irqPending_[offset / 4u];
     return 0;
   }
-  if (addr == kIrqBase) {
-    fault = false;
-    return irqPending_;
-  }
-  if (isClint(addr) && isClint(addr + 3)) {
-    fault = false;
-    const auto offset = addr - kClintBase;
-    return static_cast<uint32_t>(clint_[offset]) |
-           (static_cast<uint32_t>(clint_[offset + 1]) << 8) |
-           (static_cast<uint32_t>(clint_[offset + 2]) << 16) |
-           (static_cast<uint32_t>(clint_[offset + 3]) << 24);
-  }
-
-  fault = !isRam(addr) || !isRam(addr + 3);
-  if (fault)
+  if (!isRam(addr) || !isRam(addr + 3)) {
+    fault = true;
     return 0;
-
+  }
   const auto offset = addr - kResetVector;
   return static_cast<uint32_t>(ram_[offset]) |
          (static_cast<uint32_t>(ram_[offset + 1]) << 8) |
@@ -97,45 +135,70 @@ uint32_t Memory::read(uint32_t addr, bool &fault) {
 
 bool Memory::write(uint32_t addr, uint32_t data, uint8_t strb, bool &stop,
                    int &result) {
+  auto mapped = [&](uint32_t byteAddr) {
+    return isRam(byteAddr) || isClint(byteAddr) || isPlic(byteAddr) ||
+           isUart(byteAddr) || isTestFinisher(byteAddr) ||
+           inRange(byteAddr, kIrqBase, kIrqSize) ||
+           inRange(byteAddr, kSimResultBase, kSimResultSize);
+  };
   for (int i = 0; i < 4; i++) {
     if (((strb >> i) & 1u) == 0)
       continue;
-    const uint32_t byte_addr = addr + i;
-    const bool is_mmio =
-        (byte_addr >= kUartBase && byte_addr < kUartBase + 4) ||
-        (byte_addr >= kSimResultBase && byte_addr < kSimResultBase + 4) ||
-        (byte_addr >= kIrqBase && byte_addr < kIrqBase + 4);
-    if (!is_mmio && !isRam(byte_addr) && !isClint(byte_addr))
+    if (!mapped(addr + i))
       return true;
   }
 
   if (resvValid_ && (addr & ~3u) == resvAddr_)
     resvValid_ = false;
+  if (isUart(addr)) {
+    uart_.writeWord(addr - kUartBase, data, strb);
+    syncPeripherals();
+    return false;
+  }
+  if (isClint(addr)) {
+    clint_.writeWord(addr - kClintBase, data, strb);
+    return false;
+  }
+  if (isPlic(addr)) {
+    plic_.writeWord(addr - kPlicBase, data, strb);
+    return false;
+  }
+  if (isTestFinisher(addr)) {
+    if (addr == kTestFinisherBase && (strb & 1u)) {
+      const uint32_t command = data & 0xffffu;
+      if (command == 0x5555u) {
+        result = 0;
+        stop = true;
+      } else if (command == 0x3333u) {
+        result = static_cast<int>((data >> 16) & 0xffffu);
+        stop = true;
+      } else if (command == 0x7777u) {
+        result = 0;
+        stop = true;
+      }
+    }
+    return false;
+  }
+  if (inRange(addr, kSimResultBase, kSimResultSize)) {
+    if (addr == kSimResultBase && (strb & 1u)) {
+      result = static_cast<int>(data & 0xffu);
+      stop = true;
+    }
+    return false;
+  }
+  if (inRange(addr, kIrqBase, kIrqSize)) {
+    const uint32_t offset = addr - kIrqBase;
+    if ((offset & 3u) == 0 && offset / 4u < 2u && (strb & 1u))
+      irqPending_[offset / 4u] = static_cast<uint8_t>(data & 0xffu);
+    return false;
+  }
 
   for (int i = 0; i < 4; i++) {
     if (((strb >> i) & 1u) == 0)
       continue;
-
-    const uint32_t byte_addr = addr + i;
-    const uint8_t value = static_cast<uint8_t>(data >> (8 * i));
-
-    if (byte_addr >= kUartBase && byte_addr < kUartBase + 4) {
-      std::putchar(value);
-      std::fflush(stdout);
-    } else if (byte_addr >= kSimResultBase &&
-               byte_addr < kSimResultBase + 4) {
-      if (byte_addr == kSimResultBase) {
-        result = value;
-        stop   = true;
-      }
-    } else if (byte_addr >= kIrqBase && byte_addr < kIrqBase + 4) {
-      if (byte_addr == kIrqBase)
-        irqPending_ = value;
-    } else if (isClint(byte_addr)) {
-      clint_[byte_addr - kClintBase] = value;
-    } else {
-      ram_[byte_addr - kResetVector] = value;
-    }
+    const uint32_t byteAddr = addr + i;
+    ram_[byteAddr - kResetVector] =
+        static_cast<uint8_t>(data >> (8u * i));
   }
   return false;
 }
@@ -212,4 +275,34 @@ uint32_t Memory::atomic(uint32_t addr, uint32_t op, uint32_t src,
   if (resvValid_ && resvAddr_ == wordAddr)
     resvValid_ = false;
   return old;
+}
+
+void Memory::tick() {
+  clint_.tick();
+  uart_.tick();
+  syncPeripherals();
+}
+
+void Memory::syncPeripherals() {
+  plic_.setSourceLevel(Plic::kUart0Irq, uart_.irqLevel());
+}
+
+bool Memory::irqSoftware(int hart) const {
+  return (hart >= 0 && hart < Clint::kHarts && clint_.softwareIrq(hart)) ||
+         legacyIrqBit(irqPending_, hart, 1u);
+}
+
+bool Memory::irqTimer(int hart) const {
+  return (hart >= 0 && hart < Clint::kHarts && clint_.timerIrq(hart)) ||
+         legacyIrqBit(irqPending_, hart, 2u);
+}
+
+bool Memory::irqExternal(int hart) const {
+  return (hart >= 0 && hart < 2 && plic_.irq(hart, false)) ||
+         legacyIrqBit(irqPending_, hart, 4u);
+}
+
+bool Memory::irqSupervisorExternal(int hart) const {
+  return (hart >= 0 && hart < 2 && plic_.irq(hart, true)) ||
+         legacyIrqBit(irqPending_, hart, 8u);
 }

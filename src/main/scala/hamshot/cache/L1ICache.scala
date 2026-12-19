@@ -13,6 +13,7 @@ class L1ICacheIO(implicit p: HamshotParameter) extends Bundle {
   val biu        = new BiuClient
   val prefetch   = Flipped(Decoupled(new CachePrefetchReq))
   val invalidate = Input(Bool())
+  val snoop      = Flipped(Decoupled(new CacheSnoopReq))
   val flush      = Input(Bool())
   val flushReady = Output(Bool())
   val idle       = Output(Bool())
@@ -167,7 +168,11 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val candTag       = tagOf(candidateAddr)
   private val candWord      = wordOf(candidateAddr)
 
-  private val tagLookup  = VecInit((0 until ways).map(w => tagMem(w)(candSet)))
+  private val tagLookup = VecInit((0 until ways).map(w => tagMem(w)(candSet)))
+  private val snoopSet  = setOf(io.snoop.bits.addr)
+  private val snoopTag  = tagOf(io.snoop.bits.addr)
+  private val snoopTags = VecInit((0 until ways).map(w => tagMem(w)(snoopSet)))
+  io.snoop.ready := true.B
   private val candWayHit = VecInit((0 until ways).map { w =>
     valid(w)(candSet) && tagLookup(w) === candTag
   })
@@ -442,6 +447,21 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     missState   := mReq
     beatIdx     := 0.U
     missDiscard := false.B
+  }
+
+  // Remote coherence invalidation. The snoop only removes directory state;
+  // requests already accepted before the snoop may still complete.
+  when(io.snoop.fire) {
+    for (w <- 0 until ways) {
+      when(valid(w)(snoopSet) && snoopTags(w) === snoopTag) {
+        valid(w)(snoopSet) := false.B
+      }
+    }
+    // The tiny L0 word buffer is logically part of L1; invalidate it
+    // wholesale on any snoop to avoid replicating the directory there.
+    for (i <- 0 until l0Entries) {
+      l0Valid(i) := false.B
+    }
   }
 
   io.idle := !s0Valid && !s1Valid && !missActive && respStored === 0.U

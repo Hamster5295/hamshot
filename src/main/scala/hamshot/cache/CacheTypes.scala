@@ -18,3 +18,8 @@ class CacheMaintenanceReq extends Bundle {
   val flushD      = Bool()
   val invalidateI = Bool()
 }
+
+/** Coherence invalidation snoop. The address is line aligned. */
+class CacheSnoopReq extends Bundle {
+  val addr = UInt(32.W)
+}

@@ -1,6 +1,7 @@
 open_project hamshot.xpr
 
-synth_design -top Hamshot -directive PerformanceOptimized -retiming -flatten_hierarchy full
+set top_name [expr {[info exists ::env(TOP)] ? $::env(TOP) : "Hamshot"}]
+synth_design -top $top_name -directive PerformanceOptimized -retiming -flatten_hierarchy full
 opt_design -retarget -propconst -sweep -resynth_remap
 
 report_timing -sort_by group -max_paths 256 -path_type summary -file ../report/timing.synth.summary.rpt

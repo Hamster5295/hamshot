@@ -19,6 +19,8 @@ class MemorySubsystemIO(implicit p: HamshotParameter) extends Bundle {
   val dmem             = Flipped(new DataPort)
   val ptw              = Flipped(new DataPort)
   val biu              = Vec(Biu.ClientCount, new BiuClient)
+  val iSnoop           = Flipped(Decoupled(new CacheSnoopReq))
+  val dSnoop           = Flipped(Decoupled(new CacheSnoopReq))
   val maint            = Flipped(Decoupled(new CacheMaintenanceReq))
   val maintDone        = Output(Bool())
   val iStats           = Output(new CacheStats)
@@ -76,6 +78,15 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   dcache.foreach(c => attach(io.biu(Biu.DcacheClient), c.io.biu))
   if (!iCacheOn) tieIdle(io.biu(Biu.IcacheClient))
   if (!dCacheOn) tieIdle(io.biu(Biu.DcacheClient))
+
+  icache.foreach(c => c.io.snoop <> io.iSnoop)
+  dcache.foreach(c => c.io.snoop <> io.dSnoop)
+  if (!iCacheOn) {
+    io.iSnoop.ready := true.B
+  }
+  if (!dCacheOn) {
+    io.dSnoop.ready := true.B
+  }
   attach(io.biu(Biu.IUncachedClient), ufetch.io.biu)
   attach(io.biu(Biu.DUncachedClient), udata.io.biu)
   attach(io.biu(Biu.PtwClient), ptwData.io.biu)

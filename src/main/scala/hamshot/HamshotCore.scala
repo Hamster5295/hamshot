@@ -31,6 +31,7 @@ import hamshot.mmu.Mmu
 class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
   val imem       = new FetchPort
   val dmem       = new DataPort
+  val hartId     = Input(UInt(32.W))
   val ptw        = new DataPort
   val interrupts = Input(new InterruptInputs)
   val sim        = if (p.Sim) Some(Output(new SimPort)) else None
@@ -419,6 +420,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   csr.io.mret                          := mretNow && !trapValid
   csr.io.sret                          := sretNow && !trapValid
+  csr.io.hartId                        := io.hartId
   csr.io.interrupts.software           := io.interrupts.software
   csr.io.interrupts.timer              := io.interrupts.timer
   csr.io.interrupts.external           := io.interrupts.external

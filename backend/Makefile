@@ -1,5 +1,6 @@
-TOP    = Hamshot
-RTL_FILES = $(shell find ../build/rtl -maxdepth 1 -name "*.sv" | sort)
+TOP ?= Hamshot
+RTL_DIR ?= ../build/rtl
+RTL_FILES = $(shell find $(RTL_DIR) -maxdepth 1 -name "*.sv" | sort)
 BUILD  = build
 
 .PHONY: synth clean

@@ -1,5 +1,12 @@
 PRJ    = hamshot
 TARGET ?= hamshot.Cli
+CORE   ?= single
+ifeq ($(filter $(CORE),single dual),)
+$(error CORE must be single or dual, got '$(CORE)')
+endif
+TOP = $(if $(filter dual,$(CORE)),HamshotDual,Hamshot)
+SIM_RTL_DIR = sim/rtl/$(CORE)
+BUILD_RTL_DIR = build/rtl/$(CORE)
 
 MILL = ./mill
 JAVA = java
@@ -25,24 +32,24 @@ FPGA_DIR = $(BACKEND_DIR)/fpga
 SIM_CONFIG ?= config/sim.toml
 
 verilog-sim:
-	@echo Exporting SystemVerilog for Simulation...
-	@rm -rf sim/rtl
-	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir sim/rtl --config $(SIM_CONFIG)
+	@echo "Exporting SystemVerilog for Simulation ($(CORE))..."
+	@rm -rf $(SIM_RTL_DIR)
+	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(SIM_RTL_DIR) --config $(SIM_CONFIG) --core $(CORE)
 
 verilog-synth:
-	@echo Exporting SystemVerilog for Synthesis...
-	@rm -rf build/rtl
-	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir build/rtl --config config/synth.toml
+	@echo "Exporting SystemVerilog for Synthesis ($(CORE))..."
+	@rm -rf $(BUILD_RTL_DIR)
+	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(BUILD_RTL_DIR) --config config/synth.toml --core $(CORE)
 
 verilog-asic:
-	@echo Exporting SystemVerilog for ASIC Analysis...
-	@rm -rf $(ASIC_DIR)/rtl
-	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(ASIC_DIR)/rtl --config config/asic.toml
+	@echo "Exporting SystemVerilog for ASIC Analysis ($(CORE))..."
+	@rm -rf $(ASIC_DIR)/rtl/$(CORE)
+	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(ASIC_DIR)/rtl/$(CORE) --config config/asic.toml --core $(CORE)
 
 verilog-fpga:
-	@echo Exporting SystemVerilog for FPGA Analysis...
-	@rm -rf $(FPGA_DIR)/rtl
-	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(FPGA_DIR)/rtl --config config/fpga.toml
+	@echo "Exporting SystemVerilog for FPGA Analysis ($(CORE))..."
+	@rm -rf $(FPGA_DIR)/rtl/$(CORE)
+	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(FPGA_DIR)/rtl/$(CORE) --config config/fpga.toml --core $(CORE)
 
 verilog: verilog-sim
 
@@ -73,7 +80,9 @@ APP_ELF = $(SIM_DIR)/app/build/$(APP)/$(APP).elf
 
 # Simulator flags forwarded through the app Makefiles to sim/Makefile.
 # CoreMark reads the free-running cycle CSR, which is not cycle-identical to Spike.
-ifeq ($(APP),coremark)
+ifeq ($(CORE),dual)
+DIFF ?= 0
+else ifneq ($(filter coremark virt-smoke,$(APP)),)
 DIFF ?= 0
 else
 DIFF ?= 1
@@ -81,7 +90,7 @@ endif
 CYCLES ?=
 VERBOSE ?=
 STATS ?=
-SIM_MAKE_FLAGS = DIFF=$(DIFF) CYCLES=$(CYCLES) VERBOSE=$(VERBOSE) STATS=$(STATS)
+SIM_MAKE_FLAGS = CORE=$(CORE) DIFF=$(DIFF) CYCLES=$(CYCLES) VERBOSE=$(VERBOSE) STATS=$(STATS)
 
 sim: verilog-sim
 	@$(MAKE) -C $(APP_DIR) sim $(SIM_MAKE_FLAGS)
@@ -102,23 +111,23 @@ gdb:
 	@$(GDB) --command=script/sim.gdb $(APP_ELF)
 
 synth: verilog-synth
-	@$(MAKE) -C $(BACKEND_DIR) synth
+	@$(MAKE) -C $(BACKEND_DIR) synth TOP=$(TOP) RTL_DIR=$(abspath $(BUILD_RTL_DIR))
 
 # ASIC synthesis and STA
 
 asic: verilog-asic
-	@$(MAKE) -C $(ASIC_DIR) all
+	@$(MAKE) -C $(ASIC_DIR) all TOP=$(TOP) RTL_DIR=$(abspath $(ASIC_DIR)/rtl/$(CORE))
 
 # FPGA synthesis, place and route
 
 init-fpga: verilog-fpga
-	@$(MAKE) -C $(FPGA_DIR) init
+	@$(MAKE) -C $(FPGA_DIR) init TOP=$(TOP) RTL_DIR=$(abspath $(FPGA_DIR)/rtl/$(CORE))
 
 fpga: verilog-fpga
-	@$(MAKE) -C $(FPGA_DIR) run
+	@$(MAKE) -C $(FPGA_DIR) run TOP=$(TOP) RTL_DIR=$(abspath $(FPGA_DIR)/rtl/$(CORE))
 
 fpga-synth: verilog-fpga
-	@$(MAKE) -C $(FPGA_DIR) synth
+	@$(MAKE) -C $(FPGA_DIR) synth TOP=$(TOP) RTL_DIR=$(abspath $(FPGA_DIR)/rtl/$(CORE))
 
 backend: fpga asic
 
@@ -132,9 +141,11 @@ depth-asic: verilog-asic
 
 depth: depth-fpga depth-asic
 
+arch-test: CORE := single
 arch-test: verilog-sim
 	@$(MAKE) -C sim/app/arch-test run-all
 
+arch-test-f: CORE := single
 arch-test-f: SIM_CONFIG := config/sim-f.toml
 arch-test-f: verilog-sim
 	@$(MAKE) -C sim/app/arch-test run-all-f

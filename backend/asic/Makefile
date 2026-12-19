@@ -12,7 +12,8 @@ CLK_FREQ_MHZ ?= 300
 CLK_PORT_NAME ?= clock
 CLK_IO_PCT ?= 0.2
 
-VSRCS = $(shell find rtl -name "*.sv")
+RTL_DIR ?= rtl
+VSRCS = $(shell find $(RTL_DIR) -name "*.sv")
 NETLIST = $(SYN_DIR)/$(TOP).netlist.v
 
 DEFAULT_GOAL := all

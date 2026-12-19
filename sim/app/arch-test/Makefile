@@ -22,7 +22,7 @@ SAIL_DIR       := $(abspath $(dir $(SAIL_RISCV_SIM)))
 SAIL_JOBS      ?= $(shell nproc 2>/dev/null || echo 2)
 SAIL_CMAKE_FLAGS ?= -DCMAKE_BUILD_TYPE=RelWithDebInfo \
                     -DDOWNLOAD_GMP=FALSE -DENABLE_RISCV_TESTS=FALSE
-EMU            ?= ../../build/emu
+EMU            ?= ../../build/single/emu
 
 ACT_RESULTS   = $(ACT_WORK)/hamshot-rv32imc/elfs
 ACT_RESULTS_F = $(ACT_WORK_F)/hamshot-rv32imfc/elfs

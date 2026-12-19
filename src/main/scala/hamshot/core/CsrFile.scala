@@ -114,6 +114,7 @@ class CsrFileIO extends Bundle {
   val sret   = Input(Bool())
   val sretPc = Output(UInt(32.W))
 
+  val hartId     = Input(UInt(32.W))
   val interrupts = Input(new InterruptInputs)
   val irq        = Output(Valid(UInt(6.W)))
 
@@ -507,7 +508,7 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
         readValid := true.B
       }
       is(CsrAddr.Mhartid) {
-        readData  := 0.U
+        readData  := io.hartId
         readValid := true.B
       }
     }
