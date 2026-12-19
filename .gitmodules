@@ -10,3 +10,12 @@
 [submodule "sim/app/arch-test/sail"]
 	path = sim/app/arch-test/sail
 	url = git@github.com:riscv/sail-riscv.git
+[submodule "sim/app/linux/opensbi"]
+	path = sim/app/linux/opensbi
+	url = https://github.com/riscv-software-src/opensbi.git
+[submodule "sim/app/linux/busybox"]
+	path = sim/app/linux/busybox
+	url = https://github.com/mirror/busybox.git
+[submodule "sim/app/linux/kernel"]
+	path = sim/app/linux/kernel
+	url = https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git

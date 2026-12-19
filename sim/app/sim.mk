@@ -14,9 +14,11 @@ sim: image
 wave: image
 	@$(MAKE) -C ../.. wave APP_DIR=$(abspath $(IMAGE)).bin $(SIM_FLAGS)
 
+ifndef APP_CUSTOM_CLEAN
 clean:
 	@echo Removing build directory
 	@rm -rf $(BUILD_DIR)
+endif
 
 .DEFAULT_GOAL := image
 .PHONY: image clean
