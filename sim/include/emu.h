@@ -4,7 +4,7 @@
 #include <string>
 
 struct EmuRunOptions {
-  uint64_t max_cycles = 10000000;
+  uint64_t max_cycles = 0; // 0 means unlimited
   bool difftest       = true;
   bool verbose        = false;
 };

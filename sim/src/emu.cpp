@@ -343,7 +343,8 @@ bool emu_run(const std::string &image, const EmuRunOptions &options,
     return false;
   if (options.difftest && !emu_enable_difftest(error_out))
     return false;
-  while (!emu->stop && !emu->failed && emu->cycles < options.max_cycles)
+  while (!emu->stop && !emu->failed &&
+         (options.max_cycles == 0 || emu->cycles < options.max_cycles))
     emu->stepCycle(options.verbose);
 
   if (!emu->failed && !emu->stop) {

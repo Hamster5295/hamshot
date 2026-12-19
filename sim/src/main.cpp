@@ -13,7 +13,7 @@ const char *HOST = "127.0.0.1:5555";
 struct Options {
   std::string image;
   std::string trace;
-  uint64_t max_cycles = 10000000;
+  uint64_t max_cycles = 0; // 0 means unlimited
   bool difftest       = true;
   bool verbose        = false;
   bool stats          = false;
@@ -42,7 +42,8 @@ bool parseOptions(int argc, char **argv, Options &options) {
       options.stats = true;
     } else if (arg == "--help") {
       std::printf("Usage: emu [-b<image>] [-n<cycles>] [-t<wave.fst>] "
-                  "[--no-diff] [--verbose] [--stats]\n");
+                  "[--no-diff] [--verbose] [--stats]\n"
+                  "  -n<cycles>   cycle limit (default: unlimited)\n");
       return false;
     } else {
       std::fprintf(stderr, "Unknown argument: %s\n", arg.c_str());
