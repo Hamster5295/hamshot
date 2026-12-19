@@ -136,12 +136,13 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val activeTok   = Reg(Vec(2, new IssueToken))
   val activeValid = RegInit(VecInit(Seq.fill(2)(false.B)))
   val killActive  = RegInit(false.B)
-  val killIdx     = RegInit(0.U(RobConfig.IdxWidth.W))
-  // Compare the captured tokens against the registered flush index instead of
-  // feeding the issue-selection result through the kill decision in one cycle.
+  val killHead    = RegInit(0.U(RobConfig.IdxWidth.W))
+  val killAge     = RegInit(0.U(RobConfig.IdxWidth.W))
+  // Compare captured tokens against the registered flush reference instead of
+  // feeding issue selection through the kill decision in one cycle.
   val activeKilled = VecInit((0 until 2).map { k =>
     killActive &&
-    ((activeTok(k).idx - io.robHead) > (killIdx - io.robHead))
+    ((activeTok(k).idx - killHead) > killAge)
   })
   // EX/MEM register for load/store requests: EX computes the effective
   // address, and the LSU performs forwarding/queueing from this register.
@@ -240,17 +241,19 @@ class Exu(implicit p: HamshotParameter) extends Module {
       bpuUpdate.bits.retAddr    := e.pc + e.len
     }
 
-  val e0               = io.operands(0)
-  val e1               = io.operands(1)
-  val drain            = io.draining
-  val mduRespTake      = mduState === mduRsp && mdu.io.resp.valid && !drain
-  val fpuRespTake      = fpuState === fpuBusy && fpuRespValid && !drain
-  val asyncResp        = mduRespTake || fpuRespTake
-  val stage0IsLoad     = issValid0 && tok0.load
-  val stage1IsLoad     = issValid1 && tok1.load
+  val e0          = io.operands(0)
+  val e1          = io.operands(1)
+  val drain       = io.draining
+  val mduRespTake = mduState === mduRsp && mdu.io.resp.valid && !drain
+  val fpuRespTake = fpuState === fpuBusy && fpuRespValid && !drain
+  val asyncResp   = mduRespTake || fpuRespTake
+  // Keep kill decisions off the stage-hold path; a killed load/mul can only
+  // cause an unnecessary conservative stall when its resource is full.
+  val stage0IsLoad     = activeValid(0) && tok0.load
+  val stage1IsLoad     = activeValid(1) && tok1.load
   val stageLoadBlocked = (stage0IsLoad || stage1IsLoad) && io.lsuLoadFull
   val aguBlocked       = aguValid && aguReq.load && io.lsuLoadFull
-  val mulStall         = issValid0 && tok0.mul && !mulSpace
+  val mulStall         = activeValid(0) && tok0.mul && !mulSpace
   val stageHold        =
     stageLoadBlocked || aguBlocked || asyncResp || drain || mulStall
   val execEnable  = !stageHold
@@ -510,7 +513,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
       activeTok   := VecInit(io.issue.map(_.bits))
       activeValid := VecInit(io.issue.map(_.valid))
       killActive  := branchFlush
-      killIdx     := flushIdx
+      killHead    := io.robHead
+      killAge     := flushIdx - io.robHead
     }
   }
 
