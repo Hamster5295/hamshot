@@ -271,9 +271,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   // Coherent write-through caches already order stores at the shared bus, so
   // only fence.i needs cache maintenance there.
   val dFlushNeeded  = (!p.L1Cache.D.WriteThrough).B
-  val sysNeedsMaint = (fenceNow && dFlushNeeded) || fenceiNow ||
-    (sfenceVmaNow && dFlushNeeded)
-  val sysNopNow = WireDefault(false.B)
+  val sysNeedsMaint = fenceNow || fenceiNow || sfenceVmaNow
+  val sysNopNow     = WireDefault(false.B)
 
   if (cacheEnabled) {
     val maintBusy       = RegInit(false.B)
@@ -291,6 +290,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
     io.cacheMaint.valid            := maintBusy && !maintSent
     io.cacheMaint.bits.flushD      := dFlushNeeded
+    io.cacheMaint.bits.waitIdle    := true.B
     io.cacheMaint.bits.invalidateI := maintIsFencei
     when(io.cacheMaint.fire) {
       maintSent := true.B
@@ -314,6 +314,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     sysNopNow := sysExecNow && !sysIllegalNow && !xretNow && !sfenceWaiting
     io.cacheMaint.valid            := false.B
     io.cacheMaint.bits.flushD      := false.B
+    io.cacheMaint.bits.waitIdle    := false.B
     io.cacheMaint.bits.invalidateI := false.B
   }
 

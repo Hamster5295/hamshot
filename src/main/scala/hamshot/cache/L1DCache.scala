@@ -143,6 +143,28 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val opAfterWb   = RegInit(false.B)
   private val wbDataReady = RegInit(false.B)
 
+  // Small write-through store queue. Coherent write-through hits update the
+  // L1 data array and respond immediately while the queued write drains to the
+  // shared L2; misses, atomics and flushes wait until the queue is empty.
+  private val wtDepth = 8
+  private val wtIdxW  = log2Ceil(wtDepth)
+  private val wtCntW  = log2Ceil(wtDepth + 1)
+  private val wtAddrQ = RegInit(VecInit(Seq.fill(wtDepth)(0.U(32.W))))
+  private val wtDataQ = RegInit(VecInit(Seq.fill(wtDepth)(0.U(32.W))))
+  private val wtStrbQ = RegInit(VecInit(Seq.fill(wtDepth)(0.U(4.W))))
+  private val wtHead  = RegInit(0.U(wtIdxW.W))
+  private val wtTail  = RegInit(0.U(wtIdxW.W))
+  private val wtCount = RegInit(0.U(wtCntW.W))
+  private val dIdle   = 0.U(2.W)
+  private val dReq    = 1.U(2.W)
+  private val dSend   = 2.U(2.W)
+  private val dResp   = 3.U(2.W)
+  private val dState  = RegInit(dIdle)
+  private val dAddr   = RegInit(0.U(32.W))
+  private val dData   = RegInit(0.U(32.W))
+  private val dStrb   = RegInit(0.U(4.W))
+  private val wtEmpty = wtCount === 0.U && dState === dIdle
+
   private val flushServed  = RegInit(false.B)
   private val flushDoneReg = RegInit(false.B)
   private val flushWay     = RegInit(0.U(wayW.W))
@@ -228,19 +250,27 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     lastWriteData,
     hitRawData,
   )
-  private val wtStoreHit = s1Valid && s1Hit && s1Req.write &&
+  private val wtPop          = dState === dResp && io.biu.resp.fire
+  private val wtQueueCanPush = wtCount =/= wtDepth.U || wtPop
+  private val wtStoreHit     = s1Valid && s1Hit && s1Req.write &&
     writeThroughB && !s1Prefetch
+  private val wtStoreReady = !wtStoreHit || wtQueueCanPush
+  private val wtMissStore  = s1Valid && !s1Hit && s1Req.write &&
+    writeThroughB && !s1Prefetch && !opActive
+  private val wtMissRespValid = wtMissStore && wtQueueCanPush
+  private val wtMissDone      = wtMissRespValid && respQ.io.enq.ready
 
-  private val simpleHit    = s1Valid && s1Hit && !wtStoreHit
+  private val simpleHit    = s1Valid && s1Hit && wtStoreReady
   private val stageHitDone = simpleHit && (s1Prefetch || respQ.io.enq.ready)
-  private val stageHold    = simpleHit && !stageHitDone
-  private val s1MissStart  = s1Valid && !s1Hit && !opActive
-  private val s1CanTake    = !s1Valid || stageHitDone
-  private val s0Advance    = s0Valid && !opActive && !s1MissStart && s1CanTake
+  private val stageHold    = s1Valid && s1Hit && !stageHitDone
+  private val s1MissStart  = s1Valid && !s1Hit && !opActive &&
+    wtEmpty && !wtMissStore
+  private val s1CanTake = !s1Valid || stageHitDone || wtMissDone
+  private val s0Advance = s0Valid && !opActive && !s1MissStart && s1CanTake
   private val canAccept = (!s0Valid || s0Advance) && !opActive && !io.flushReq
   private val atomicIn  = io.dmem.req.valid && io.dmem.req.bits.atomic
   private val atomicCanAccept = !s0Valid && !s1Valid && !opActive &&
-    !io.flushReq
+    !io.flushReq && wtEmpty
 
   io.dmem.req.ready := Mux(atomicIn, atomicCanAccept, canAccept)
   io.prefetch.ready := canAccept && !io.dmem.req.valid
@@ -279,7 +309,7 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val wbData = dataRead(opVictim)
 
   // Response sources.
-  private val hitRespValid  = s1Valid && s1Hit && !s1Prefetch && !wtStoreHit
+  private val hitRespValid  = simpleHit && !s1Prefetch
   private val fillLast      = opBeatIdx === (lineWords - 1).U
   private val fillRespValid = opState === sFillRecv &&
     io.biu.resp.valid && fillLast && opNeedResp
@@ -297,9 +327,14 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val atomicRespValid =
     opState === sAtomicResp && io.biu.resp.valid
   respQ.io.enq.valid :=
-    hitRespValid || fillRespValid || bypassRespValid || atomicRespValid
+    hitRespValid || fillRespValid || bypassRespValid || atomicRespValid ||
+      wtMissRespValid
   when(hitRespValid) {
     respQ.io.enq.bits.rdata     := Mux(s1Req.write, 0.U, hitData)
+    respQ.io.enq.bits.fault     := false.B
+    respQ.io.enq.bits.pageFault := false.B
+  }.elsewhen(wtMissRespValid) {
+    respQ.io.enq.bits.rdata     := 0.U
     respQ.io.enq.bits.fault     := false.B
     respQ.io.enq.bits.pageFault := false.B
   }.elsewhen(fillRespValid) {
@@ -354,6 +389,11 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     io.biu.req.bits.atomic    := true.B
     io.biu.req.bits.atomicOp  := opAtomicOp
     io.biu.req.bits.atomicSrc := opAtomicSrc
+  }.elsewhen(dState === dReq) {
+    io.biu.req.valid      := true.B
+    io.biu.req.bits.write := true.B
+    io.biu.req.bits.addr  := dAddr
+    io.biu.req.bits.len   := 0.U
   }
 
   // BIU write-data mux.
@@ -369,6 +409,11 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     io.biu.wdata.bits.data := opWdata
     io.biu.wdata.bits.strb := opWstrb
     io.biu.wdata.bits.last := true.B
+  }.elsewhen(dState === dSend) {
+    io.biu.wdata.valid     := true.B
+    io.biu.wdata.bits.data := dData
+    io.biu.wdata.bits.strb := dStrb
+    io.biu.wdata.bits.last := true.B
   }
 
   // BIU response ready.
@@ -382,6 +427,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
       respQ.io.enq.ready
   }.elsewhen(opState === sAtomicResp) {
     io.biu.resp.ready := respQ.io.enq.ready
+  }.elsewhen(dState === dResp) {
+    io.biu.resp.ready := true.B
   }
 
   // Atomic bypass request: make older copies coherent, then issue directly to
@@ -444,14 +491,15 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     when(s1Valid && s1Fresh) {
       s1Fresh := false.B
     }
-    when(stageHitDone || wtStoreHit || s1MissStart) {
+    when(stageHitDone || wtMissDone || s1MissStart) {
       s1Valid := false.B
     }
   }
 
   // Hit side effects and replacement state.
-  private val storeHitFire = s1Valid && s1Hit && s1Req.write &&
-    !writeThroughB && !s1Prefetch && respQ.io.enq.ready
+  private val storeHitFire = simpleHit && s1Req.write &&
+    !s1Prefetch && respQ.io.enq.ready
+  private val wtPush      = (storeHitFire && writeThroughB) || wtMissDone
   private val storeMerged = mergeBytes(hitData, s1Req.wdata, s1Req.wstrb)
 
   // Single data-RAM write port shared by store hits, refill beats and
@@ -484,7 +532,7 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
 
   when(s1Valid && s1Hit && !s1Prefetch) {
     rr(s1Set) := (s1Way + 1.U)(wayW - 1, 0)
-    when(storeHitFire) {
+    when(storeHitFire && !writeThroughB) {
       for (w <- 0 until ways) {
         when(s1Way === w.U) {
           dirty(w)(s1Set) := true.B
@@ -498,11 +546,41 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     lastWriteData := storeMerged
   }
 
+  // Write-through store queue push/pop and drain state machine.
+  when(wtPush) {
+    wtAddrQ(wtTail) := s1Req.addr
+    wtDataQ(wtTail) := s1Req.wdata
+    wtStrbQ(wtTail) := s1Req.wstrb
+    wtTail          := wtTail + 1.U
+  }
+  when(wtPop) {
+    wtHead := wtHead + 1.U
+  }
+  when(wtPush && !wtPop) {
+    wtCount := wtCount + 1.U
+  }.elsewhen(!wtPush && wtPop) {
+    wtCount := wtCount - 1.U
+  }
+  when(dState === dIdle && wtCount =/= 0.U && opState === sIdle) {
+    dAddr  := wtAddrQ(wtHead)
+    dData  := wtDataQ(wtHead)
+    dStrb  := wtStrbQ(wtHead)
+    dState := dReq
+  }
+  when(dState === dReq && io.biu.req.fire) {
+    dState := dSend
+  }
+  when(dState === dSend && io.biu.wdata.fire) {
+    dState := dResp
+  }
+  when(dState === dResp && io.biu.resp.fire) {
+    dState := dIdle
+  }
+
   // Start a miss or write-through operation when the stage is not a simple hit.
   private val bypassStore = s1Req.write &&
     (writeThroughB || !writeAllocateB)
-  private val startMiss  = s1MissStart
-  private val startWtHit = wtStoreHit
+  private val startMiss = s1MissStart
 
   when(startMiss) {
     when(bypassStore) {
@@ -546,22 +624,6 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
         opState := sFillReq
       }
     }
-  }
-
-  when(startWtHit) {
-    opState    := sBypassReq
-    opPrefetch := false.B
-    opNeedResp := true.B
-    opIsStore  := true.B
-    opFlush    := false.B
-    opWT       := true.B
-    opAddr     := s1Req.addr
-    opWdata    := s1Req.wdata
-    opWstrb    := s1Req.wstrb
-    opMerged   := mergeBytes(hitData, s1Req.wdata, s1Req.wstrb)
-    opSet      := s1Set
-    opWord     := s1Word
-    opVictim   := s1Way
   }
 
   // Writeback data issue/advance.
@@ -712,7 +774,7 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   }
 
   val flushStart = io.flushReq && !opActive && !flushServed &&
-    !s0Valid && !s1Valid && !respQ.io.deq.valid
+    !s0Valid && !s1Valid && !respQ.io.deq.valid && wtEmpty
   when(flushStart) {
     opState      := sFlushRead
     opFlush      := true.B
@@ -761,5 +823,6 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   }
 
   io.flushDone := flushDoneReg
-  io.idle      := !s0Valid && !s1Valid && !opActive && !respQ.io.deq.valid
+  io.idle      := !s0Valid && !s1Valid && !opActive &&
+    !respQ.io.deq.valid && wtEmpty
 }

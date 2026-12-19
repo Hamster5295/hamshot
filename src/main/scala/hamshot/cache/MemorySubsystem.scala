@@ -122,8 +122,10 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   when(io.maint.fire) {
     mFlushFlag := io.maint.bits.flushD && dCacheOn.B
     mInvFlag   := io.maint.bits.invalidateI && iCacheOn.B
-    mState     := Mux(
-      dCacheOn.B && io.maint.bits.flushD,
+    val waitD = dCacheOn.B &&
+      (io.maint.bits.flushD || io.maint.bits.waitIdle)
+    mState := Mux(
+      waitD,
       mWaitD,
       Mux(iCacheOn.B && io.maint.bits.invalidateI, mWaitI, mDone),
     )
@@ -318,7 +320,11 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
     is(mIdle) {}
     is(mWaitD) {
       when(dcacheIdle && !udata.io.busy && dOutstanding === 0.U) {
-        mState := mFlushD
+        mState := Mux(
+          mFlushFlag,
+          mFlushD,
+          Mux(mInvFlag, mWaitI, mDone),
+        )
       }
     }
     is(mFlushD) {

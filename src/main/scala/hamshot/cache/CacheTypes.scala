@@ -16,6 +16,7 @@ class CacheStats extends Bundle {
 /** Cache maintenance request issued by the core at fence/fence.i. */
 class CacheMaintenanceReq extends Bundle {
   val flushD      = Bool()
+  val waitIdle    = Bool()
   val invalidateI = Bool()
 }
 
