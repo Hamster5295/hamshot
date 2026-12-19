@@ -121,6 +121,11 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     oNoCtrl,
     Mux(firstMem, oNoMem, oAnyNext),
   )
+  val secondAny = Mux(
+    firstCtrl,
+    sNoCtrl.orR,
+    Mux(firstMem, sNoMem.orR, (sAny & ~first).orR),
+  )
   val advance =
     !io.hold && !io.flush.valid
   val remove =
@@ -138,12 +143,19 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     }
   }
   valid := Mux(io.trap, 0.U, remaining | push.head._1 | push.last._1)
-  val tokens     = slots.map(_.token)
-  val issue0Bits = Mux1H(first, tokens)
-  val issue1Bits = Mux1H(second, tokens)
-  io.issue(0).valid := advance && first.orR
+  val tokens         = slots.map(_.token)
+  val issue0Bits     = Mux1H(first, tokens)
+  val issue1BitsCtrl = Mux1H(oNoCtrl, tokens)
+  val issue1BitsMem  = Mux1H(oNoMem, tokens)
+  val issue1BitsAny  = Mux1H(oAnyNext, tokens)
+  val issue1Bits     = Mux(
+    firstCtrl,
+    issue1BitsCtrl,
+    Mux(firstMem, issue1BitsMem, issue1BitsAny),
+  )
+  io.issue(0).valid := advance && eligibleMask.orR
   io.issue(0).bits  := issue0Bits
-  io.issue(1).valid := advance && second.orR
+  io.issue(1).valid := advance && secondAny
   io.issue(1).bits  := issue1Bits
   if (p.Sim) {
     assert(PopCount(first) <= 1.U)

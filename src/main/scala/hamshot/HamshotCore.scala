@@ -90,19 +90,16 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val atomicComp = WireDefault(0.U.asTypeOf(new Completion))
   comp(0) := exu.io.comp(0)
   comp(1) := exu.io.comp(1)
-  comp(2) := Mux(
-    csrComp.valid,
+  val comp2Sources = VecInit(
     csrComp,
-    Mux(
-      sysExcComp.valid,
-      sysExcComp,
-      Mux(
-        atomicComp.valid,
-        atomicComp,
-        Mux(lsu.io.comp.valid, lsu.io.comp, exu.io.mulComp.bits),
-      ),
-    ),
+    sysExcComp,
+    atomicComp,
+    lsu.io.comp,
+    exu.io.mulComp.bits,
   )
+  val comp2Sel = VecInit(comp2Sources.map(_.valid))
+  if (p.Sim) assert(PopCount(comp2Sel) <= 1.U)
+  comp(2) := Mux1H(comp2Sel, comp2Sources)
   comp(3) := exu.io.bypassComp
 
   val branchFlush       = exu.io.branchFlush

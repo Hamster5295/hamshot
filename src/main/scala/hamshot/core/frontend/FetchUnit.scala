@@ -214,22 +214,30 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   rvc0.io.inst := h0.data
 
   val hwCountSmall = hwCount(2, 0)
+  val hwGe2        = hwCount(4, 1).orR
+  val hwGe3        = hwCount(4, 2).orR || hwCountSmall === 3.U
+  val hwGe4        = hwCount(4, 2).orR
   val first32      = h0.data(1, 0) === "b11".U
-  val firstNeed    = Mux(first32, 2.U(3.W), 1.U(3.W))
-  val haveFirst    = hwCount >= firstNeed ||
-    (respAppend && metaSkip <= (hwCountSmall + (4.U(3.W) - firstNeed)))
+  val haveFirst16  = hwCount =/= 0.U || respAppend
+  val haveFirst32  = hwGe2 ||
+    (respAppend && (hwCount =/= 0.U || metaSkip =/= 3.U))
+  val haveFirst      = Mux(first32, haveFirst32, haveFirst16)
   val faultFirst     = Mux(first32, h0.fault || h1.fault, h0.fault)
   val pageFaultFirst = Mux(first32, h0.pageFault || h1.pageFault, h0.pageFault)
 
   val secondData = Mux(first32, h2.data, h1.data)
   rvc1.io.inst := secondData
-  val second32      = secondData(1, 0) === "b11".U
-  val secondHalfIdx = Mux(first32, 2.U(3.W), 1.U(3.W))
-  val secondNeed    = Mux(second32, 2.U(3.W), 1.U(3.W))
-  val secondTotal   = secondHalfIdx + secondNeed
-  val haveSecond    = hwCount >= 4.U || hwCountSmall >= secondTotal ||
-    (respAppend &&
-      metaSkip <= (hwCountSmall + (4.U(3.W) - secondTotal)))
+  val second32    = secondData(1, 0) === "b11".U
+  val haveSecond2 = hwGe2 ||
+    (respAppend && metaSkip <= (hwCountSmall + 2.U(3.W)))
+  val haveSecond3 = hwGe3 ||
+    (respAppend && metaSkip <= (hwCountSmall + 1.U(3.W)))
+  val haveSecond4 = hwGe4 || (respAppend && metaSkip <= hwCountSmall)
+  val haveSecond  = Mux(
+    first32 && second32,
+    haveSecond4,
+    Mux(first32 || second32, haveSecond3, haveSecond2),
+  )
   val faultSecond = Mux(
     second32,
     Mux(first32, h2.fault || h3.fault, h1.fault || h2.fault),

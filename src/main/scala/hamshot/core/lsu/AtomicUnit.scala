@@ -46,14 +46,15 @@ class AtomicUnitIO(implicit p: HamshotParameter) extends Bundle {
 class AtomicUnit(implicit p: HamshotParameter) extends Module {
   val io = IO(new AtomicUnitIO)
 
-  private val sIdle   = 0.U(3.W)
-  private val sRdReq  = 1.U(3.W)
-  private val sRdResp = 2.U(3.W)
-  private val sWrReq  = 3.U(3.W)
-  private val sWrResp = 4.U(3.W)
-  private val sResp   = 5.U(3.W)
+  private val sIdle   = 0
+  private val sRdReq  = 1
+  private val sRdResp = 2
+  private val sWrReq  = 3
+  private val sWrResp = 4
+  private val sResp   = 5
+  private def stateBit(i: Int): UInt = 1.U(6.W) << i
 
-  private val state     = RegInit(sIdle)
+  private val state     = RegInit(stateBit(sIdle))
   private val opReg     = RegInit(AtomicOp.lr)
   private val addrReg   = RegInit(0.U(32.W))
   private val src2Reg   = RegInit(0.U(32.W))
@@ -63,8 +64,10 @@ class AtomicUnit(implicit p: HamshotParameter) extends Module {
   private val causeReg  = RegInit(0.U(6.W))
   private val tvalReg   = RegInit(0.U(32.W))
 
-  private val resvValid = RegInit(false.B)
-  private val resvAddr  = RegInit(0.U(30.W))
+  private val resvValid    = RegInit(false.B)
+  private val resvAddr     = RegInit(0.U(30.W))
+  private val storeRetireQ = RegNext(io.storeRetire, false.B)
+  private val storeAddrQ   = RegNext(io.storeAddr(31, 2))
 
   private def amoResult(op: AtomicOp.Type, old: UInt, src: UInt): UInt = {
     val result = WireDefault(0.U(32.W))
@@ -85,11 +88,11 @@ class AtomicUnit(implicit p: HamshotParameter) extends Module {
   private val wordAddr  = Cat(addrReg(31, 2), 0.U(2.W))
   private val isAligned = io.req.bits.addr(1, 0) === 0.U
 
-  io.req.ready := state === sIdle && !io.trapValid
-  io.busy      := state =/= sIdle
+  io.req.ready := state(sIdle) && !io.trapValid
+  io.busy      := !state(sIdle)
   io.busActive :=
-    state === sRdReq || state === sRdResp ||
-      state === sWrReq || state === sWrResp
+    state(sRdReq) || state(sRdResp) ||
+      state(sWrReq) || state(sWrResp)
 
   io.dmem.req.valid      := false.B
   io.dmem.req.bits.write := false.B
@@ -98,113 +101,75 @@ class AtomicUnit(implicit p: HamshotParameter) extends Module {
   io.dmem.req.bits.wstrb := 0.U
   io.dmem.resp.ready     := false.B
 
-  io.resp.valid       := state === sResp
+  io.resp.valid       := state(sResp)
   io.resp.bits.result := resReg
   io.resp.bits.exc    := excReg
   io.resp.bits.cause  := causeReg
   io.resp.bits.tval   := tvalReg
 
-  switch(state) {
-    is(sIdle) {
-      when(io.req.valid && io.req.ready) {
-        opReg   := io.req.bits.op
-        addrReg := io.req.bits.addr
-        src2Reg := io.req.bits.src2
-        excReg  := false.B
-        resReg  := 0.U
-        when(!isAligned) {
+  when(state(sIdle)) {
+    when(io.req.valid && io.req.ready) {
+      opReg   := io.req.bits.op
+      addrReg := io.req.bits.addr
+      src2Reg := io.req.bits.src2
+      excReg  := false.B
+      resReg  := 0.U
+      when(!isAligned) {
+        excReg   := true.B
+        causeReg := Mux(
+          io.req.bits.op === AtomicOp.lr,
+          TrapCause.LoadAddressMisaligned.U,
+          TrapCause.StoreAddressMisaligned.U,
+        )
+        tvalReg := io.req.bits.addr
+        state   := stateBit(sResp)
+      }.elsewhen(io.req.bits.op === AtomicOp.lr) {
+        state := stateBit(sRdReq)
+      }.elsewhen(io.req.bits.op === AtomicOp.sc) {
+        val resvHit =
+          resvValid && resvAddr === io.req.bits.addr(31, 2)
+        resvValid := false.B
+        when(resvHit) {
+          wrDataReg := io.req.bits.src2
+          state     := stateBit(sWrReq)
+        }.otherwise {
+          resReg := 1.U
+          state  := stateBit(sResp)
+        }
+      }.otherwise {
+        resvValid := false.B
+        state     := stateBit(sRdReq)
+      }
+    }
+  }.elsewhen(state(sRdReq)) {
+    io.dmem.req.valid      := true.B
+    io.dmem.req.bits.write := false.B
+    io.dmem.req.bits.addr  := wordAddr
+    io.dmem.req.bits.wdata := 0.U
+    io.dmem.req.bits.wstrb := 0.U
+    when(io.dmem.req.fire) {
+      state := stateBit(sRdResp)
+    }
+  }.elsewhen(state(sRdResp)) {
+    io.dmem.resp.ready := true.B
+    when(io.dmem.resp.valid) {
+      when(opReg === AtomicOp.lr) {
+        when(io.dmem.resp.bits.fault) {
           excReg   := true.B
           causeReg := Mux(
-            io.req.bits.op === AtomicOp.lr,
-            TrapCause.LoadAddressMisaligned.U,
-            TrapCause.StoreAddressMisaligned.U,
+            io.dmem.resp.bits.pageFault,
+            TrapCause.LoadPageFault.U,
+            TrapCause.LoadAccessFault.U,
           )
-          tvalReg := io.req.bits.addr
-          state   := sResp
-        }.elsewhen(io.req.bits.op === AtomicOp.lr) {
-          state := sRdReq
-        }.elsewhen(io.req.bits.op === AtomicOp.sc) {
-          val resvHit =
-            resvValid && resvAddr === io.req.bits.addr(31, 2)
-          resvValid := false.B
-          when(resvHit) {
-            wrDataReg := io.req.bits.src2
-            state     := sWrReq
-          }.otherwise {
-            resReg := 1.U
-            state  := sResp
-          }
+          tvalReg := addrReg
+          resReg  := 0.U
         }.otherwise {
-          resvValid := false.B
-          state     := sRdReq
+          resReg    := io.dmem.resp.bits.rdata
+          resvValid := true.B
+          resvAddr  := addrReg(31, 2)
         }
-      }
-    }
-    is(sRdReq) {
-      io.dmem.req.valid      := true.B
-      io.dmem.req.bits.write := false.B
-      io.dmem.req.bits.addr  := wordAddr
-      io.dmem.req.bits.wdata := 0.U
-      io.dmem.req.bits.wstrb := 0.U
-      when(io.dmem.req.fire) {
-        state := sRdResp
-      }
-    }
-    is(sRdResp) {
-      io.dmem.resp.ready := true.B
-      when(io.dmem.resp.valid) {
-        when(opReg === AtomicOp.lr) {
-          when(io.dmem.resp.bits.fault) {
-            excReg   := true.B
-            causeReg := Mux(
-              io.dmem.resp.bits.pageFault,
-              TrapCause.LoadPageFault.U,
-              TrapCause.LoadAccessFault.U,
-            )
-            tvalReg := addrReg
-            resReg  := 0.U
-          }.otherwise {
-            resReg    := io.dmem.resp.bits.rdata
-            resvValid := true.B
-            resvAddr  := addrReg(31, 2)
-          }
-          state := sResp
-        }.otherwise {
-          when(io.dmem.resp.bits.fault) {
-            excReg   := true.B
-            causeReg := Mux(
-              io.dmem.resp.bits.pageFault,
-              TrapCause.StorePageFault.U,
-              TrapCause.StoreAccessFault.U,
-            )
-            tvalReg := addrReg
-            resReg  := 0.U
-            state   := sResp
-          }.otherwise {
-            resReg    := io.dmem.resp.bits.rdata
-            wrDataReg := amoResult(
-              opReg,
-              io.dmem.resp.bits.rdata,
-              src2Reg,
-            )
-            state := sWrReq
-          }
-        }
-      }
-    }
-    is(sWrReq) {
-      io.dmem.req.valid      := true.B
-      io.dmem.req.bits.write := true.B
-      io.dmem.req.bits.addr  := wordAddr
-      io.dmem.req.bits.wdata := wrDataReg
-      io.dmem.req.bits.wstrb := "b1111".U(4.W)
-      when(io.dmem.req.fire) {
-        state := sWrResp
-      }
-    }
-    is(sWrResp) {
-      io.dmem.resp.ready := true.B
-      when(io.dmem.resp.valid) {
+        state := stateBit(sResp)
+      }.otherwise {
         when(io.dmem.resp.bits.fault) {
           excReg   := true.B
           causeReg := Mux(
@@ -214,22 +179,55 @@ class AtomicUnit(implicit p: HamshotParameter) extends Module {
           )
           tvalReg := addrReg
           resReg  := 0.U
+          state   := stateBit(sResp)
+        }.otherwise {
+          resReg    := io.dmem.resp.bits.rdata
+          wrDataReg := amoResult(
+            opReg,
+            io.dmem.resp.bits.rdata,
+            src2Reg,
+          )
+          state := stateBit(sWrReq)
         }
-        state := sResp
       }
     }
-    is(sResp) {
-      state := sIdle
+  }.elsewhen(state(sWrReq)) {
+    io.dmem.req.valid      := true.B
+    io.dmem.req.bits.write := true.B
+    io.dmem.req.bits.addr  := wordAddr
+    io.dmem.req.bits.wdata := wrDataReg
+    io.dmem.req.bits.wstrb := "b1111".U(4.W)
+    when(io.dmem.req.fire) {
+      state := stateBit(sWrResp)
     }
+  }.elsewhen(state(sWrResp)) {
+    io.dmem.resp.ready := true.B
+    when(io.dmem.resp.valid) {
+      when(io.dmem.resp.bits.fault) {
+        excReg   := true.B
+        causeReg := Mux(
+          io.dmem.resp.bits.pageFault,
+          TrapCause.StorePageFault.U,
+          TrapCause.StoreAccessFault.U,
+        )
+        tvalReg := addrReg
+        resReg  := 0.U
+      }
+      state := stateBit(sResp)
+    }
+  }.elsewhen(state(sResp)) {
+    state := stateBit(sIdle)
   }
 
   // Same-word stores that retire in program order invalidate the reservation.
-  when(io.storeRetire && resvValid &&
-    io.storeAddr(31, 2) === resvAddr) {
+  // Register the retire event so the LSU store-address path stays off the
+  // reservation comparator; atomics are serialized at ROB head, so the one
+  // cycle delayed invalidation still precedes any younger SC evaluation.
+  when(storeRetireQ && resvValid && storeAddrQ === resvAddr) {
     resvValid := false.B
   }
   when(io.branchFlush || io.trapValid) {
     resvValid := false.B
-    state     := sIdle
+    state     := stateBit(sIdle)
   }
 }
