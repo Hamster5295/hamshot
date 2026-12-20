@@ -5,6 +5,7 @@ import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.core.CommitEffects
 import hamshot.core.frontend.BpuBhtUpdate
+import hamshot.core.lsu.StoreCommitStatus
 import hamshot.core.rob.HeadStoreView
 import hamshot.core.rob.RetireEntry
 import hamshot.core.rob.RobConfig
@@ -23,18 +24,15 @@ class TrapReport extends Bundle {
 }
 
 class CommitUnitIO(implicit p: HamshotParameter) extends Bundle {
-  val headEntry      = Input(new RetireEntry)
-  val eHead1         = Input(new RetireEntry)
-  val canCommit0     = Input(Bool())
-  val canCommit1     = Input(Bool())
-  val commitCount    = Input(UInt(2.W))
-  val archPc         = Input(UInt(32.W))
-  val robCount       = Input(UInt(RobConfig.CountWidth.W))
-  val storeFault     = Input(Bool())
-  val storeFaultPage = Input(Bool())
-  val headStore      = Input(new HeadStoreView)
-  val storeRetire    = Input(Bool())
-  val csrIrq         = Input(Valid(UInt(6.W)))
+  val headEntry   = Input(new RetireEntry)
+  val eHead1      = Input(new RetireEntry)
+  val canCommit0  = Input(Bool())
+  val canCommit1  = Input(Bool())
+  val commitCount = Input(UInt(2.W))
+  val archPc      = Input(UInt(32.W))
+  val robCount    = Input(UInt(RobConfig.CountWidth.W))
+  val storeCommit = Input(new StoreCommitStatus)
+  val csrIrq      = Input(Valid(UInt(6.W)))
 
   val trap      = Output(new TrapReport)
   val effects   = Output(new CommitEffects)
@@ -48,7 +46,7 @@ class CommitUnit(implicit p: HamshotParameter) extends Module {
   private val head           = io.headEntry
   private val headValid      = head.valid
   private val headExc        = headValid && head.exc
-  private val storeFaultTrap = io.storeFault && !headExc
+  private val storeFaultTrap = io.storeCommit.fault && !headExc
   private val irqTake        =
     io.csrIrq.valid && io.robCount === 0.U && !headExc
 
@@ -64,19 +62,19 @@ class CommitUnit(implicit p: HamshotParameter) extends Module {
     trap.valid     := true.B
     trap.interrupt := false.B
     trap.cause     := Mux(
-      io.storeFaultPage,
+      io.storeCommit.faultPage,
       TrapCause.StorePageFault.U,
       TrapCause.StoreAccessFault.U,
     )
     trap.tval := Cat(
-      io.headStore.targetAddr(31, 2),
+      io.storeCommit.headStore.targetAddr(31, 2),
       Mux(
-        io.headStore.stStrb(0),
+        io.storeCommit.headStore.stStrb(0),
         0.U(2.W),
         Mux(
-          io.headStore.stStrb(1),
+          io.storeCommit.headStore.stStrb(1),
           1.U(2.W),
-          Mux(io.headStore.stStrb(2), 2.U(2.W), 3.U(2.W)),
+          Mux(io.storeCommit.headStore.stStrb(2), 2.U(2.W), 3.U(2.W)),
         ),
       ),
     )
@@ -94,7 +92,7 @@ class CommitUnit(implicit p: HamshotParameter) extends Module {
 
   private val fpCommit0     = io.canCommit0 && usesFpState(head.info)
   private val fpCommit1     = io.canCommit1 && usesFpState(io.eHead1.info)
-  private val fpStoreCommit = io.storeRetire && usesFpState(head.info)
+  private val fpStoreCommit = io.storeCommit.retire && usesFpState(head.info)
   io.effects.fpDirty := fpCommit0 || fpCommit1 || fpStoreCommit
 
   private val fpFlagsValid0 =

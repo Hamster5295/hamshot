@@ -87,18 +87,15 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   completion.io.asyncWake     := exu.io.asyncWake
   completion.io.csrWake       := systemCtrl.io.csrWake
 
-  commit.io.headEntry      := headEntry
-  commit.io.eHead1         := eHead1
-  commit.io.canCommit0     := robUnit.io.canCommit0
-  commit.io.canCommit1     := robUnit.io.canCommit1
-  commit.io.commitCount    := robUnit.io.commitCount
-  commit.io.archPc         := archPc
-  commit.io.robCount       := count
-  commit.io.storeFault     := dataAccess.io.storeFault
-  commit.io.storeFaultPage := dataAccess.io.storeFaultPage
-  commit.io.headStore      := dataAccess.io.headStore
-  commit.io.storeRetire    := dataAccess.io.storeRetire
-  commit.io.csrIrq         := systemCtrl.io.irq
+  commit.io.headEntry   := headEntry
+  commit.io.eHead1      := eHead1
+  commit.io.canCommit0  := robUnit.io.canCommit0
+  commit.io.canCommit1  := robUnit.io.canCommit1
+  commit.io.commitCount := robUnit.io.commitCount
+  commit.io.archPc      := archPc
+  commit.io.robCount    := count
+  commit.io.storeCommit := dataAccess.io.storeCommit
+  commit.io.csrIrq      := systemCtrl.io.irq
 
   // --- system control wiring ---
   systemCtrl.io.hartId           := io.hartId
@@ -150,26 +147,18 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   frontend.io.bhtUpdate       := commit.io.bhtUpdate
   frontend.io.bpuRecover      := redirect.io.bpuRecover
   // --- EXU module wiring ---
-  exu.io.issue                 := robUnit.io.issue
-  exu.io.operands              := robUnit.io.operands
-  exu.io.draining              := robUnit.io.draining
-  robUnit.io.executing         := exu.io.executing
-  robUnit.io.active            := exu.io.active
-  robUnit.io.hold              := exu.io.hold
-  robUnit.io.mulBypass         := exu.io.mulBypass
-  robUnit.io.mulWake           := exu.io.mulWake
-  exu.io.csrFrm                := systemCtrl.io.frontendCsr.frm
-  exu.io.trapValid             := commit.io.trap.valid
-  exu.io.robHead               := robUnit.io.head
-  exu.io.lsuCompBusy           := dataAccess.io.comp.valid
-  exu.io.lsuLateValid          := dataAccess.io.lateValid
-  exu.io.lsuStoreRespHandshake := dataAccess.io.storeRespHandshake
-  exu.io.lsuLoadFull           := dataAccess.io.loadFull
-  exu.io.lsuSync               := dataAccess.io.lsuSync
-  exu.io.lsuBypassHit          := dataAccess.io.bypassHit
-  exu.io.lsuBypassData         := dataAccess.io.bypassData
-  exu.io.lsuBypassEff          := dataAccess.io.bypassEff
-  exu.io.lsuBypassFunc         := dataAccess.io.bypassFunc
+  exu.io.issue         := robUnit.io.issue
+  exu.io.operands      := robUnit.io.operands
+  exu.io.draining      := robUnit.io.draining
+  robUnit.io.executing := exu.io.executing
+  robUnit.io.active    := exu.io.active
+  robUnit.io.hold      := exu.io.hold
+  robUnit.io.mulBypass := exu.io.mulBypass
+  robUnit.io.mulWake   := exu.io.mulWake
+  exu.io.csrFrm        := systemCtrl.io.frontendCsr.frm
+  exu.io.trapValid     := commit.io.trap.valid
+  exu.io.robHead       := robUnit.io.head
+  exu.io.lsuFeedback   := dataAccess.io.lsuFeedback
   // --- ROB module wiring ---
   robUnit.io.alloc(0).valid := frontend.io.disp1
   robUnit.io.alloc(1).valid := frontend.io.disp2
@@ -182,7 +171,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.directWake     := completion.io.directWake
   robUnit.io.trapRedirect   := systemCtrl.io.trapRedirect
   robUnit.io.branchFlush    := redirect.io.branchFlushQ
-  robUnit.io.storeRetire    := dataAccess.io.storeRetire
+  robUnit.io.storeRetire    := dataAccess.io.storeCommit.retire
 
   // --- data access unit wiring ---
   dataAccess.io.dmem <> mmu.io.dmem
@@ -199,12 +188,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   dataAccess.io.branchFlush    := exu.io.branchFlush
   dataAccess.io.branchFlushQ   := redirect.io.branchFlushQ
   dataAccess.io.trapValid      := commit.io.trap.valid
-  dataAccess.io.reqValid       := exu.io.lsuReqValid
-  dataAccess.io.reqIdx         := exu.io.lsuReqIdx
-  dataAccess.io.reqEntry       := exu.io.lsuReqEntry
-  dataAccess.io.fastValid      := exu.io.fastReqValid
-  dataAccess.io.fastIdx        := exu.io.fastReqIdx
-  dataAccess.io.fastEntry      := exu.io.fastReqEntry
+  dataAccess.io.req            := exu.io.lsuReq
+  dataAccess.io.fastReq        := exu.io.fastReq
 
   if (p.Sim) {
     val simMon = Module(new SimMonitor)
@@ -213,7 +198,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     simMon.io.canCommit1      := robUnit.io.canCommit1
     simMon.io.headEntry       := headEntry
     simMon.io.eHead1          := eHead1
-    simMon.io.headStore       := dataAccess.io.headStore
+    simMon.io.storeCommit     := dataAccess.io.storeCommit
     simMon.io.archPc          := archPc
     simMon.io.intRegs         := robUnit.io.intRegs
     simMon.io.fpRegs          := robUnit.io.fpRegs

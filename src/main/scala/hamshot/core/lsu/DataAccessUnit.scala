@@ -27,30 +27,16 @@ class DataAccessUnitIO(implicit p: HamshotParameter) extends Bundle {
   val branchFlushQ = Input(Valid(new BranchFlushPayload))
   val trapValid    = Input(Bool())
 
-  val reqValid  = Input(Bool())
-  val reqIdx    = Input(UInt(RobConfig.IdxWidth.W))
-  val reqEntry  = Input(new LsuReq)
-  val fastValid = Input(Bool())
-  val fastIdx   = Input(UInt(RobConfig.IdxWidth.W))
-  val fastEntry = Input(new LsuReq)
+  val req     = Input(Valid(new LsuIssueReq))
+  val fastReq = Input(Valid(new LsuIssueReq))
 
-  val comp               = Output(new Completion)
-  val storeRetire        = Output(Bool())
-  val storeFault         = Output(Bool())
-  val storeFaultPage     = Output(Bool())
-  val headStore          = Output(new HeadStoreView)
-  val memBusy            = Output(Bool())
-  val loadFull           = Output(Bool())
-  val lateValid          = Output(Bool())
-  val storeRespHandshake = Output(Bool())
-  val lsuSync            = Output(new LsuSync)
-  val bypassHit          = Output(Bool())
-  val bypassData         = Output(UInt(32.W))
-  val bypassEff          = Output(UInt(32.W))
-  val bypassFunc         = Output(UInt(3.W))
-  val storeSpace         = Output(UInt(3.W))
-  val atomicComp         = Output(new Completion)
-  val atomicReadSel2     = Output(Bool())
+  val comp           = Output(new Completion)
+  val lsuFeedback    = Output(new LsuFeedback)
+  val storeCommit    = Output(new StoreCommitStatus)
+  val memBusy        = Output(Bool())
+  val storeSpace     = Output(UInt(3.W))
+  val atomicComp     = Output(new Completion)
+  val atomicReadSel2 = Output(Bool())
 }
 
 /** LSU, serialized atomic engine and ordered data-port router. */
@@ -68,12 +54,8 @@ class DataAccessUnit(implicit p: HamshotParameter) extends Module {
   lsu.io.head        := io.head
   lsu.io.branchFlush := io.branchFlushQ
   lsu.io.trapValid   := io.trapValid
-  lsu.io.reqValid    := io.reqValid
-  lsu.io.reqIdx      := io.reqIdx
-  lsu.io.reqEntry    := io.reqEntry
-  lsu.io.fastValid   := io.fastValid
-  lsu.io.fastIdx     := io.fastIdx
-  lsu.io.fastEntry   := io.fastEntry
+  lsu.io.req         := io.req
+  lsu.io.fastReq     := io.fastReq
 
   for (i <- 0 until 2) {
     lsu.io.allocStore(i) :=
@@ -109,21 +91,22 @@ class DataAccessUnit(implicit p: HamshotParameter) extends Module {
   atomic.io.dmem.resp.valid := atomicBus && io.dmem.resp.valid
   atomic.io.dmem.resp.bits  := io.dmem.resp.bits
 
-  io.comp               := lsu.io.comp
-  io.storeRetire        := lsu.io.storeRetire
-  io.storeFault         := lsu.io.storeFault
-  io.storeFaultPage     := lsu.io.storeFaultPage
-  io.headStore          := lsu.io.headStore
-  io.memBusy            := lsu.io.memBusy
-  io.loadFull           := lsu.io.loadFull
-  io.lateValid          := lsu.io.lateValid
-  io.storeRespHandshake := lsu.io.storeRespHandshake
-  io.lsuSync            := lsu.io.sync
-  io.bypassHit          := lsu.io.bypassHit
-  io.bypassData         := lsu.io.bypassData
-  io.bypassEff          := lsu.io.bypassEff
-  io.bypassFunc         := lsu.io.bypassFunc
-  io.storeSpace         := lsu.io.storeSpace
-  io.atomicComp         := atomic.io.comp
-  io.atomicReadSel2     := atomic.io.readSel2
+  io.comp                           := lsu.io.comp
+  io.lsuFeedback.compBusy           := lsu.io.comp.valid
+  io.lsuFeedback.lateValid          := lsu.io.lateValid
+  io.lsuFeedback.storeRespHandshake := lsu.io.storeRespHandshake
+  io.lsuFeedback.loadFull           := lsu.io.loadFull
+  io.lsuFeedback.sync               := lsu.io.sync
+  io.lsuFeedback.bypass.hit         := lsu.io.bypassHit
+  io.lsuFeedback.bypass.data        := lsu.io.bypassData
+  io.lsuFeedback.bypass.eff         := lsu.io.bypassEff
+  io.lsuFeedback.bypass.func        := lsu.io.bypassFunc
+  io.storeCommit.retire             := lsu.io.storeRetire
+  io.storeCommit.fault              := lsu.io.storeFault
+  io.storeCommit.faultPage          := lsu.io.storeFaultPage
+  io.storeCommit.headStore          := lsu.io.headStore
+  io.memBusy                        := lsu.io.memBusy
+  io.storeSpace                     := lsu.io.storeSpace
+  io.atomicComp                     := atomic.io.comp
+  io.atomicReadSel2                 := atomic.io.readSel2
 }

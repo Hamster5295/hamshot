@@ -28,6 +28,34 @@ class LsuReq(implicit p: HamshotParameter) extends Bundle {
   val pd           = UInt(p.PhysWidth.W)
 }
 
+class LsuIssueReq(implicit p: HamshotParameter) extends Bundle {
+  val idx   = UInt(RobConfig.IdxWidth.W)
+  val entry = new LsuReq
+}
+
+class LsuBypassInfo extends Bundle {
+  val hit  = Bool()
+  val data = UInt(32.W)
+  val eff  = UInt(32.W)
+  val func = UInt(3.W)
+}
+
+class LsuFeedback extends Bundle {
+  val compBusy           = Bool()
+  val lateValid          = Bool()
+  val storeRespHandshake = Bool()
+  val loadFull           = Bool()
+  val sync               = new LsuSync
+  val bypass             = new LsuBypassInfo
+}
+
+class StoreCommitStatus extends Bundle {
+  val retire    = Bool()
+  val fault     = Bool()
+  val faultPage = Bool()
+  val headStore = new HeadStoreView
+}
+
 class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
   val idx     = UInt(RobConfig.IdxWidth.W)
   val eff     = UInt(32.W)
@@ -48,14 +76,8 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val head       = Input(UInt(RobConfig.IdxWidth.W))
   val headStore  = Output(new HeadStoreView)
 
-  val reqValid = Input(Bool())
-  val reqIdx   = Input(UInt(RobConfig.IdxWidth.W))
-  val reqEntry = Input(new LsuReq)
-
-  // Direct EX-cycle load request for the idle-port fast path.
-  val fastValid = Input(Bool())
-  val fastIdx   = Input(UInt(RobConfig.IdxWidth.W))
-  val fastEntry = Input(new LsuReq)
+  val req     = Input(Valid(new LsuIssueReq))
+  val fastReq = Input(Valid(new LsuIssueReq))
 
   val trapValid   = Input(Bool())
   val branchFlush = Input(Valid(new BranchFlushPayload))
@@ -115,7 +137,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val memKilled = RegInit(false.B)
   val branchAge = io.branchFlush.bits.idx - io.head
 
-  val e0 = io.reqEntry
+  val e0 = io.req.bits.entry
 
   val sq = Module(new StoreQueue)
   LsuUtils.connectStoreQueue(sq, io)
@@ -125,9 +147,10 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   // Loads and stores share lane selection; funct3(2) only controls extension.
   val (aligned, byteMask) = LsuUtils.alignInfo(e0.funct3, effAddr)
   // Direct EX-cycle load fast path alignment and word address.
-  val fastEffAddr = io.fastEntry.effAddr
+  val fastEffAddr = io.fastReq.bits.entry.effAddr
   val fastWord    = Cat(fastEffAddr(31, 2), 0.U(2.W))
-  val fastAligned = LsuUtils.isAligned(io.fastEntry.funct3, fastEffAddr)
+  val fastAligned =
+    LsuUtils.isAligned(io.fastReq.bits.entry.funct3, fastEffAddr)
 
   val storeData = LsuUtils.storeData(e0.storeDataRaw, effAddr)
 
@@ -138,12 +161,12 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   // The EX-cycle fast load is replayed by the AGU stage only to provide its
   // store-forwarding snapshot to the response path, so suppress duplicate
   // queue/bypass/memory side effects on that replay cycle.
-  val aguIsFast = fastDup && io.reqValid && io.reqEntry.load
+  val aguIsFast = fastDup && io.req.valid && io.req.bits.entry.load
   // Loads may pass unresolved control flow; a redirect marks younger
   // queued or in-flight loads killed and suppresses their completion.
-  val reqValid = io.reqValid && !aguIsFast
+  val reqValid = io.req.valid && !aguIsFast
   if (p.Sim) when(io.branchFlush.valid && reqValid) {
-    assert((io.reqIdx - io.head) < (io.branchFlush.bits.idx - io.head))
+    assert((io.req.bits.idx - io.head) < (io.branchFlush.bits.idx - io.head))
   }
   val isLoad         = e0.load
   val isStore        = e0.store
@@ -178,11 +201,12 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
     headStoreReady && memState === sIdle && !io.trapValid &&
       !io.branchFlush.valid
 
-  val fastStart = io.fastValid && io.fastEntry.load && fastAligned &&
+  val fastStart = io.fastReq.valid && io.fastReq.bits.entry.load &&
+    fastAligned &&
     memState === sIdle && !storeCommitStart && lqEmpty &&
     !io.trapValid && !io.branchFlush.valid &&
-    !(io.reqValid && io.reqEntry.load) &&
-    !(io.reqValid && io.reqEntry.store && !aligned)
+    !(io.req.valid && io.req.bits.entry.load) &&
+    !(io.req.valid && io.req.bits.entry.store && !aligned)
 
   val respDone    = io.dmem.resp.fire
   val qHead       = lqEntries(lqHead)
@@ -213,7 +237,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val lqSkipPush = loadStart && (loadBypassStart || idleDirectLoadReq)
 
   val lqPushEntry = Wire(new LoadQueueEntry)
-  lqPushEntry.idx     := io.reqIdx
+  lqPushEntry.idx     := io.req.bits.idx
   lqPushEntry.eff     := effAddr
   lqPushEntry.fwdData := fwdData
   lqPushEntry.fwdMask := fwdMask
@@ -352,7 +376,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
     }
   }
   when(captureActiveLoad) {
-    memIdx     := io.reqIdx
+    memIdx     := io.req.bits.idx
     memPd      := e0.pd
     memEffAddr := effAddr
     memFunct3  := e0.funct3
@@ -361,10 +385,10 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
     memFwdMask := fwdMask
   }
   when(fastStart) {
-    memIdx     := io.fastIdx
-    memPd      := io.fastEntry.pd
+    memIdx     := io.fastReq.bits.idx
+    memPd      := io.fastReq.bits.entry.pd
     memEffAddr := fastEffAddr
-    memFunct3  := io.fastEntry.funct3
+    memFunct3  := io.fastReq.bits.entry.funct3
     reqAddrReg := fastWord
     memFwdData := 0.U
     memFwdMask := 0.U
@@ -413,7 +437,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
       lqKilled(lqSkipSlot) := true.B
     }
     when(lqWriteTail) {
-      lqIdx(lqTail)    := io.reqIdx
+      lqIdx(lqTail)    := io.req.bits.idx
       lqKilled(lqTail) := false.B
     }
     lqSkipValid := lqSkipPush

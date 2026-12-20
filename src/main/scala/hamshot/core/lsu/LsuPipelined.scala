@@ -64,14 +64,15 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   private val sq = Module(new StoreQueue)
   LsuUtils.connectStoreQueue(sq, io)
 
-  private val e0                  = io.reqEntry
+  private val e0                  = io.req.bits.entry
   private val effAddr             = e0.effAddr
   private val wordAddr            = Cat(effAddr(31, 2), 0.U(2.W))
   private val (aligned, byteMask) = LsuUtils.alignInfo(e0.funct3, effAddr)
 
-  private val fastEffAddr = io.fastEntry.effAddr
+  private val fastEffAddr = io.fastReq.bits.entry.effAddr
   private val fastWord    = Cat(fastEffAddr(31, 2), 0.U(2.W))
-  private val fastAligned = LsuUtils.isAligned(io.fastEntry.funct3, fastEffAddr)
+  private val fastAligned =
+    LsuUtils.isAligned(io.fastReq.bits.entry.funct3, fastEffAddr)
 
   private val storeData = LsuUtils.storeData(e0.storeDataRaw, effAddr)
 
@@ -81,11 +82,11 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
 
   // The AGU replay of an EX-cycle fast load only supplies its store-forwarding
   // snapshot to the already-issued metadata entry.
-  private val aguIsFast = fastReplayPending && io.reqValid &&
-    io.reqEntry.load
-  private val reqValid = io.reqValid && !aguIsFast
+  private val aguIsFast = fastReplayPending && io.req.valid &&
+    io.req.bits.entry.load
+  private val reqValid = io.req.valid && !aguIsFast
   if (p.Sim) when(io.branchFlush.valid && reqValid) {
-    assert((io.reqIdx - io.head) < (io.branchFlush.bits.idx - io.head))
+    assert((io.req.bits.idx - io.head) < (io.branchFlush.bits.idx - io.head))
   }
 
   private val isLoad         = e0.load
@@ -94,7 +95,8 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   private val loadMisal      = reqValid && isLoad && !aligned
   private val loadFwdCovered = (fwdMask & byteMask) === byteMask
   private val newLoadKilled  =
-    io.branchFlush.valid && LsuUtils.youngerThan(io.reqIdx, io.head, branchAge)
+    io.branchFlush.valid &&
+      LsuUtils.youngerThan(io.req.bits.idx, io.head, branchAge)
   private val loadBypassStart = loadStart && loadFwdCovered
   private val loadNeedMemory  =
     loadStart && !loadFwdCovered && !newLoadKilled
@@ -116,11 +118,11 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   private val storeCommitStart = io.headStore.ready && !storeInFlight &&
     !draining && !io.trapValid && !io.branchFlush.valid && !metaFull
 
-  private val fastStart = io.fastValid && io.fastEntry.load &&
+  private val fastStart = io.fastReq.valid && io.fastReq.bits.entry.load &&
     fastAligned && lqEmpty && !storeCommitStart && !draining &&
     !io.trapValid && !io.branchFlush.valid && !metaFull &&
-    !(io.reqValid && io.reqEntry.load && !aguIsFast) &&
-    !(io.reqValid && io.reqEntry.store && !aligned)
+    !(io.req.valid && io.req.bits.entry.load && !aguIsFast) &&
+    !(io.req.valid && io.req.bits.entry.store && !aligned)
 
   private val lqHeadIssueValid = !lqEmpty && !qHeadKilled &&
     !io.trapValid && !draining
@@ -166,14 +168,18 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   pushMeta.idx     := Mux(
     selStore,
     io.head,
-    Mux(selFast, io.fastIdx, Mux(selQueued, qHead.idx, io.reqIdx)),
+    Mux(
+      selFast,
+      io.fastReq.bits.idx,
+      Mux(selQueued, qHead.idx, io.req.bits.idx),
+    ),
   )
   pushMeta.pd := Mux(
     selStore,
     0.U,
     Mux(
       selFast,
-      io.fastEntry.pd,
+      io.fastReq.bits.entry.pd,
       Mux(selQueued, qHead.pd, e0.pd),
     ),
   )
@@ -191,7 +197,7 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
     0.U,
     Mux(
       selFast,
-      io.fastEntry.funct3,
+      io.fastReq.bits.entry.funct3,
       Mux(selQueued, qHead.funct3, e0.funct3),
     ),
   )
@@ -212,7 +218,7 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
     !io.trapValid
   private val lqPop       = (selQueued && reqFire) || lqDropHead
   private val lqPushEntry = Wire(new LoadQueueEntry)
-  lqPushEntry.idx     := io.reqIdx
+  lqPushEntry.idx     := io.req.bits.idx
   lqPushEntry.eff     := effAddr
   lqPushEntry.fwdData := fwdData
   lqPushEntry.fwdMask := fwdMask
@@ -325,7 +331,7 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
       }
     }
     when(lqPush) {
-      lqIdx(lqTail)    := io.reqIdx
+      lqIdx(lqTail)    := io.req.bits.idx
       lqKilled(lqTail) := false.B
     }
     when(lqPop) {
@@ -353,7 +359,7 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
     val killNow = io.branchFlush.valid && !src.isStore &&
       LsuUtils.youngerThan(src.idx, io.head, branchAge)
     val fwdUpdate = aguIsFast && !src.isStore &&
-      src.idx === io.reqIdx
+      src.idx === io.req.bits.idx
     metaNext(i)         := src
     metaNext(i).killed  := src.killed || killNow
     metaNext(i).fwdData := Mux(fwdUpdate, fwdData, src.fwdData)

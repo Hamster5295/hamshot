@@ -8,7 +8,7 @@ import hamshot.SimPort
 import hamshot.cache.CacheStats
 import hamshot.core.BranchFlushPayload
 import hamshot.core.CsrState
-import hamshot.core.rob.HeadStoreView
+import hamshot.core.lsu.StoreCommitStatus
 import hamshot.core.rob.RetireEntry
 import hamshot.isa.OpClass
 
@@ -17,11 +17,11 @@ class SimMonitorIO(implicit p: HamshotParameter) extends Bundle {
 
   val trap = Input(new TrapReport)
 
-  val canCommit0 = Input(Bool())
-  val canCommit1 = Input(Bool())
-  val headEntry  = Input(new RetireEntry)
-  val eHead1     = Input(new RetireEntry)
-  val headStore  = Input(new HeadStoreView)
+  val canCommit0  = Input(Bool())
+  val canCommit1  = Input(Bool())
+  val headEntry   = Input(new RetireEntry)
+  val eHead1      = Input(new RetireEntry)
+  val storeCommit = Input(new StoreCommitStatus)
 
   val archPc  = Input(UInt(32.W))
   val intRegs = Input(Vec(32, UInt(32.W)))
@@ -74,9 +74,9 @@ class SimMonitor(implicit p: HamshotParameter) extends Module {
       trace.inst  := head.inst
       when(head.info.opClass === OpClass.store) {
         trace.store     := true.B
-        trace.storeAddr := io.headStore.targetAddr
-        trace.storeData := io.headStore.result
-        trace.storeStrb := io.headStore.stStrb
+        trace.storeAddr := io.storeCommit.headStore.targetAddr
+        trace.storeData := io.storeCommit.headStore.result
+        trace.storeStrb := io.storeCommit.headStore.stStrb
       }.otherwise {
         trace.regWrite := head.info.writeRd && head.info.rd =/= 0.U
         trace.rd       := head.info.rd

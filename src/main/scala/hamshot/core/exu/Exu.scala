@@ -6,6 +6,8 @@ import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.core.BranchFlushPayload
 import hamshot.core.frontend.BpuUpdate
+import hamshot.core.lsu.LsuFeedback
+import hamshot.core.lsu.LsuIssueReq
 import hamshot.core.lsu.LsuReq
 import hamshot.core.lsu.LsuSync
 import hamshot.core.lsu.LsuUtils
@@ -30,16 +32,7 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val csrFrm      = Input(UInt(3.W))
   val trapValid   = Input(Bool())
   val robHead     = Input(UInt(RobConfig.IdxWidth.W))
-  val lsuCompBusy = Input(Bool())
-
-  val lsuLateValid          = Input(Bool())
-  val lsuStoreRespHandshake = Input(Bool())
-  val lsuLoadFull           = Input(Bool())
-  val lsuSync               = Input(new LsuSync)
-  val lsuBypassHit          = Input(Bool())
-  val lsuBypassData         = Input(UInt(32.W))
-  val lsuBypassEff          = Input(UInt(32.W))
-  val lsuBypassFunc         = Input(UInt(3.W))
+  val lsuFeedback = Input(new LsuFeedback)
 
   val comp       = Output(Vec(2, new Completion))
   val mulComp    = Output(Valid(new Completion))
@@ -50,12 +43,8 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val branchFlush = Output(Valid(new BranchFlushPayload))
   val bpuUpdate   = Output(Valid(new BpuUpdate))
 
-  val lsuReqValid  = Output(Bool())
-  val lsuReqIdx    = Output(UInt(RobConfig.IdxWidth.W))
-  val lsuReqEntry  = Output(new LsuReq)
-  val fastReqValid = Output(Bool())
-  val fastReqIdx   = Output(UInt(RobConfig.IdxWidth.W))
-  val fastReqEntry = Output(new LsuReq)
+  val lsuReq  = Output(Valid(new LsuIssueReq))
+  val fastReq = Output(Valid(new LsuIssueReq))
 
   val asyncWake       = Output(Valid(UInt(p.PhysWidth.W)))
   val issueCount      = Output(UInt(2.W))
@@ -123,7 +112,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mulS1B      = RegInit(0.U(32.W))
   val mulS1Op     = RegInit(0.U(3.W))
   val mulHead     = mulPending(0)
-  val mulComplete = mulHead.valid && !io.lsuCompBusy
+  val mulComplete = mulHead.valid && !io.lsuFeedback.compBusy
   // Reserve space using only the registered queue occupancy. Letting the
   // current LSU completion combinationally free a slot would feed the L1D
   // response state into execute-stage hold and the next memory request.
@@ -234,10 +223,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
   // cause an unnecessary conservative stall when its resource is full.
   val stage0IsLoad     = activeValid(0) && tok0.load
   val stage1IsLoad     = activeValid(1) && tok1.load
-  val stageLoadBlocked = (stage0IsLoad || stage1IsLoad) && io.lsuLoadFull
-  val aguBlocked       = aguValid && aguReq.load && io.lsuLoadFull
-  val mulStall         = activeValid(0) && tok0.mul && !mulSpace
-  val slowBlocked      = activeValid(0) && (tok0.div || tok0.fp) &&
+  val stageLoadBlocked =
+    (stage0IsLoad || stage1IsLoad) && io.lsuFeedback.loadFull
+  val aguBlocked  = aguValid && aguReq.load && io.lsuFeedback.loadFull
+  val mulStall    = activeValid(0) && tok0.mul && !mulSpace
+  val slowBlocked = activeValid(0) && (tok0.div || tok0.fp) &&
     (mduState =/= sMduIdle || fpuState =/= sFpuIdle)
   val stageHold =
     stageLoadBlocked || aguBlocked || asyncResp || drain || mulStall ||
@@ -348,12 +338,12 @@ class Exu(implicit p: HamshotParameter) extends Module {
   activeLsuReq.pd           := activeMemPd
 
   val captureMem = activeMem
-  io.lsuReqValid  := aguValid && !aguBlocked
-  io.lsuReqIdx    := aguIdx
-  io.lsuReqEntry  := aguReq
-  io.fastReqValid := activeMem && activeLsuReq.load
-  io.fastReqIdx   := activeMemIdx
-  io.fastReqEntry := activeLsuReq
+  io.lsuReq.valid       := aguValid && !aguBlocked
+  io.lsuReq.bits.idx    := aguIdx
+  io.lsuReq.bits.entry  := aguReq
+  io.fastReq.valid      := activeMem && activeLsuReq.load
+  io.fastReq.bits.idx   := activeMemIdx
+  io.fastReq.bits.entry := activeLsuReq
 
   when(fast0Valid) {
     comp(0).valid      := true.B
@@ -387,8 +377,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   comp(0).result := Mux(asyncResp, asyncResult, result0)
   comp(1).result := result1
 
-  val loadBypassFire = io.lsuBypassHit && !io.trapValid
-  val syncFire       = io.lsuSync.valid && !io.trapValid
+  val loadBypassFire = io.lsuFeedback.bypass.hit && !io.trapValid
+  val syncFire       = io.lsuFeedback.sync.valid && !io.trapValid
   if (p.Sim) assert(!(loadBypassFire && syncFire))
   val bypassIdxNext = aguIdx
   val bypassPdNext  = aguReq.pd
@@ -526,7 +516,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.issue1          := io.issue(1).valid
   io.stallStageLoad  := stageLoadBlocked
   io.stallStageAsync := asyncResp
-  io.stallStageStore := io.lsuStoreRespHandshake
+  io.stallStageStore := io.lsuFeedback.storeRespHandshake
 
   when(io.trapValid) {
     aguValid := false.B
@@ -545,15 +535,16 @@ class Exu(implicit p: HamshotParameter) extends Module {
     mulS1V                        := false.B
     for (q <- mulPending) q.valid := false.B
   }.otherwise {
-    bypassV     := loadBypassFire || syncFire
-    bypassIdx   := bypassIdxNext
-    bypassPd    := Mux(syncFire, 0.U, bypassPdNext)
-    bypassRaw   := Mux(loadBypassFire, io.lsuBypassData, io.lsuSync.tval)
-    bypassEff   := io.lsuBypassEff
-    bypassFunc  := io.lsuBypassFunc
+    bypassV   := loadBypassFire || syncFire
+    bypassIdx := bypassIdxNext
+    bypassPd  := Mux(syncFire, 0.U, bypassPdNext)
+    bypassRaw :=
+      Mux(loadBypassFire, io.lsuFeedback.bypass.data, io.lsuFeedback.sync.tval)
+    bypassEff   := io.lsuFeedback.bypass.eff
+    bypassFunc  := io.lsuFeedback.bypass.func
     bypassSync  := syncFire
-    bypassExc   := syncFire && io.lsuSync.exc
-    bypassCause := io.lsuSync.cause
+    bypassExc   := syncFire && io.lsuFeedback.sync.exc
+    bypassCause := io.lsuFeedback.sync.cause
     mulS1V      := captureMul
     when(captureMul) {
       mulS1Idx := issIdx0
