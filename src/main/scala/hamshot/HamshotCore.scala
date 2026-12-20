@@ -7,7 +7,10 @@ import hamshot.cache.CacheStats
 import hamshot.core.CsrAddr
 import hamshot.core.CsrFile
 import hamshot.core.InterruptInputs
+import hamshot.core.control.CommitUnit
+import hamshot.core.control.CompletionUnit
 import hamshot.core.control.RedirectUnit
+import hamshot.core.control.SerialExec0
 import hamshot.core.control.SimMonitor
 import hamshot.core.exu.Exu
 import hamshot.core.frontend.BpuBhtUpdate
@@ -79,8 +82,10 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   } else {
     Module(new Lsu)
   }
-  val atomic   = Module(new AtomicUnit)
-  val redirect = Module(new RedirectUnit)
+  val atomic     = Module(new AtomicUnit)
+  val redirect   = Module(new RedirectUnit)
+  val completion = Module(new CompletionUnit)
+  val commit     = Module(new CommitUnit)
 
   val head   = robUnit.io.head
   val tail   = robUnit.io.tail
@@ -89,51 +94,21 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val serializeActive = robUnit.io.serializeActive
 
-  val comp       = Wire(Vec(4, new Completion))
   val sysExcComp = WireDefault(0.U.asTypeOf(new Completion))
   val csrComp    = WireDefault(0.U.asTypeOf(new Completion))
   val atomicComp = WireDefault(0.U.asTypeOf(new Completion))
-  comp(0) := exu.io.comp(0)
-  comp(1) := exu.io.comp(1)
-  val comp2Sources = VecInit(
-    csrComp,
-    sysExcComp,
-    atomicComp,
-    lsu.io.comp,
-    exu.io.mulComp.bits,
-  )
-  val comp2Sel = VecInit(comp2Sources.map(_.valid))
-  if (p.Sim) assert(PopCount(comp2Sel) <= 1.U)
-  comp(2) := Mux1H(comp2Sel, comp2Sources)
-  comp(3) := exu.io.bypassComp
-  // Only load and multiply completions can wake a younger instruction in the
-  // issue queue; serial CSR/system/atomic completions never share the window
-  // with a younger waiter and stay off the wake/issue timing cone.
-  val wakeComp2Cand = VecInit(lsu.io.comp, exu.io.mulComp.bits)
-  val wakeComp2Ok   = VecInit(wakeComp2Cand.map(c =>
-    c.valid && !c.exc && c.pd.orR,
-  ))
-  val wakeComp2 = WireDefault(0.U.asTypeOf(Valid(UInt(p.PhysWidth.W))))
-  wakeComp2.valid := wakeComp2Ok.asUInt.orR
-  wakeComp2.bits  := Mux1H(wakeComp2Ok, wakeComp2Cand.map(_.pd))
-  val wakeSerialCand = VecInit(csrComp, sysExcComp, atomicComp)
-  val wakeSerialOk   = VecInit(wakeSerialCand.map(c =>
-    c.valid && !c.exc && c.pd.orR,
-  ))
-  val wakeSerial = WireDefault(0.U.asTypeOf(Valid(UInt(p.PhysWidth.W))))
-  wakeSerial.valid := wakeSerialOk.asUInt.orR
-  wakeSerial.bits  := Mux1H(wakeSerialOk, wakeSerialCand.map(_.pd))
 
   val branchFlush       = exu.io.branchFlush
   val branchFlushIdx    = exu.io.branchFlushIdx
   val branchFlushTarget = exu.io.branchFlushTarget
 
-  val trapValid     = WireDefault(false.B)
-  val trapInterrupt = WireDefault(false.B)
-  val trapCause     = WireDefault(0.U(6.W))
-  val trapTval      = WireDefault(0.U(32.W))
-  val trapEpc       = WireDefault(0.U(32.W))
-  val trapInst      = WireDefault(0.U(32.W))
+  val trap          = commit.io.trap
+  val trapValid     = trap.valid
+  val trapInterrupt = trap.interrupt
+  val trapCause     = trap.cause
+  val trapTval      = trap.tval
+  val trapEpc       = trap.epc
+  val trapInst      = trap.inst
 
   val csrPending       = RegInit(false.B)
   val csrPendingIdx    = RegInit(0.U(RobConfig.IdxWidth.W))
@@ -382,21 +357,17 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     sysExcComp.tval   := headEntry.targetAddr
     sysExcComp.nextPc := headEntry.pc + headEntry.len
   }
+  val serialExec0 = WireDefault(0.U.asTypeOf(new SerialExec0))
+  serialExec0.valid  := xretNow || sysNopNow
+  serialExec0.taken  := xretNow
+  serialExec0.idx    := head
+  serialExec0.nextPc := Mux(
+    xretNow,
+    Mux(mretNow, csr.io.mretPc, csr.io.sretPc),
+    headEntry.pc + headEntry.len,
+  )
   when(xretNow) {
-    comp(0).valid      := true.B
-    comp(0).taken      := true.B
-    comp(0).idx        := head
-    comp(0).pd         := 0.U
-    comp(0).nextPc     := Mux(mretNow, csr.io.mretPc, csr.io.sretPc)
-    comp(0).predTarget := false.B
-    mretExec           := true.B
-  }
-  when(sysNopNow) {
-    comp(0).valid      := true.B
-    comp(0).idx        := head
-    comp(0).pd         := 0.U
-    comp(0).nextPc     := headEntry.pc + headEntry.len
-    comp(0).predTarget := false.B
+    mretExec := true.B
   }
 
   csr.io.write.valid     := csrDeliver && csrPendingWrite && !trapValid
@@ -420,92 +391,43 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   csr.io.interrupts.external           := io.interrupts.external
   csr.io.interrupts.supervisorExternal := io.interrupts.supervisorExternal
 
-  // --- commit and trap combinational logic ---
-  val headValid = headEntry.valid
-  val headExc   = headValid && headEntry.exc
-
-  val storeFaultTrap = lsu.io.storeFault && !headExc
-  val irqTake        =
-    csr.io.irq.valid && count === 0.U && !headExc
-
-  when(headExc) {
-    trapValid     := true.B
-    trapInterrupt := false.B
-    trapCause     := headEntry.cause
-    trapTval      := headEntry.result
-    trapEpc       := headEntry.pc
-    trapInst      := headEntry.inst
-  }.elsewhen(storeFaultTrap) {
-    val st = lsu.io.headStore
-    trapValid     := true.B
-    trapInterrupt := false.B
-    trapCause     := Mux(
-      lsu.io.storeFaultPage,
-      TrapCause.StorePageFault.U,
-      TrapCause.StoreAccessFault.U,
-    )
-    trapTval := Cat(
-      st.targetAddr(31, 2),
-      Mux(
-        st.stStrb(0),
-        0.U(2.W),
-        Mux(st.stStrb(1), 1.U(2.W), Mux(st.stStrb(2), 2.U(2.W), 3.U(2.W))),
-      ),
-    )
-    trapEpc  := headEntry.pc
-    trapInst := headEntry.inst
-  }.elsewhen(irqTake) {
-    trapValid     := true.B
-    trapInterrupt := true.B
-    trapCause     := csr.io.irq.bits
-    trapTval      := 0.U
-    trapEpc       := archPc
-    trapInst      := 0.U
-  }
-
   csr.io.trap.valid          := trapValid
   csr.io.trap.bits.interrupt := trapInterrupt
   csr.io.trap.bits.cause     := trapCause
   csr.io.trap.bits.tval      := trapTval
   csr.io.trap.bits.pc        := trapEpc
 
-  val canCommit0  = robUnit.io.canCommit0
-  val canCommit1  = robUnit.io.canCommit1
-  val commitCount = robUnit.io.commitCount
-
   val storeRetire = lsu.io.storeRetire
+  csr.io.instRetire := commit.io.instRetire
+  csr.io.fpDirty    := commit.io.fpDirty
+  csr.io.fpFlags    := commit.io.fpFlags
 
-  csr.io.instRetire := commitCount
+  // --- completion and commit wiring ---
+  completion.io.exuComp       := exu.io.comp
+  completion.io.exuBypassComp := exu.io.bypassComp
+  completion.io.exuMulComp    := exu.io.mulComp
+  completion.io.lsuComp       := lsu.io.comp
+  completion.io.atomicComp    := atomicComp
+  completion.io.csrComp       := csrComp
+  completion.io.sysExcComp    := sysExcComp
+  completion.io.serialExec0   := serialExec0
+  completion.io.asyncResp     := exu.io.asyncResp
+  completion.io.asyncPd       := exu.io.asyncPd
+  completion.io.csrDeliver    := csrDeliver
+  completion.io.csrPendingPd  := csrPendingPd
 
-  val fpCommit0     = canCommit0 && usesFpState(headEntry.info)
-  val fpCommit1     = canCommit1 && usesFpState(eHead1.info)
-  val fpStoreCommit = storeRetire && usesFpState(headEntry.info)
-  csr.io.fpDirty := fpCommit0 || fpCommit1 || fpStoreCommit
-  val fpFlagsValid0 = canCommit0 && headEntry.info.opClass === OpClass.fp
-  val fpFlagsValid1 = canCommit1 && eHead1.info.opClass === OpClass.fp
-  csr.io.fpFlags.valid := fpFlagsValid0 || fpFlagsValid1
-  csr.io.fpFlags.bits  :=
-    Mux(fpFlagsValid0, headEntry.fflags, 0.U(5.W)) |
-      Mux(fpFlagsValid1, eHead1.fflags, 0.U(5.W))
-
-  def commitBhtUpdate(
-      e:     RetireEntry,
-      valid: Bool,
-  ): Valid[BpuBhtUpdate] = {
-    val out      = WireDefault(0.U.asTypeOf(Valid(new BpuBhtUpdate)))
-    val isBranch = e.info.opClass === OpClass.branch
-    val isCtrl   = isCtrlClass(e.info.opClass)
-    out.valid         := valid && e.valid && isCtrl && !e.exc
-    out.bits.isBranch := isBranch
-    out.bits.taken    := e.taken
-    out.bits.bhtIndex := e.predBhtIndex
-    out.bits.pc       := e.pc
-    out
-  }
-
-  val bhtUpdate = Wire(Vec(2, Valid(new BpuBhtUpdate)))
-  bhtUpdate(0) := commitBhtUpdate(headEntry, canCommit0)
-  bhtUpdate(1) := commitBhtUpdate(eHead1, canCommit1)
+  commit.io.headEntry      := headEntry
+  commit.io.eHead1         := eHead1
+  commit.io.canCommit0     := robUnit.io.canCommit0
+  commit.io.canCommit1     := robUnit.io.canCommit1
+  commit.io.commitCount    := robUnit.io.commitCount
+  commit.io.archPc         := archPc
+  commit.io.robCount       := count
+  commit.io.storeFault     := lsu.io.storeFault
+  commit.io.storeFaultPage := lsu.io.storeFaultPage
+  commit.io.headStore      := lsu.io.headStore
+  commit.io.storeRetire    := storeRetire
+  commit.io.csrIrq         := csr.io.irq
 
   // --- redirect pipeline wiring ---
   redirect.io.branchFlush         := branchFlush
@@ -555,25 +477,17 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   frontend.io.mretPc            := redirect.io.mretPcQ
   frontend.io.fenceiExec        := redirect.io.fenceiFlushQ
   frontend.io.bpuUpdate         := exu.io.bpuUpdate
-  frontend.io.bhtUpdate         := bhtUpdate
+  frontend.io.bhtUpdate         := commit.io.bhtUpdate
   frontend.io.bpuRecover        := redirect.io.bpuRecover
   // --- EXU module wiring ---
-  exu.io.issue         := robUnit.io.issue
-  exu.io.operands      := robUnit.io.operands
-  exu.io.draining      := robUnit.io.draining
-  robUnit.io.executing := exu.io.executing
-  robUnit.io.active    := exu.io.active
-  robUnit.io.hold      := exu.io.hold
-  robUnit.io.mulBypass := exu.io.mulBypass
-  robUnit.io.mulWake   := exu.io.mulWake
-  val directWake = WireDefault(0.U.asTypeOf(Valid(UInt(p.PhysWidth.W))))
-  directWake.valid := exu.io.asyncResp || csrDeliver
-  directWake.bits  := Mux(
-    exu.io.asyncResp,
-    exu.io.asyncPd,
-    csrPendingPd,
-  )
-  robUnit.io.directWake        := directWake
+  exu.io.issue                 := robUnit.io.issue
+  exu.io.operands              := robUnit.io.operands
+  exu.io.draining              := robUnit.io.draining
+  robUnit.io.executing         := exu.io.executing
+  robUnit.io.active            := exu.io.active
+  robUnit.io.hold              := exu.io.hold
+  robUnit.io.mulBypass         := exu.io.mulBypass
+  robUnit.io.mulWake           := exu.io.mulWake
   exu.io.csrFrm                := csr.io.frm
   exu.io.trapValid             := trapValid
   exu.io.robHead               := robUnit.io.head
@@ -592,9 +506,10 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.alloc(0).bits     := frontend.io.allocEntry0
   robUnit.io.alloc(1).bits     := frontend.io.allocEntry1
   robUnit.io.firstSerial       := frontend.io.firstSerial
-  robUnit.io.comp              := comp
-  robUnit.io.wakeComp2         := wakeComp2
-  robUnit.io.wakeSerial        := wakeSerial
+  robUnit.io.comp              := completion.io.comp
+  robUnit.io.wakeComp2         := completion.io.wakeComp2
+  robUnit.io.wakeSerial        := completion.io.wakeSerial
+  robUnit.io.directWake        := completion.io.directWake
   robUnit.io.trapValid         := trapValid
   robUnit.io.trapPc            := csr.io.trapPc
   robUnit.io.branchFlush       := redirect.io.branchFlushQ
