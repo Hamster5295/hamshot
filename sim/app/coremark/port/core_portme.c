@@ -58,7 +58,7 @@ barebones_clock() {
    increase this value.
         */
 #ifndef CLOCKS_PER_SEC
-#define CLOCKS_PER_SEC 1000
+#define CLOCKS_PER_SEC 100000000
 #endif
 #define GETMYTIME(_t) (*_t = barebones_clock())
 #define MYTIMEDIFF(fin, ini) ((fin) - (ini))
