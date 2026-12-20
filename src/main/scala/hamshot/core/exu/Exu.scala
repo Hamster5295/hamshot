@@ -15,6 +15,7 @@ import hamshot.core.rob.RegWrite
 import hamshot.core.rob.RobConfig
 import hamshot.isa.OpClass
 import hamshot.utils.CoreUtils.branchTaken
+import hamshot.utils.CoreUtils.isCtrlClass
 
 class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val issue     = Input(Vec(2, Valid(new IssueToken)))
@@ -174,9 +175,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
   def isFast(op: OpClass.Type): Bool =
     op === OpClass.alu || op === OpClass.lui || op === OpClass.auipc ||
       op === OpClass.jal || op === OpClass.jalr || op === OpClass.branch
-
-  def isCtrlClass(op: OpClass.Type): Bool =
-    op === OpClass.branch || op === OpClass.jal || op === OpClass.jalr
 
   def controlTarget(e: ExecuteEntry): UInt = {
     val pcImm      = e.pc + e.info.imm

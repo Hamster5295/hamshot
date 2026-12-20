@@ -8,8 +8,8 @@ import hamshot.isa.FpOp
 object FpAlu {
   val EW = 16
 
-  val canonicalNaN = "h7fc00000".U(32.W)
-  val signMask     = "h80000000".U(32.W)
+  def canonicalNaN: UInt = "h7fc00000".U(32.W)
+  def signMask:     UInt = "h80000000".U(32.W)
 
   def isNaN(bits: UInt): Bool =
     bits(30, 23) === 255.U && bits(22, 0) =/= 0.U

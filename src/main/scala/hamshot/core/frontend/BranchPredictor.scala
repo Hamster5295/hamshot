@@ -3,6 +3,9 @@ package hamshot.core.frontend
 import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
+import hamshot.utils.CoreUtils.alignedNext
+import hamshot.utils.CoreUtils.pcPlus2
+import hamshot.utils.CoreUtils.pcPlus4
 
 class BpuQuery extends Bundle {
   val pc = UInt(32.W)
@@ -162,14 +165,10 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
       rasEven.read(rasBankIdx(rasTopIdx)),
     )
 
-    def btbIndex(pc: UInt):   UInt = pc(btbParam.IndexWidth, 1)
-    def btbTag(pc:   UInt):   UInt = pc(31, btbParam.IndexWidth + 1)
-    def pcPlus2(x:   UInt):   UInt = (x + 2.U)(31, 0)
-    def pcPlus4(x:   UInt):   UInt = (x + 4.U)(31, 0)
-    def alignedNext(x: UInt): UInt =
-      Cat((x(31, 3) + 1.U)(28, 0), 0.U(3.W))
-    val rasTopPlus2       = pcPlus2(rasTop)
-    val rasTopPlus4       = pcPlus4(rasTop)
+    def btbIndex(pc: UInt): UInt = pc(btbParam.IndexWidth, 1)
+    def btbTag(pc:   UInt): UInt = pc(31, btbParam.IndexWidth + 1)
+    val rasTopPlus2 = pcPlus2(rasTop)
+    val rasTopPlus4 = pcPlus4(rasTop)
     val rasTopAlignedNext = alignedNext(rasTop)
 
     // Two tagged TAGE tables over a bimodal
@@ -520,12 +519,11 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     for (i <- 0 until 2) {
       io.prediction(i).taken             := false.B
       io.prediction(i).target            := io.query(i).pc
-      io.prediction(i).targetPlus2       := (io.query(i).pc + 2.U)(31, 0)
-      io.prediction(i).targetPlus4       := (io.query(i).pc + 4.U)(31, 0)
-      io.prediction(i).targetAlignedNext :=
-        Cat((io.query(i).pc(31, 3) + 1.U)(28, 0), 0.U(3.W))
-      io.prediction(i).bhtIndex := 0.U
-      io.rasCheckpoint(i)       := 0.U
+      io.prediction(i).targetPlus2       := pcPlus2(io.query(i).pc)
+      io.prediction(i).targetPlus4       := pcPlus4(io.query(i).pc)
+      io.prediction(i).targetAlignedNext := alignedNext(io.query(i).pc)
+      io.prediction(i).bhtIndex          := 0.U
+      io.rasCheckpoint(i)                := 0.U
     }
   }
 }

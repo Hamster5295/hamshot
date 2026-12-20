@@ -26,6 +26,8 @@ import hamshot.isa.Priv
 import hamshot.isa.SystemOp
 import hamshot.isa.TrapCause
 import hamshot.mmu.Mmu
+import hamshot.utils.CoreUtils.isCtrlClass
+import hamshot.utils.CoreUtils.usesFpState
 
 /** Core top-level interface. All memory and interrupt inputs are sampled in the cycle they are high. */
 class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
@@ -156,10 +158,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val headEntry = robUnit.io.retire(0)
   val eHead1    = robUnit.io.retire(1)
-
-  def usesFpState(info: DecodeInfo): Bool =
-    info.opClass === OpClass.fp || info.writeFpRd ||
-      info.useFpRs1 || info.useFpRs2 || info.useFpRs3
 
   val asyncResp = exu.io.asyncResp
 
@@ -557,8 +555,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   ): Valid[BpuBhtUpdate] = {
     val out      = WireDefault(0.U.asTypeOf(Valid(new BpuBhtUpdate)))
     val isBranch = e.info.opClass === OpClass.branch
-    val isCtrl   = isBranch || e.info.opClass === OpClass.jal ||
-      e.info.opClass === OpClass.jalr
+    val isCtrl   = isCtrlClass(e.info.opClass)
     out.valid         := valid && e.valid && isCtrl && !e.exc
     out.bits.isBranch := isBranch
     out.bits.taken    := e.taken

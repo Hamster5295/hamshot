@@ -11,6 +11,9 @@ import hamshot.isa.OpClass
 import hamshot.isa.Priv
 import hamshot.isa.SystemOp
 import hamshot.isa.TrapCause
+import hamshot.utils.CoreUtils.pcPlus2
+import hamshot.utils.CoreUtils.pcPlus4
+import hamshot.utils.CoreUtils.usesFpState
 
 class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val imem = new FetchPort
@@ -80,10 +83,6 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   io.imem <> fetchUnit.io.imem
   fetchUnit.io.l1FlushReady := io.l1FlushReady
   io.l1Flush                := fetchUnit.io.l1Flush
-
-  def usesFpState(info: DecodeInfo): Bool =
-    info.opClass === OpClass.fp || info.writeFpRd ||
-      info.useFpRs1 || info.useFpRs2 || info.useFpRs3
 
   val fetchIn0 = fetchUnit.io.out(0).bits
   val fetchIn1 = fetchUnit.io.out(1).bits
@@ -160,15 +159,15 @@ class Frontend(implicit p: HamshotParameter) extends Module {
 
   fetchUnit.io.out(0).ready := fetchReady0
   fetchUnit.io.out(1).ready := fetchReady1
-  val trapPcPlus2 = (io.trapPc + 2.U)(31, 0)
-  val trapPcPlus4 = (io.trapPc + 4.U)(31, 0)
+  val trapPcPlus2 = pcPlus2(io.trapPc)
+  val trapPcPlus4 = pcPlus4(io.trapPc)
   val nonTrapPc   = Mux(
     io.branchFlush,
     io.branchFlushTarget,
     Mux(io.fenceiExec, io.fencePc, io.mretPc),
   )
-  val nonTrapPcPlus2 = (nonTrapPc + 2.U)(31, 0)
-  val nonTrapPcPlus4 = (nonTrapPc + 4.U)(31, 0)
+  val nonTrapPcPlus2 = pcPlus2(nonTrapPc)
+  val nonTrapPcPlus4 = pcPlus4(nonTrapPc)
   fetchUnit.io.redirect.valid   := redirectValid
   fetchUnit.io.redirect.bits.pc := Mux(io.trapRedirect, io.trapPc, nonTrapPc)
   fetchUnit.io.redirect.bits.pcPlus2 :=

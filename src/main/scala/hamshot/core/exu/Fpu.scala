@@ -37,13 +37,8 @@ class FpuIO extends Bundle {
 class Fpu(implicit p: HamshotParameter) extends Module {
   val io = IO(new FpuIO)
 
-  private val fmt          = FpFormat.Fp32
-  private val policy       = FpPolicy()
-  private val signMask     = "h80000000".U(32.W)
-  private val canonicalNaN = "h7fc00000".U(32.W)
-
-  private def isSNaN(bits: UInt): Bool =
-    bits(30, 23) === 255.U && !bits(22) && bits(21, 0) =/= 0.U
+  private val fmt    = FpFormat.Fp32
+  private val policy = FpPolicy()
 
   val mulUnit = Module(
     new FpPipelinedMul(fmt, fmt, fmt, p.Fpu.MulStages, policy),
@@ -82,9 +77,9 @@ class Fpu(implicit p: HamshotParameter) extends Module {
   addPipe.io.rm    := rmReg
 
   val fmaPipe = Module(new FpFmaPipe)
-  fmaPipe.io.a  := Mux(fmaNegA, src1Reg ^ signMask, src1Reg)
+  fmaPipe.io.a  := Mux(fmaNegA, src1Reg ^ FpAlu.signMask, src1Reg)
   fmaPipe.io.b  := src2Reg
-  fmaPipe.io.c  := Mux(fmaNegC, src3Reg ^ signMask, src3Reg)
+  fmaPipe.io.c  := Mux(fmaNegC, src3Reg ^ FpAlu.signMask, src3Reg)
   fmaPipe.io.rm := rmReg
 
   val miscPipe = Module(new FpMiscPipe)
@@ -122,17 +117,14 @@ class Fpu(implicit p: HamshotParameter) extends Module {
   val sgn1  = b1(31)
   val sgn2  = b2(31)
   val exp1  = b1(30, 23)
-  val exp2  = b2(30, 23)
-  val frac1 = b1(22, 0)
-  val frac2 = b2(22, 0)
-  val nan1  = exp1 === 255.U && frac1 =/= 0.U
-  val nan2  = exp2 === 255.U && frac2 =/= 0.U
-  val inf1  = exp1 === 255.U && frac1 === 0.U
-  val inf2  = exp2 === 255.U && frac2 === 0.U
-  val zero1 = exp1 === 0.U && frac1 === 0.U
-  val zero2 = exp2 === 0.U && frac2 === 0.U
-  val snan1 = nan1 && !frac1(22)
-  val snan2 = nan2 && !frac2(22)
+  val nan1  = FpAlu.isNaN(b1)
+  val nan2  = FpAlu.isNaN(b2)
+  val inf1  = FpAlu.isInf(b1)
+  val inf2  = FpAlu.isInf(b2)
+  val zero1 = FpAlu.isZero(b1)
+  val zero2 = FpAlu.isZero(b2)
+  val snan1 = FpAlu.isSNaN(b1)
+  val snan2 = FpAlu.isSNaN(b2)
 
   val oneNaN = nan1 =/= nan2
   val mag1   = b1(30, 0)
@@ -150,7 +142,7 @@ class Fpu(implicit p: HamshotParameter) extends Module {
   )
   val lessThan = !nan1 && !nan2 && !bothZero && magLt
 
-  val fminmaxResult = WireDefault(canonicalNaN)
+  val fminmaxResult = WireDefault(FpAlu.canonicalNaN)
   when(!nan1 && !nan2) {
     when(bothZero) {
       val minSign = sgn1 || sgn2
@@ -238,7 +230,8 @@ class Fpu(implicit p: HamshotParameter) extends Module {
     }
     is(FpOp.mul) {
       fixedResult := mulUnit.io.output
-      val mulNV = mulUnit.io.fflags.nv || isSNaN(src1Reg) || isSNaN(src2Reg)
+      val mulNV = mulUnit.io.fflags.nv || FpAlu.isSNaN(src1Reg) ||
+        FpAlu.isSNaN(src2Reg)
       val mulNX = mulUnit.io.fflags.nx || mulUnit.io.fflags.of
       fixedFlags := Cat(
         mulNV,
@@ -315,7 +308,7 @@ class Fpu(implicit p: HamshotParameter) extends Module {
       val bInf  = src2Reg(30, 23) === 255.U && src2Reg(22, 0) === 0.U
       val aZero = src1Reg(30, 23) === 0.U && src1Reg(22, 0) === 0.U
       val bZero = src2Reg(30, 23) === 0.U && src2Reg(22, 0) === 0.U
-      val divNV = isSNaN(src1Reg) || isSNaN(src2Reg) ||
+      val divNV = FpAlu.isSNaN(src1Reg) || FpAlu.isSNaN(src2Reg) ||
         (!aNan && !bNan && ((aInf && bInf) || (aZero && bZero)))
       respValidReg := true.B
       respDataReg  := divUnit.io.out.bits.output
@@ -330,7 +323,7 @@ class Fpu(implicit p: HamshotParameter) extends Module {
       )
       state := sIdle
     }.elsewhen(state === sSqrt && sqrtUnit.io.out.valid) {
-      val sqrtNV = sqrtUnit.io.out.bits.fflags.nv || isSNaN(src1Reg)
+      val sqrtNV = sqrtUnit.io.out.bits.fflags.nv || FpAlu.isSNaN(src1Reg)
       respValidReg := true.B
       respDataReg  := sqrtUnit.io.out.bits.output
       val sqrtNX = sqrtUnit.io.out.bits.fflags.nx ||
