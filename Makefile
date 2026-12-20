@@ -1,12 +1,14 @@
 PRJ    = hamshot
 TARGET ?= hamshot.Cli
+TOP = $(if $(filter dual,$(CORE)),HamshotDual,Hamshot)
+SIM_RTL_DIR = sim/rtl/$(CORE)
+BUILD_RTL_DIR = build/rtl/$(CORE)
+
+# The core selection (single / dual)
 CORE   ?= single
 ifeq ($(filter $(CORE),single dual),)
 $(error CORE must be single or dual, got '$(CORE)')
 endif
-TOP = $(if $(filter dual,$(CORE)),HamshotDual,Hamshot)
-SIM_RTL_DIR = sim/rtl/$(CORE)
-BUILD_RTL_DIR = build/rtl/$(CORE)
 
 MILL = ./mill
 JAVA = java
