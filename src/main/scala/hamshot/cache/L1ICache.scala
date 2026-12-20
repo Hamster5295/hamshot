@@ -142,10 +142,10 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val s1Victim   = RegInit(0.U(wayW.W))
 
   // Miss/refill state.
-  private val mReq         = 0.U(1.W)
-  private val mFill        = 1.U(1.W)
+  private val sMissReq     = 0.U(1.W)
+  private val sMissFill    = 1.U(1.W)
   private val missActive   = RegInit(false.B)
-  private val missState    = RegInit(mReq)
+  private val missState    = RegInit(sMissReq)
   private val missPrefetch = RegInit(false.B)
   private val missDiscard  = RegInit(false.B)
   private val missAddr     = RegInit(0.U(32.W))
@@ -197,7 +197,7 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val hitData = Wire(UInt(64.W))
 
   private val missLastBeat =
-    missActive && missState === mFill && beatIdx === (lineWords - 1).U
+    missActive && missState === sMissFill && beatIdx === (lineWords - 1).U
   private val hitWantsResp  = s1Valid && s1Hit && !s1Prefetch
   private val missWantsResp =
     missLastBeat && io.biu.resp.valid && !missPrefetch && !missDiscard
@@ -334,14 +334,14 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
 
   // Bus request/response wiring for the refill state machine.
   BiuUtils.tieIdle(io.biu)
-  io.biu.req.valid     := missActive && missState === mReq
+  io.biu.req.valid     := missActive && missState === sMissReq
   io.biu.req.bits.addr := Cat(missAddr(31, offW), 0.U(offW.W))
   io.biu.req.bits.len  := (lineWords - 1).U(4.W)
 
   private val fillLast      = beatIdx === (lineWords - 1).U
   private val fillCanFinish =
     !fillLast || missPrefetch || missDiscard || respEnq.ready
-  io.biu.resp.ready := missActive && missState === mFill && fillCanFinish
+  io.biu.resp.ready := missActive && missState === sMissFill && fillCanFinish
 
   // Input register stage.
   when(io.flush) {
@@ -397,7 +397,7 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   // Start a miss when the registered lookup found no matching way.
   when(s1MissStart) {
     missActive   := true.B
-    missState    := mReq
+    missState    := sMissReq
     missPrefetch := s1Prefetch
     missAddr     := s1Addr
     missSet      := s1Set
@@ -410,13 +410,13 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     missDiscard  := false.B
   }
 
-  when(missActive && missState === mReq && io.biu.req.fire) {
-    missState := mFill
+  when(missActive && missState === sMissReq && io.biu.req.fire) {
+    missState := sMissFill
     beatIdx   := 0.U
     fillFault := false.B
   }
 
-  when(missActive && missState === mFill && io.biu.resp.fire) {
+  when(missActive && missState === sMissFill && io.biu.resp.fire) {
     fillFault := missFinalFault
     when(beatIdx(0) === 1.U) {
       dataMem.write(
@@ -434,7 +434,7 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
         rr(missSet) := (missVictim + 1.U)(wayW - 1, 0)
       }
       missActive  := false.B
-      missState   := mReq
+      missState   := sMissReq
       beatIdx     := 0.U
       missDiscard := false.B
     }.otherwise {
@@ -446,7 +446,7 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     // Keep the refill running to warm the cache, but drop its response: the
     // fetch unit has reset its metadata and will only accept the new stream.
     missDiscard :=
-      !(missState === mFill && io.biu.resp.fire &&
+      !(missState === sMissFill && io.biu.resp.fire &&
         fillLast)
   }
 
@@ -455,7 +455,7 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     s1Valid     := false.B
     s1Fresh     := false.B
     missActive  := false.B
-    missState   := mReq
+    missState   := sMissReq
     beatIdx     := 0.U
     missDiscard := false.B
   }
@@ -500,7 +500,7 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
       invSet := invSet + 1.U
     }
   }
-  private val fillDone = missActive && missState === mFill &&
+  private val fillDone = missActive && missState === sMissFill &&
     io.biu.resp.fire && fillLast
   private val fillInstall = fillDone && !missFinalFault
   private val clearSweep  = initActive || invSweep

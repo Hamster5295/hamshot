@@ -147,14 +147,14 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   // ---------------------------------------------------------------------------
   // Shared page-table walker
   // ---------------------------------------------------------------------------
-  private val wIdle       = 0.U(3.W)
-  private val wReq1       = 1.U(3.W)
-  private val wWait1      = 2.U(3.W)
-  private val wReq0       = 3.U(3.W)
-  private val wWait0      = 4.U(3.W)
-  private val wWrReq      = 5.U(3.W)
-  private val wWrWait     = 6.U(3.W)
-  private val wState      = RegInit(wIdle)
+  private val sIdle       = 0.U(3.W)
+  private val sReq1       = 1.U(3.W)
+  private val sWait1      = 2.U(3.W)
+  private val sReq0       = 3.U(3.W)
+  private val sWait0      = 4.U(3.W)
+  private val sWrReq      = 5.U(3.W)
+  private val sWrWait     = 6.U(3.W)
+  private val wState      = RegInit(sIdle)
   private val wOwnerFetch = RegInit(false.B)
   private val wEpoch      = RegInit(0.U(4.W))
   private val wAborted    = RegInit(false.B)
@@ -172,10 +172,10 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   private val wSavedPpn   = RegInit(0.U(20.W))
   private val wSavedSuper = RegInit(false.B)
 
-  val wIsRootResp = wState === wWait1
-  val wIsLeafResp = wState === wWait0
+  val wIsRootResp = wState === sWait1
+  val wIsLeafResp = wState === sWait0
   val wReadResp   = (wIsRootResp || wIsLeafResp) && io.ptw.resp.valid
-  val wWriteResp  = wState === wWrWait && io.ptw.resp.valid
+  val wWriteResp  = wState === sWrWait && io.ptw.resp.valid
   val wRespPte    = io.ptw.resp.bits.rdata
   val wPteV       = wRespPte(0)
   val wPteR       = wRespPte(1)
@@ -256,24 +256,24 @@ class Mmu(implicit p: HamshotParameter) extends Module {
     wReadLeafSuccess || wWriteFaultAccess || wWriteSuccess
   val wSuccess   = wReadLeafSuccess || wWriteSuccess
   val wFaultPage = wReadFaultPage
-  val wPhys      = Mux(wState === wWrWait, wSavedPhys, wPtePhys)
+  val wPhys      = Mux(wState === sWrWait, wSavedPhys, wPtePhys)
   val wFillEn    = wReadLeafSuccess || wWriteSuccess
-  val wFillFlags = Mux(wState === wWrWait, wSavedFlags, wPteFlags)
-  val wFillPpn   = Mux(wState === wWrWait, wSavedPpn, wPtePpn20)
-  val wFillSuper = Mux(wState === wWrWait, wSavedSuper, wIsRootResp)
+  val wFillFlags = Mux(wState === sWrWait, wSavedFlags, wPteFlags)
+  val wFillPpn   = Mux(wState === sWrWait, wSavedPpn, wPtePpn20)
+  val wFillSuper = Mux(wState === sWrWait, wSavedSuper, wIsRootResp)
 
   io.ptw.req.valid :=
-    (wState === wReq1) || (wState === wReq0) || (wState === wWrReq)
-  io.ptw.req.bits.write := wState === wWrReq
+    (wState === sReq1) || (wState === sReq0) || (wState === sWrReq)
+  io.ptw.req.bits.write := wState === sWrReq
   io.ptw.req.bits.addr  := wAddr
   io.ptw.req.bits.wdata := wSavedPte
   io.ptw.req.bits.wstrb :=
-    Mux(wState === wWrReq, "b1111".U(4.W), 0.U(4.W))
+    Mux(wState === sWrReq, "b1111".U(4.W), 0.U(4.W))
   io.ptw.req.bits.atomic    := false.B
   io.ptw.req.bits.atomicOp  := 0.U
   io.ptw.req.bits.atomicSrc := 0.U
   io.ptw.resp.ready         :=
-    wIsRootResp || wIsLeafResp || wState === wWrWait
+    wIsRootResp || wIsLeafResp || wState === sWrWait
 
   // ---------------------------------------------------------------------------
   // Fetch port
@@ -433,11 +433,11 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   // ---------------------------------------------------------------------------
   val dWalkWant  = dPendValid && dPendWalkReq
   val fWalkWant  = fPendValid && fPendWalkReq && !io.fetchFlush
-  val startData  = wState === wIdle && dWalkWant
-  val startFetch = wState === wIdle && !dWalkWant && fWalkWant
+  val startData  = wState === sIdle && dWalkWant
+  val startFetch = wState === sIdle && !dWalkWant && fWalkWant
   val rootAddr   = Cat(io.satp(19, 0), 0.U(12.W))
 
-  when(wState === wIdle) {
+  when(wState === sIdle) {
     wAborted := false.B
     when(startData) {
       wOwnerFetch := false.B
@@ -450,7 +450,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
       wIsFetch    := false.B
       wAsid       := curAsid
       wAddr       := rootAddr + Cat(0.U(20.W), dPendVa(31, 22), 0.U(2.W))
-      wState      := wReq1
+      wState      := sReq1
     }.elsewhen(startFetch) {
       wOwnerFetch := true.B
       wEpoch      := fPendEpoch
@@ -462,7 +462,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
       wIsFetch    := true.B
       wAsid       := curAsid
       wAddr       := rootAddr + Cat(0.U(20.W), fPendVa(31, 22), 0.U(2.W))
-      wState      := wReq1
+      wState      := sReq1
     }
   }.otherwise {
     when(io.sfence || io.walkAbort || (wOwnerFetch && io.fetchFlush)) {
@@ -470,32 +470,32 @@ class Mmu(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  when(wState === wReq1 && io.ptw.req.ready) {
-    wState := wWait1
+  when(wState === sReq1 && io.ptw.req.ready) {
+    wState := sWait1
   }
-  when(wState === wReq0 && io.ptw.req.ready) {
-    wState := wWait0
+  when(wState === sReq0 && io.ptw.req.ready) {
+    wState := sWait0
   }
-  when(wState === wWrReq && io.ptw.req.ready) {
-    wState := wWrWait
+  when(wState === sWrReq && io.ptw.req.ready) {
+    wState := sWrWait
   }
   when(wReadResp) {
     when(wReadNonLeafCont) {
       wAddr  := wPteNextAddr
-      wState := wReq0
+      wState := sReq0
     }.elsewhen(wReadStartWrite) {
       wSavedPte   := wPteUpdated
       wSavedFlags := wUpdatedFlags
       wSavedPhys  := wPtePhys
       wSavedPpn   := wPtePpn20
       wSavedSuper := wIsRootResp
-      wState      := wWrReq
+      wState      := sWrReq
     }.otherwise {
-      wState := wIdle
+      wState := sIdle
     }
   }
   when(wWriteResp) {
-    wState := wIdle
+    wState := sIdle
   }
 
   // Fetch pending state update.

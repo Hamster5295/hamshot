@@ -81,20 +81,20 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   private val dCacheable = dAllowed && pma.io.dCacheable && dCacheOn.B
 
   // Maintenance controller.
-  private val mIdle        = 0.U(3.W)
-  private val mWaitD       = 1.U(3.W)
-  private val mFlushD      = 2.U(3.W)
-  private val mWaitI       = 3.U(3.W)
-  private val mInvalidateI = 4.U(3.W)
-  private val mDone        = 5.U(3.W)
+  private val sIdle        = 0.U(3.W)
+  private val sWaitD       = 1.U(3.W)
+  private val sFlushD      = 2.U(3.W)
+  private val sWaitI       = 3.U(3.W)
+  private val sInvalidateI = 4.U(3.W)
+  private val sDone        = 5.U(3.W)
 
-  private val mState     = RegInit(mIdle)
+  private val mState     = RegInit(sIdle)
   private val mFlushFlag = RegInit(false.B)
   private val mInvFlag   = RegInit(false.B)
 
-  private val maintBlock = mState =/= mIdle || io.maint.valid
-  io.maint.ready := mState === mIdle
-  io.maintDone   := mState === mDone
+  private val maintBlock = mState =/= sIdle || io.maint.valid
+  io.maint.ready := mState === sIdle
+  io.maintDone   := mState === sDone
 
   when(io.maint.fire) {
     mFlushFlag := io.maint.bits.flushD && dCacheOn.B
@@ -103,8 +103,8 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
       (io.maint.bits.flushD || io.maint.bits.waitIdle)
     mState := Mux(
       waitD,
-      mWaitD,
-      Mux(iCacheOn.B && io.maint.bits.invalidateI, mWaitI, mDone),
+      sWaitD,
+      Mux(iCacheOn.B && io.maint.bits.invalidateI, sWaitI, sDone),
     )
   }
 
@@ -122,14 +122,14 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   dcache.foreach { c =>
     c.io.invalidate.valid   := ptwWriteFire
     c.io.invalidate.bits    := io.ptw.req.bits.addr
-    c.io.flushReq           := mState === mFlushD
+    c.io.flushReq           := mState === sFlushD
     dcacheIdle              := c.io.idle
     dcacheFlushDone         := c.io.flushDone
     c.io.prefetch.valid     := false.B
     c.io.prefetch.bits.addr := 0.U
   }
   icache.foreach { c =>
-    c.io.invalidate         := mState === mInvalidateI
+    c.io.invalidate         := mState === sInvalidateI
     c.io.flush              := iFlushAccept
     iFlushReady             := c.io.flushReady
     icacheIdle              := c.io.idle
@@ -278,31 +278,31 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
 
   // Maintenance sequencing. Disabled caches skip their drain/flush phases.
   switch(mState) {
-    is(mIdle) {}
-    is(mWaitD) {
+    is(sIdle) {}
+    is(sWaitD) {
       when(dcacheIdle && !udata.io.busy && !uReqValid) {
         mState := Mux(
           mFlushFlag,
-          mFlushD,
-          Mux(mInvFlag, mWaitI, mDone),
+          sFlushD,
+          Mux(mInvFlag, sWaitI, sDone),
         )
       }
     }
-    is(mFlushD) {
+    is(sFlushD) {
       when(dcacheFlushDone) {
-        mState := Mux(mInvFlag, mWaitI, mDone)
+        mState := Mux(mInvFlag, sWaitI, sDone)
       }
     }
-    is(mWaitI) {
+    is(sWaitI) {
       when(icacheIdle && !ufetch.io.busy && !uPending) {
-        mState := mInvalidateI
+        mState := sInvalidateI
       }
     }
-    is(mInvalidateI) {
-      mState := mDone
+    is(sInvalidateI) {
+      mState := sDone
     }
-    is(mDone) {
-      mState := mIdle
+    is(sDone) {
+      mState := sIdle
     }
   }
 }

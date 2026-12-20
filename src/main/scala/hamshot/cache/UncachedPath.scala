@@ -98,35 +98,35 @@ class UncachedDataIO(implicit p: HamshotParameter) extends Bundle {
 class UncachedData(implicit p: HamshotParameter) extends Module {
   val io = IO(new UncachedDataIO)
 
-  private val tIdle = 0.U(3.W)
-  private val tReq  = 1.U(3.W)
-  private val tData = 2.U(3.W)
-  private val tWait = 3.U(3.W)
-  private val tResp = 4.U(3.W)
-  private val state = RegInit(tIdle)
+  private val sIdle = 0.U(3.W)
+  private val sReq  = 1.U(3.W)
+  private val sData = 2.U(3.W)
+  private val sWait = 3.U(3.W)
+  private val sResp = 4.U(3.W)
+  private val state = RegInit(sIdle)
 
   private val reqReg    = RegInit(0.U.asTypeOf(new DataReq))
   private val respData  = RegInit(0.U(32.W))
   private val respFault = RegInit(false.B)
 
-  io.req.ready := state === tIdle
-  io.busy      := state =/= tIdle
+  io.req.ready := state === sIdle
+  io.busy      := state =/= sIdle
 
   BiuUtils.tieIdle(io.biu)
-  io.biu.req.valid          := state === tReq
+  io.biu.req.valid          := state === sReq
   io.biu.req.bits.write     := reqReg.write && !reqReg.atomic
   io.biu.req.bits.addr      := reqReg.addr
   io.biu.req.bits.len       := 0.U
   io.biu.req.bits.atomic    := reqReg.atomic
   io.biu.req.bits.atomicOp  := reqReg.atomicOp
   io.biu.req.bits.atomicSrc := reqReg.atomicSrc
-  io.biu.wdata.valid        := state === tData && !reqReg.atomic
+  io.biu.wdata.valid        := state === sData && !reqReg.atomic
   io.biu.wdata.bits.data    := reqReg.wdata
   io.biu.wdata.bits.strb    := reqReg.wstrb
   io.biu.wdata.bits.last    := true.B
-  io.biu.resp.ready         := state === tWait
+  io.biu.resp.ready         := state === sWait
 
-  io.resp.valid          := state === tResp
+  io.resp.valid          := state === sResp
   io.resp.bits.rdata     := respData
   io.resp.bits.fault     := respFault
   io.resp.bits.pageFault := false.B
@@ -136,31 +136,31 @@ class UncachedData(implicit p: HamshotParameter) extends Module {
     when(io.reqFault) {
       respData  := 0.U
       respFault := true.B
-      state     := tResp
+      state     := sResp
     }.otherwise {
-      state := tReq
+      state := sReq
     }
   }
 
-  when(state === tReq && io.biu.req.fire) {
-    state := Mux(reqReg.write && !reqReg.atomic, tData, tWait)
+  when(state === sReq && io.biu.req.fire) {
+    state := Mux(reqReg.write && !reqReg.atomic, sData, sWait)
   }
 
-  when(state === tData && io.biu.wdata.fire) {
-    state := tWait
+  when(state === sData && io.biu.wdata.fire) {
+    state := sWait
   }
 
-  when(state === tWait && io.biu.resp.fire) {
+  when(state === sWait && io.biu.resp.fire) {
     respData := Mux(
       reqReg.atomic,
       io.biu.resp.bits.data,
       Mux(reqReg.write, 0.U, io.biu.resp.bits.data),
     )
     respFault := io.biu.resp.bits.fault
-    state     := tResp
+    state     := sResp
   }
 
-  when(state === tResp && io.resp.fire) {
-    state := tIdle
+  when(state === sResp && io.resp.fire) {
+    state := sIdle
   }
 }

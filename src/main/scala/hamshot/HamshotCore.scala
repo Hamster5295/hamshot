@@ -167,10 +167,10 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
       headEntry.info.opClass === OpClass.system ||
       headEntry.info.opClass === OpClass.atomic)
 
-  val aIdle       = 0.U(2.W)
-  val aRead       = 1.U(2.W)
-  val aWait       = 2.U(2.W)
-  val atomicState = RegInit(aIdle)
+  val sIdle       = 0.U(2.W)
+  val sRead       = 1.U(2.W)
+  val sWait       = 2.U(2.W)
+  val atomicState = RegInit(sIdle)
   val atomicAddr  = RegInit(0.U(32.W))
   val sfencePhase = RegInit(false.B)
   val sfenceVaReg = RegInit(0.U(32.W))
@@ -181,34 +181,34 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   atomicReq.addr      := atomicAddr
   atomicReq.src2      := robUnit.io.csrSource
   atomic.io.req.valid :=
-    atomicState === aRead && atomicHead && !trapValid
+    atomicState === sRead && atomicHead && !trapValid
   atomic.io.req.bits        := atomicReq
-  robUnit.io.serialReadSel2 := (atomicState === aRead) || sfencePhase
+  robUnit.io.serialReadSel2 := (atomicState === sRead) || sfencePhase
 
   when(trapValid) {
-    atomicState := aIdle
+    atomicState := sIdle
   }.otherwise {
     switch(atomicState) {
-      is(aIdle) {
+      is(sIdle) {
         when(atomicHead && lsu.io.idle && !atomic.io.busy) {
           atomicAddr  := robUnit.io.csrSource + headEntry.info.imm
-          atomicState := aRead
+          atomicState := sRead
         }
       }
-      is(aRead) {
+      is(sRead) {
         when(atomic.io.req.ready) {
-          atomicState := aWait
+          atomicState := sWait
         }
       }
-      is(aWait) {
+      is(sWait) {
         when(atomic.io.resp.valid) {
-          atomicState := aIdle
+          atomicState := sIdle
         }
       }
     }
   }
 
-  atomicComp.valid := atomicState === aWait && atomic.io.resp.valid &&
+  atomicComp.valid := atomicState === sWait && atomic.io.resp.valid &&
     !trapValid
   atomicComp.idx    := head
   atomicComp.pd     := robUnit.io.headPd

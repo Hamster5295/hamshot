@@ -98,15 +98,15 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val fpuRespFflags = WireDefault(0.U(5.W))
   val fpuReqReady   = WireDefault(false.B)
 
-  val mduIdle  = 0.U(1.W)
-  val mduRsp   = 1.U(1.W)
-  val mduState = RegInit(mduIdle)
+  val sMduIdle = 0.U(1.W)
+  val sMduRsp  = 1.U(1.W)
+  val mduState = RegInit(sMduIdle)
   val mduIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
   val mduPd    = RegInit(0.U(p.PhysWidth.W))
 
-  val fpuIdle  = 0.U(1.W)
-  val fpuBusy  = 1.U(1.W)
-  val fpuState = RegInit(fpuIdle)
+  val sFpuIdle = 0.U(1.W)
+  val sFpuBusy = 1.U(1.W)
+  val fpuState = RegInit(sFpuIdle)
   val fpuIdx   = RegInit(0.U(RobConfig.IdxWidth.W))
   val fpuPd    = RegInit(0.U(p.PhysWidth.W))
 
@@ -115,9 +115,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val killAge    = RegInit(0.U(RobConfig.IdxWidth.W))
   // Slow in-flight operations cannot survive a redirect that targets an older
   // control instruction; their completion would otherwise escape the flush.
-  val mduKilled = mduState =/= mduIdle && killActive &&
+  val mduKilled = mduState =/= sMduIdle && killActive &&
     ((mduIdx - killHead) > killAge)
-  val fpuKilled = fpuState =/= fpuIdle && killActive &&
+  val fpuKilled = fpuState =/= sFpuIdle && killActive &&
     ((fpuIdx - killHead) > killAge)
 
   val mulPending = RegInit(
@@ -233,9 +233,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val e1          = io.operands(1)
   val drain       = io.draining
   val mduRespTake =
-    mduState === mduRsp && mdu.io.resp.valid && !drain && !mduKilled
+    mduState === sMduRsp && mdu.io.resp.valid && !drain && !mduKilled
   val fpuRespTake =
-    fpuState === fpuBusy && fpuRespValid && !drain && !fpuKilled
+    fpuState === sFpuBusy && fpuRespValid && !drain && !fpuKilled
   val asyncResp = mduRespTake || fpuRespTake
   // Keep kill decisions off the stage-hold path; a killed load/mul can only
   // cause an unnecessary conservative stall when its resource is full.
@@ -245,7 +245,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val aguBlocked       = aguValid && aguReq.load && io.lsuLoadFull
   val mulStall         = activeValid(0) && tok0.mul && !mulSpace
   val slowBlocked      = activeValid(0) && (tok0.div || tok0.fp) &&
-    (mduState =/= mduIdle || fpuState =/= fpuIdle)
+    (mduState =/= sMduIdle || fpuState =/= sFpuIdle)
   val stageHold =
     stageLoadBlocked || aguBlocked || asyncResp || drain || mulStall ||
       slowBlocked
@@ -317,11 +317,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mispredict1 =
     fast1Valid && !io.trapValid && mispredict(e1, branchTaken1)
 
-  val mduReqFire = s0MduSlow && mduState === mduIdle && mdu.io.req.ready
+  val mduReqFire = s0MduSlow && mduState === sMduIdle && mdu.io.req.ready
 
   val fpRmResolved = Mux(e0.info.rm === 7.U, io.csrFrm, e0.info.rm)
   val fpStart      =
-    if (p.ExtF) s0Fp && fpuState === fpuIdle else false.B
+    if (p.ExtF) s0Fp && fpuState === sFpuIdle else false.B
   if (p.ExtF) {
     val fp = fpu.get
     fp.io.req.valid     := fpStart
@@ -330,7 +330,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
     fp.io.req.bits.src2 := e0.src2Val
     fp.io.req.bits.src3 := e0.src3Val
     fp.io.req.bits.rm   := fpRmResolved
-    fp.io.resp.ready    := fpuState === fpuBusy && !drain && !fpuKilled
+    fp.io.resp.ready    := fpuState === sFpuBusy && !drain && !fpuKilled
     fp.io.flush         := io.trapValid || fpuKilled
     fpuReqReady         := fp.io.req.ready
     fpuRespValid        := fp.io.resp.valid
@@ -475,11 +475,11 @@ class Exu(implicit p: HamshotParameter) extends Module {
     io.mulBypass(i).bits.data := mulPending(i).bits.result
   }
 
-  mdu.io.req.valid   := s0MduSlow && mduState === mduIdle
+  mdu.io.req.valid   := s0MduSlow && mduState === sMduIdle
   mdu.io.req.bits.op := e0.info.funct3
   mdu.io.req.bits.a  := e0.src1Val
   mdu.io.req.bits.b  := e0.src2Val
-  mdu.io.resp.ready  := mduState === mduRsp && !drain && !mduKilled
+  mdu.io.resp.ready  := mduState === sMduRsp && !drain && !mduKilled
   mdu.io.flush       := io.trapValid || mduKilled
 
   io.hold := stageHold
@@ -523,7 +523,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.issueCount        := PopCount(io.issue.map(_.valid))
   io.branchResolved    := (fast0Valid && isCtrlClass(e0.info.opClass)) ||
     (fast1Valid && isCtrlClass(e1.info.opClass))
-  io.stallMdu            := mduState =/= mduIdle
+  io.stallMdu            := mduState =/= sMduIdle
   io.issue0              := io.issue(0).valid
   io.issue1              := io.issue(1).valid
   io.stallStageLoad      := stageLoadBlocked
@@ -546,8 +546,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   }
 
   when(io.trapValid) {
-    mduState                      := mduIdle
-    fpuState                      := fpuIdle
+    mduState                      := sMduIdle
+    fpuState                      := sFpuIdle
     bypassV                       := false.B
     mulS1V                        := false.B
     for (q <- mulPending) q.valid := false.B
@@ -580,34 +580,34 @@ class Exu(implicit p: HamshotParameter) extends Module {
       mulPending(r).valid := mulNext(r).valid && !(kill0 || kill1)
       mulPending(r).bits  := mulNext(r).bits
     }
-    when(mduState === mduIdle) {
+    when(mduState === sMduIdle) {
       when(mduReqFire) {
-        mduState := mduRsp
+        mduState := sMduRsp
         mduIdx   := issIdx0
         mduPd    := issPd0
       }
-    }.elsewhen(mduState === mduRsp) {
+    }.elsewhen(mduState === sMduRsp) {
       when(mduRespTake) {
-        mduState := mduIdle
+        mduState := sMduIdle
       }
     }
     when(mduKilled) {
-      mduState := mduIdle
+      mduState := sMduIdle
     }
 
-    when(fpuState === fpuIdle) {
+    when(fpuState === sFpuIdle) {
       when(fpuReqFire) {
-        fpuState := fpuBusy
+        fpuState := sFpuBusy
         fpuIdx   := issIdx0
         fpuPd    := issPd0
       }
-    }.elsewhen(fpuState === fpuBusy) {
+    }.elsewhen(fpuState === sFpuBusy) {
       when(fpuRespTake) {
-        fpuState := fpuIdle
+        fpuState := sFpuIdle
       }
     }
     when(fpuKilled) {
-      fpuState := fpuIdle
+      fpuState := sFpuIdle
     }
   }
 }

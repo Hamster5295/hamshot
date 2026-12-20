@@ -169,24 +169,24 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   // Small write-through store queue. Coherent write-through hits update the
   // L1 data array and respond immediately while the queued write drains to the
   // shared L2; misses, atomics and flushes wait until the queue is empty.
-  private val wtDepth = 8
-  private val wtIdxW  = log2Ceil(wtDepth)
-  private val wtCntW  = log2Ceil(wtDepth + 1)
-  private val wtAddrQ = RegInit(VecInit(Seq.fill(wtDepth)(0.U(32.W))))
-  private val wtDataQ = RegInit(VecInit(Seq.fill(wtDepth)(0.U(32.W))))
-  private val wtStrbQ = RegInit(VecInit(Seq.fill(wtDepth)(0.U(4.W))))
-  private val wtHead  = RegInit(0.U(wtIdxW.W))
-  private val wtTail  = RegInit(0.U(wtIdxW.W))
-  private val wtCount = RegInit(0.U(wtCntW.W))
-  private val dIdle   = 0.U(2.W)
-  private val dReq    = 1.U(2.W)
-  private val dSend   = 2.U(2.W)
-  private val dResp   = 3.U(2.W)
-  private val dState  = RegInit(dIdle)
-  private val dAddr   = RegInit(0.U(32.W))
-  private val dData   = RegInit(0.U(32.W))
-  private val dStrb   = RegInit(0.U(4.W))
-  private val wtEmpty = wtCount === 0.U && dState === dIdle
+  private val wtDepth    = 8
+  private val wtIdxW     = log2Ceil(wtDepth)
+  private val wtCntW     = log2Ceil(wtDepth + 1)
+  private val wtAddrQ    = RegInit(VecInit(Seq.fill(wtDepth)(0.U(32.W))))
+  private val wtDataQ    = RegInit(VecInit(Seq.fill(wtDepth)(0.U(32.W))))
+  private val wtStrbQ    = RegInit(VecInit(Seq.fill(wtDepth)(0.U(4.W))))
+  private val wtHead     = RegInit(0.U(wtIdxW.W))
+  private val wtTail     = RegInit(0.U(wtIdxW.W))
+  private val wtCount    = RegInit(0.U(wtCntW.W))
+  private val sDrainIdle = 0.U(2.W)
+  private val sDrainReq  = 1.U(2.W)
+  private val sDrainSend = 2.U(2.W)
+  private val sDrainResp = 3.U(2.W)
+  private val dState     = RegInit(sDrainIdle)
+  private val dAddr      = RegInit(0.U(32.W))
+  private val dData      = RegInit(0.U(32.W))
+  private val dStrb      = RegInit(0.U(4.W))
+  private val wtEmpty    = wtCount === 0.U && dState === sDrainIdle
 
   private val flushServed  = RegInit(false.B)
   private val flushDoneReg = RegInit(false.B)
@@ -267,7 +267,7 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     lastWriteData,
     hitRawData,
   )
-  private val wtPop          = dState === dResp && io.biu.resp.fire
+  private val wtPop          = dState === sDrainResp && io.biu.resp.fire
   private val wtQueueCanPush = wtCount =/= wtDepth.U || wtPop
   private val wtStoreHit     = s1Valid && s1Hit && s1Req.write &&
     writeThroughB && !s1Prefetch
@@ -380,7 +380,7 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     io.biu.req.bits.atomic    := true.B
     io.biu.req.bits.atomicOp  := opAtomicOp
     io.biu.req.bits.atomicSrc := opAtomicSrc
-  }.elsewhen(dState === dReq) {
+  }.elsewhen(dState === sDrainReq) {
     io.biu.req.valid      := true.B
     io.biu.req.bits.write := true.B
     io.biu.req.bits.addr  := dAddr
@@ -398,7 +398,7 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     io.biu.wdata.bits.data := opWdata
     io.biu.wdata.bits.strb := opWstrb
     io.biu.wdata.bits.last := true.B
-  }.elsewhen(dState === dSend) {
+  }.elsewhen(dState === sDrainSend) {
     io.biu.wdata.valid     := true.B
     io.biu.wdata.bits.data := dData
     io.biu.wdata.bits.strb := dStrb
@@ -414,7 +414,7 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     io.biu.resp.ready := true.B
   }.elsewhen(opState === sAtomicResp) {
     io.biu.resp.ready := !opRespValid
-  }.elsewhen(dState === dResp) {
+  }.elsewhen(dState === sDrainResp) {
     io.biu.resp.ready := true.B
   }
 
@@ -537,20 +537,20 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   }.elsewhen(!wtPush && wtPop) {
     wtCount := wtCount - 1.U
   }
-  when(dState === dIdle && wtCount =/= 0.U && opState === sIdle) {
+  when(dState === sDrainIdle && wtCount =/= 0.U && opState === sIdle) {
     dAddr  := wtAddrQ(wtHead)
     dData  := wtDataQ(wtHead)
     dStrb  := wtStrbQ(wtHead)
-    dState := dReq
+    dState := sDrainReq
   }
-  when(dState === dReq && io.biu.req.fire) {
-    dState := dSend
+  when(dState === sDrainReq && io.biu.req.fire) {
+    dState := sDrainSend
   }
-  when(dState === dSend && io.biu.wdata.fire) {
-    dState := dResp
+  when(dState === sDrainSend && io.biu.wdata.fire) {
+    dState := sDrainResp
   }
-  when(dState === dResp && io.biu.resp.fire) {
-    dState := dIdle
+  when(dState === sDrainResp && io.biu.resp.fire) {
+    dState := sDrainIdle
   }
 
   // Start a miss or write-through operation when the stage is not a simple hit.

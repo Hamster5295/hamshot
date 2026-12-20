@@ -50,6 +50,8 @@ Multiple styles apply to Chisel implemention.
 5. Interface: use Valid/Decoupled instead of manually adding valid/ready signals
 6. DSP: harith lib provides a set of verified DSP modules with PPA info, see https://codeberg.org/hamster5295/harith
 7. Comments: add port/signal contracts in major modules (e.g. the delay cycle, whether valid is comb logic related to ready, etc. )
+8. FSM states: name state constants `sXxx` (e.g. `sIdle`, `sBusy`); when a module has multiple FSMs, include the domain after `s` (e.g. `sMduIdle`).
+9. Selectors: use `Mux` / `MuxLookup` / `MuxCase` for simple combinational selection; keep `when` for sequential updates, side effects, handshakes and memory writes.
 
 
 ### Git
