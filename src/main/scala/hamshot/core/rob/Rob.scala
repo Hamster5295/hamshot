@@ -3,47 +3,45 @@ package hamshot.core.rob
 import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
+import hamshot.core.BranchFlushPayload
 import hamshot.isa.OpClass
 
 class RobIO(implicit p: HamshotParameter) extends Bundle {
-  val alloc             = Input(Vec(2, Valid(new DispatchEntry)))
-  val firstSerial       = Input(Bool())
-  val comp              = Input(Vec(4, new Completion))
-  val trapValid         = Input(Bool())
-  val trapPc            = Input(UInt(32.W))
-  val branchFlush       = Input(Bool())
-  val branchFlushIdx    = Input(UInt(RobConfig.IdxWidth.W))
-  val branchFlushTarget = Input(UInt(32.W))
-  val branchFlushTaken  = Input(Bool())
-  val storeRetire       = Input(Bool())
-  val hold              = Input(Bool())
-  val mulBypass         = Input(Vec(2, Valid(new RegWrite)))
-  val mulWake           = Input(Valid(UInt(p.PhysWidth.W)))
-  val directWake        = Input(Valid(UInt(p.PhysWidth.W)))
-  val wakeComp2         = Input(Valid(UInt(p.PhysWidth.W)))
-  val wakeSerial        = Input(Valid(UInt(p.PhysWidth.W)))
-  val issue             = Output(Vec(2, Valid(new IssueToken)))
-  val issueSpace        = Output(UInt(2.W))
-  val waiting           = Output(Bool())
-  val ready             = Output(Bool())
-  val executing         = Input(Vec(2, new IssueToken))
-  val active            = Input(Vec(2, Bool()))
-  val operands          = Output(Vec(2, new ExecuteEntry))
-  val draining          = Output(Bool())
-  val csrSource         = Output(UInt(32.W))
-  val serialReadSel2    = Input(Bool())
-  val headPd            = Output(UInt(p.PhysWidth.W))
-  val retire            = Output(Vec(2, new RetireEntry))
-  val head              = Output(UInt(RobConfig.IdxWidth.W))
-  val tail              = Output(UInt(RobConfig.IdxWidth.W))
-  val count             = Output(UInt(RobConfig.CountWidth.W))
-  val archPc            = Output(UInt(32.W))
-  val serializeActive   = Output(Bool())
-  val intRegs           = Output(Vec(32, UInt(32.W)))
-  val fpRegs            = Output(Vec(32, UInt(32.W)))
-  val canCommit0        = Output(Bool())
-  val canCommit1        = Output(Bool())
-  val commitCount       = Output(UInt(2.W))
+  val alloc           = Input(Vec(2, Valid(new DispatchEntry)))
+  val firstSerial     = Input(Bool())
+  val comp            = Input(Vec(4, new Completion))
+  val trapValid       = Input(Bool())
+  val trapPc          = Input(UInt(32.W))
+  val branchFlush     = Input(Valid(new BranchFlushPayload))
+  val storeRetire     = Input(Bool())
+  val hold            = Input(Bool())
+  val mulBypass       = Input(Vec(2, Valid(new RegWrite)))
+  val mulWake         = Input(Valid(UInt(p.PhysWidth.W)))
+  val directWake      = Input(Valid(UInt(p.PhysWidth.W)))
+  val wakeComp2       = Input(Valid(UInt(p.PhysWidth.W)))
+  val wakeSerial      = Input(Valid(UInt(p.PhysWidth.W)))
+  val issue           = Output(Vec(2, Valid(new IssueToken)))
+  val issueSpace      = Output(UInt(2.W))
+  val waiting         = Output(Bool())
+  val ready           = Output(Bool())
+  val executing       = Input(Vec(2, new IssueToken))
+  val active          = Input(Vec(2, Bool()))
+  val operands        = Output(Vec(2, new ExecuteEntry))
+  val draining        = Output(Bool())
+  val csrSource       = Output(UInt(32.W))
+  val serialReadSel2  = Input(Bool())
+  val headPd          = Output(UInt(p.PhysWidth.W))
+  val retire          = Output(Vec(2, new RetireEntry))
+  val head            = Output(UInt(RobConfig.IdxWidth.W))
+  val tail            = Output(UInt(RobConfig.IdxWidth.W))
+  val count           = Output(UInt(RobConfig.CountWidth.W))
+  val archPc          = Output(UInt(32.W))
+  val serializeActive = Output(Bool())
+  val intRegs         = Output(Vec(32, UInt(32.W)))
+  val fpRegs          = Output(Vec(32, UInt(32.W)))
+  val canCommit0      = Output(Bool())
+  val canCommit1      = Output(Bool())
+  val commitCount     = Output(UInt(2.W))
 }
 
 /** The two dispatch slots always occupy consecutive ROB addresses. Splitting
@@ -121,9 +119,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
     new RobTable(new DispatchEntry, tail, io.alloc, io.alloc.map(_.bits))
   private val mapping =
     new RobTable(new RenameRecord, tail, io.alloc, rename.io.record.toSeq)
-  val branchDist = io.branchFlushIdx - head
+  val branchDist = io.branchFlush.bits.idx - head
   val survivors  = branchDist +& 1.U
-  val branchTail = io.branchFlushIdx + 1.U
+  val branchTail = io.branchFlush.bits.idx + 1.U
   val allocCount = io.alloc(0).valid +& io.alloc(1).valid
 
   rename.io.alloc      := io.alloc
@@ -136,8 +134,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
   iq.io.rawDep         := rename.io.rawDep
   iq.io.dest           := rename.io.record.map(_.pd)
   iq.io.head           := head
-  iq.io.flush.valid    := io.branchFlush
-  iq.io.flush.bits     := io.branchFlushIdx
+  iq.io.flush.valid    := io.branchFlush.valid
+  iq.io.flush.bits     := io.branchFlush.bits.idx
   iq.io.trap           := io.trapValid
   iq.io.hold           := io.hold
   io.issue             := iq.io.issue
@@ -224,11 +222,11 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val jumpDirect = jumpV && !jump.predTarget
   // Merge the two mutually-exclusive target sources into one write port so
   // the target table stays a distributed RAM instead of dissolving into FFs.
-  val targetWriteEn  = io.branchFlush || jumpDirect
+  val targetWriteEn  = io.branchFlush.valid || jumpDirect
   val targetWriteIdx =
-    Mux(io.branchFlush, io.branchFlushIdx, jump.idx)
+    Mux(io.branchFlush.valid, io.branchFlush.bits.idx, jump.idx)
   val targetWriteData =
-    Mux(io.branchFlush, io.branchFlushTarget, jump.nextPc)
+    Mux(io.branchFlush.valid, io.branchFlush.bits.target, jump.nextPc)
   when(targetWriteEn) {
     targets.write(targetWriteIdx, targetWriteData)
   }
@@ -237,11 +235,23 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val directMask =
     Mux(jumpDirect, UIntToOH(jump.idx, Depth), 0.U(Depth.W))
   val flushOH =
-    Mux(io.branchFlush, UIntToOH(io.branchFlushIdx, Depth), 0.U(Depth.W))
+    Mux(
+      io.branchFlush.valid,
+      UIntToOH(io.branchFlush.bits.idx, Depth),
+      0.U(Depth.W),
+    )
   val flushSet =
-    Mux(io.branchFlush && io.branchFlushTaken, flushOH, 0.U(Depth.W))
+    Mux(
+      io.branchFlush.valid && io.branchFlush.bits.taken,
+      flushOH,
+      0.U(Depth.W),
+    )
   val flushClr =
-    Mux(io.branchFlush && !io.branchFlushTaken, flushOH, 0.U(Depth.W))
+    Mux(
+      io.branchFlush.valid && !io.branchFlush.bits.taken,
+      flushOH,
+      0.U(Depth.W),
+    )
   taken   := ((taken | jumpMask | flushSet) & ~allocated) & ~flushClr
   patched := (patched | directMask | flushOH) & ~allocated
   if (p.ExtF)
@@ -327,7 +337,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   }
   val Seq(h, h1) = io.retire.toSeq
   io.canCommit0 := h.valid && h.done && !h.exc && !io.trapValid &&
-    !io.branchFlush && (!recovering || io.storeRetire) &&
+    !io.branchFlush.valid && (!recovering || io.storeRetire) &&
     (h.info.opClass =/= OpClass.store || io.storeRetire)
   io.canCommit1 := io.canCommit0 && !recovering && h1.valid && h1.done &&
     !h1.exc && h1.info.opClass =/= OpClass.store
@@ -359,7 +369,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     undoCount := undoCount - undoStep
     undoTail  := undoTail - undoStep
   }
-  when(io.trapValid || io.branchFlush) {
+  when(io.trapValid || io.branchFlush.valid) {
     // A second older redirect during rollback extends the active undo range.
     val remaining = Mux(recovering, undoCount - undoStep, 0.U)
     when(!recovering)(undoTail := tail)

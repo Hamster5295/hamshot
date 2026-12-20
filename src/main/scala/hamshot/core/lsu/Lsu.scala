@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.DataPort
 import hamshot.HamshotParameter
+import hamshot.core.BranchFlushPayload
 import hamshot.core.rob.Completion
 import hamshot.core.rob.HeadStoreView
 import hamshot.core.rob.RobConfig
@@ -56,9 +57,8 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   val fastIdx   = Input(UInt(RobConfig.IdxWidth.W))
   val fastEntry = Input(new LsuReq)
 
-  val trapValid      = Input(Bool())
-  val branchFlush    = Input(Bool())
-  val branchFlushIdx = Input(UInt(RobConfig.IdxWidth.W))
+  val trapValid   = Input(Bool())
+  val branchFlush = Input(Valid(new BranchFlushPayload))
 
   val comp       = Output(new Completion)
   val sync       = Output(new LsuSync)
@@ -113,7 +113,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val lqIdx     = Reg(Vec(lqDepth, UInt(RobConfig.IdxWidth.W)))
   val lqKilled  = RegInit(VecInit(Seq.fill(lqDepth)(false.B)))
   val memKilled = RegInit(false.B)
-  val branchAge = io.branchFlushIdx - io.head
+  val branchAge = io.branchFlush.bits.idx - io.head
 
   val e0 = io.reqEntry
 
@@ -142,8 +142,8 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   // Loads may pass unresolved control flow; a redirect marks younger
   // queued or in-flight loads killed and suppresses their completion.
   val reqValid = io.reqValid && !aguIsFast
-  if (p.Sim) when(io.branchFlush && reqValid) {
-    assert((io.reqIdx - io.head) < (io.branchFlushIdx - io.head))
+  if (p.Sim) when(io.branchFlush.valid && reqValid) {
+    assert((io.reqIdx - io.head) < (io.branchFlush.bits.idx - io.head))
   }
   val isLoad         = e0.load
   val isStore        = e0.store
@@ -162,7 +162,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val loadRespTake =
     memState === sLoadRsp && io.dmem.resp.valid && !memKilled
   val storeRespHandshake =
-    memState === sStoRsp && io.dmem.resp.valid && !io.branchFlush
+    memState === sStoRsp && io.dmem.resp.valid && !io.branchFlush.valid
   val storeRetire =
     storeRespHandshake && !io.dmem.resp.bits.fault && !io.trapValid
   val storeFault =
@@ -176,11 +176,11 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
     RegNext(io.headStore.ready && !storeRetire && !io.trapValid, false.B)
   val storeCommitStart =
     headStoreReady && memState === sIdle && !io.trapValid &&
-      !io.branchFlush
+      !io.branchFlush.valid
 
   val fastStart = io.fastValid && io.fastEntry.load && fastAligned &&
     memState === sIdle && !storeCommitStart && lqEmpty &&
-    !io.trapValid && !io.branchFlush &&
+    !io.trapValid && !io.branchFlush.valid &&
     !(io.reqValid && io.reqEntry.load) &&
     !(io.reqValid && io.reqEntry.store && !aligned)
 
@@ -191,7 +191,8 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val lqSkipHead  = lqSkipValid && lqSkipSlot === lqHead
   val qHeadKilled = !lqEmpty &&
     (lqKilled(lqHead) || lqSkipHead ||
-      (io.branchFlush && LsuUtils.youngerThan(qHead.idx, io.head, branchAge)))
+      (io.branchFlush.valid &&
+        LsuUtils.youngerThan(qHead.idx, io.head, branchAge)))
   val lqDropHead = !lqEmpty && !io.trapValid && qHeadKilled
 
   val idleQueuedLoadReq = memState === sIdle && !storeCommitStart &&
@@ -300,7 +301,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   io.dmem.req.bits.atomicOp  := 0.U
   io.dmem.req.bits.atomicSrc := 0.U
   io.dmem.resp.ready         := memState === sDrain ||
-    memState === sLoadRsp || (memState === sStoRsp && !io.branchFlush)
+    memState === sLoadRsp || (memState === sStoRsp && !io.branchFlush.valid)
 
   val nextMemState = WireDefault(memState)
   // Responses are untagged. A killed load, even one accepted on the trap
@@ -377,7 +378,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   when(io.trapValid) {
     memKilled := false.B
   }.elsewhen(
-    io.branchFlush &&
+    io.branchFlush.valid &&
       (memState === sLoadReq || memState === sLoadRsp) &&
       LsuUtils.youngerThan(memIdx, io.head, branchAge),
   ) {
@@ -399,7 +400,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
     when(!lqFull && lqWriteTail) {
       lqEntries.write(lqTail, lqPushEntry)
     }
-    when(io.branchFlush) {
+    when(io.branchFlush.valid) {
       for (i <- 0 until lqDepth) {
         val offset = (i.U - lqHead)(lqPtrW - 1, 0)
         val live   = offset < lqCount

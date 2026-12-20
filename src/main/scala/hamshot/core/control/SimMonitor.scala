@@ -6,6 +6,7 @@ import hamshot.CommitTrace
 import hamshot.HamshotParameter
 import hamshot.SimPort
 import hamshot.cache.CacheStats
+import hamshot.core.BranchFlushPayload
 import hamshot.core.CsrState
 import hamshot.core.rob.HeadStoreView
 import hamshot.core.rob.RetireEntry
@@ -30,11 +31,10 @@ class SimMonitorIO(implicit p: HamshotParameter) extends Bundle {
   val fpRegs  = Input(Vec(32, UInt(32.W)))
   val csrs    = Input(new CsrState)
 
-  val branchResolved  = Input(Bool())
-  val branchFlush     = Input(Bool())
-  val branchFlushKind = Input(UInt(2.W))
-  val issueCount      = Input(UInt(2.W))
-  val dispatchCount   = Input(UInt(2.W))
+  val branchResolved = Input(Bool())
+  val branchFlush    = Input(Valid(new BranchFlushPayload))
+  val issueCount     = Input(UInt(2.W))
+  val dispatchCount  = Input(UInt(2.W))
 
   val stallFetchEmpty = Input(Bool())
   val stallRobFull    = Input(Bool())
@@ -102,8 +102,8 @@ class SimMonitor(implicit p: HamshotParameter) extends Module {
   io.sim.state.fregs      := io.fpRegs
   io.sim.state.csrs       := io.csrs
   io.sim.stats.branch     := io.branchResolved
-  io.sim.stats.branchMiss := io.branchFlush
-  io.sim.stats.redirect   := io.branchFlush
+  io.sim.stats.branchMiss := io.branchFlush.valid
+  io.sim.stats.redirect   := io.branchFlush.valid
   io.sim.stats.issue      := io.issueCount
   io.sim.stats.dispatch   := io.dispatchCount
 
@@ -119,11 +119,11 @@ class SimMonitor(implicit p: HamshotParameter) extends Module {
   io.sim.stats.stallStageAsync  := io.stallStageAsync
   io.sim.stats.stallStageStore  := io.stallStageStore
   io.sim.stats.branchMissBranch :=
-    io.branchFlush && io.branchFlushKind === 0.U
+    io.branchFlush.valid && io.branchFlush.bits.kind === 0.U
   io.sim.stats.branchMissJal :=
-    io.branchFlush && io.branchFlushKind === 1.U
+    io.branchFlush.valid && io.branchFlush.bits.kind === 1.U
   io.sim.stats.branchMissJalr :=
-    io.branchFlush && io.branchFlushKind === 2.U
+    io.branchFlush.valid && io.branchFlush.bits.kind === 2.U
   io.sim.stats.stallStruct   := io.robReady && !io.issue0
   io.sim.stats.stallSrcEmpty := !io.robWaiting
   io.sim.stats.icacheHit     := io.icacheStats.hit

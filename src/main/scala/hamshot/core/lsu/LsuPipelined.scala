@@ -59,7 +59,7 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   // Fast-path replay bookkeeping (EX-cycle request, AGU-cycle snapshot replay).
   private val fastReplayPending = RegInit(false.B)
 
-  private val branchAge = io.branchFlushIdx - io.head
+  private val branchAge = io.branchFlush.bits.idx - io.head
 
   private val sq = Module(new StoreQueue)
   LsuUtils.connectStoreQueue(sq, io)
@@ -84,8 +84,8 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   private val aguIsFast = fastReplayPending && io.reqValid &&
     io.reqEntry.load
   private val reqValid = io.reqValid && !aguIsFast
-  if (p.Sim) when(io.branchFlush && reqValid) {
-    assert((io.reqIdx - io.head) < (io.branchFlushIdx - io.head))
+  if (p.Sim) when(io.branchFlush.valid && reqValid) {
+    assert((io.reqIdx - io.head) < (io.branchFlush.bits.idx - io.head))
   }
 
   private val isLoad         = e0.load
@@ -94,7 +94,7 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   private val loadMisal      = reqValid && isLoad && !aligned
   private val loadFwdCovered = (fwdMask & byteMask) === byteMask
   private val newLoadKilled  =
-    io.branchFlush && LsuUtils.youngerThan(io.reqIdx, io.head, branchAge)
+    io.branchFlush.valid && LsuUtils.youngerThan(io.reqIdx, io.head, branchAge)
   private val loadBypassStart = loadStart && loadFwdCovered
   private val loadNeedMemory  =
     loadStart && !loadFwdCovered && !newLoadKilled
@@ -108,16 +108,17 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   private val qHead       = lqEntries(lqHead)
   private val qHeadKilled = !lqEmpty &&
     (lqKilled(lqHead) ||
-      (io.branchFlush && LsuUtils.youngerThan(qHead.idx, io.head, branchAge)))
+      (io.branchFlush.valid &&
+        LsuUtils.youngerThan(qHead.idx, io.head, branchAge)))
   private val lqDropHead = !lqEmpty && !io.trapValid && qHeadKilled
 
   private val storeRetire      = WireDefault(false.B)
   private val storeCommitStart = io.headStore.ready && !storeInFlight &&
-    !draining && !io.trapValid && !io.branchFlush && !metaFull
+    !draining && !io.trapValid && !io.branchFlush.valid && !metaFull
 
   private val fastStart = io.fastValid && io.fastEntry.load &&
     fastAligned && lqEmpty && !storeCommitStart && !draining &&
-    !io.trapValid && !io.branchFlush && !metaFull &&
+    !io.trapValid && !io.branchFlush.valid && !metaFull &&
     !(io.reqValid && io.reqEntry.load && !aguIsFast) &&
     !(io.reqValid && io.reqEntry.store && !aligned)
 
@@ -228,7 +229,7 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   // complete next cycle while younger entries are marked killed in the
   // metadata FIFO at the same edge. This keeps the ROB-index comparison off
   // the completion-valid path into the load wakeup logic.
-  io.dmem.resp.ready := metaLive && !io.branchFlush
+  io.dmem.resp.ready := metaLive && !io.branchFlush.valid
 
   private val respFire = metaLive && io.dmem.resp.valid &&
     io.dmem.resp.ready
@@ -314,7 +315,7 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
     when(!lqFull && lqPush) {
       lqEntries.write(lqTail, lqPushEntry)
     }
-    when(io.branchFlush) {
+    when(io.branchFlush.valid) {
       for (i <- 0 until lqDepth) {
         val offset = (i.U - lqHead)(lqPtrW - 1, 0)
         val live   = offset < lqCount
@@ -349,7 +350,7 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
     } else {
       meta(i)
     }
-    val killNow = io.branchFlush && !src.isStore &&
+    val killNow = io.branchFlush.valid && !src.isStore &&
       LsuUtils.youngerThan(src.idx, io.head, branchAge)
     val fwdUpdate = aguIsFast && !src.isStore &&
       src.idx === io.reqIdx

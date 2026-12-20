@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.DataPort
 import hamshot.HamshotParameter
+import hamshot.core.BranchFlushPayload
 import hamshot.core.rob.Completion
 import hamshot.core.rob.DispatchEntry
 import hamshot.core.rob.HeadStoreView
@@ -16,16 +17,15 @@ class DataAccessUnitIO(implicit p: HamshotParameter) extends Bundle {
 
   val alloc = Input(Vec(2, Valid(new DispatchEntry)))
 
-  val head            = Input(UInt(RobConfig.IdxWidth.W))
-  val tail            = Input(UInt(RobConfig.IdxWidth.W))
-  val headEntry       = Input(new RetireEntry)
-  val headPd          = Input(UInt(p.PhysWidth.W))
-  val csrSource       = Input(UInt(32.W))
-  val serialAtHead    = Input(Bool())
-  val branchFlush     = Input(Bool())
-  val branchFlushQ    = Input(Bool())
-  val branchFlushIdxQ = Input(UInt(RobConfig.IdxWidth.W))
-  val trapValid       = Input(Bool())
+  val head         = Input(UInt(RobConfig.IdxWidth.W))
+  val tail         = Input(UInt(RobConfig.IdxWidth.W))
+  val headEntry    = Input(new RetireEntry)
+  val headPd       = Input(UInt(p.PhysWidth.W))
+  val csrSource    = Input(UInt(32.W))
+  val serialAtHead = Input(Bool())
+  val branchFlush  = Input(Valid(new BranchFlushPayload))
+  val branchFlushQ = Input(Valid(new BranchFlushPayload))
+  val trapValid    = Input(Bool())
 
   val reqValid  = Input(Bool())
   val reqIdx    = Input(UInt(RobConfig.IdxWidth.W))
@@ -64,17 +64,16 @@ class DataAccessUnit(implicit p: HamshotParameter) extends Module {
   }
   private val atomic = Module(new AtomicControl)
 
-  lsu.io.tail           := io.tail
-  lsu.io.head           := io.head
-  lsu.io.branchFlushIdx := io.branchFlushIdxQ
-  lsu.io.branchFlush    := io.branchFlushQ
-  lsu.io.trapValid      := io.trapValid
-  lsu.io.reqValid       := io.reqValid
-  lsu.io.reqIdx         := io.reqIdx
-  lsu.io.reqEntry       := io.reqEntry
-  lsu.io.fastValid      := io.fastValid
-  lsu.io.fastIdx        := io.fastIdx
-  lsu.io.fastEntry      := io.fastEntry
+  lsu.io.tail        := io.tail
+  lsu.io.head        := io.head
+  lsu.io.branchFlush := io.branchFlushQ
+  lsu.io.trapValid   := io.trapValid
+  lsu.io.reqValid    := io.reqValid
+  lsu.io.reqIdx      := io.reqIdx
+  lsu.io.reqEntry    := io.reqEntry
+  lsu.io.fastValid   := io.fastValid
+  lsu.io.fastIdx     := io.fastIdx
+  lsu.io.fastEntry   := io.fastEntry
 
   for (i <- 0 until 2) {
     lsu.io.allocStore(i) :=
@@ -89,7 +88,7 @@ class DataAccessUnit(implicit p: HamshotParameter) extends Module {
   atomic.io.csrSource    := io.csrSource
   atomic.io.lsuIdle      := lsu.io.idle
   atomic.io.trapValid    := io.trapValid
-  atomic.io.branchFlush  := io.branchFlush
+  atomic.io.branchFlush  := io.branchFlush.valid
   atomic.io.storeRetire  := lsu.io.storeRetire
   atomic.io.storeAddr    := lsu.io.headStore.targetAddr
 

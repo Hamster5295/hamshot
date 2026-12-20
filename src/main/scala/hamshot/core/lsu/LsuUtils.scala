@@ -62,8 +62,8 @@ object LsuUtils {
     sq.io.head              := io.head
     sq.io.tail              := io.tail
     sq.io.trapValid         := io.trapValid
-    sq.io.branchFlush.valid := io.branchFlush
-    sq.io.branchFlush.bits  := io.branchFlushIdx
+    sq.io.branchFlush.valid := io.branchFlush.valid
+    sq.io.branchFlush.bits  := io.branchFlush.bits.idx
     sq.io.reqIdx            := io.reqIdx
     io.storeSpace           := sq.io.storeSpace
     io.headStore            := sq.io.headStore

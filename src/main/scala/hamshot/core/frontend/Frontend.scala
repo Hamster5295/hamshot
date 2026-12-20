@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.FetchPort
 import hamshot.HamshotParameter
+import hamshot.core.BranchFlushPayload
 import hamshot.core.rob.DispatchEntry
 import hamshot.core.rob.RobConfig
 import hamshot.isa.DecodeInfo
@@ -29,13 +30,12 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val csrPriv      = Input(UInt(2.W))
   val irqValid     = Input(Bool())
 
-  val trapRedirect      = Input(Bool())
-  val trapPc            = Input(UInt(32.W))
-  val branchFlush       = Input(Bool())
-  val branchFlushTarget = Input(UInt(32.W))
-  val mretExec          = Input(Bool())
-  val mretPc            = Input(UInt(32.W))
-  val fenceiExec        = Input(Bool())
+  val trapRedirect = Input(Bool())
+  val trapPc       = Input(UInt(32.W))
+  val branchFlush  = Input(Valid(new BranchFlushPayload))
+  val mretExec     = Input(Bool())
+  val mretPc       = Input(UInt(32.W))
+  val fenceiExec   = Input(Bool())
 
   val bpuUpdate  = Input(Valid(new BpuUpdate))
   val bhtUpdate  = Input(Vec(2, Valid(new BpuBhtUpdate)))
@@ -126,11 +126,11 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     di1.opClass =/= OpClass.system && di1.opClass =/= OpClass.atomic
   val secondEligible = secondOk
 
-  val redirectValid = io.trapRedirect || io.branchFlush ||
+  val redirectValid = io.trapRedirect || io.branchFlush.valid ||
     io.mretExec || io.fenceiExec
   // Serialized system instructions already block dispatch through
   // serializeActive; keep only non-serial redirects here.
-  val dispatchBlock = io.branchFlush || io.irqValid || io.trapRedirect
+  val dispatchBlock = io.branchFlush.valid || io.irqValid || io.trapRedirect
   val robSpace      = RobConfig.Depth.U - io.count
   val dispatchBase  =
     out0Valid && !io.serializeActive && !dispatchBlock
@@ -162,8 +162,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val trapPcPlus2 = pcPlus2(io.trapPc)
   val trapPcPlus4 = pcPlus4(io.trapPc)
   val nonTrapPc   = Mux(
-    io.branchFlush,
-    io.branchFlushTarget,
+    io.branchFlush.valid,
+    io.branchFlush.bits.target,
     Mux(io.fenceiExec, io.fencePc, io.mretPc),
   )
   val nonTrapPcPlus2 = pcPlus2(nonTrapPc)

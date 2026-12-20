@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.dontTouch
 import chisel3.util._
 import hamshot.HamshotParameter
+import hamshot.core.BranchFlushPayload
 import hamshot.core.frontend.BpuUpdate
 import hamshot.core.lsu.LsuReq
 import hamshot.core.lsu.LsuSync
@@ -46,10 +47,8 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val mulWake    = Output(Valid(UInt(p.PhysWidth.W)))
   val mulBypass  = Output(Vec(2, Valid(new RegWrite)))
 
-  val branchFlush       = Output(Bool())
-  val branchFlushIdx    = Output(UInt(RobConfig.IdxWidth.W))
-  val branchFlushTarget = Output(UInt(32.W))
-  val bpuUpdate         = Output(Valid(new BpuUpdate))
+  val branchFlush = Output(Valid(new BranchFlushPayload))
+  val bpuUpdate   = Output(Valid(new BpuUpdate))
 
   val lsuReqValid  = Output(Bool())
   val lsuReqIdx    = Output(UInt(RobConfig.IdxWidth.W))
@@ -58,20 +57,15 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val fastReqIdx   = Output(UInt(RobConfig.IdxWidth.W))
   val fastReqEntry = Output(new LsuReq)
 
-  val asyncResp           = Output(Bool())
-  val asyncPd             = Output(UInt(p.PhysWidth.W))
-  val issueCount          = Output(UInt(2.W))
-  val branchResolved      = Output(Bool())
-  val issue0              = Output(Bool())
-  val issue1              = Output(Bool())
-  val stallStageLoad      = Output(Bool())
-  val stallStageAsync     = Output(Bool())
-  val stallStageStore     = Output(Bool())
-  val branchFlushKind     = Output(UInt(2.W))
-  val branchFlushPc       = Output(UInt(32.W))
-  val branchFlushTaken    = Output(Bool())
-  val branchFlushBhtIndex = Output(UInt(p.Branch.Gshare.GhrWidth.W))
-  val branchFlushRasPtr   = Output(UInt(p.Branch.RetAddrStack.PtrWidth.W))
+  val asyncResp       = Output(Bool())
+  val asyncPd         = Output(UInt(p.PhysWidth.W))
+  val issueCount      = Output(UInt(2.W))
+  val branchResolved  = Output(Bool())
+  val issue0          = Output(Bool())
+  val issue1          = Output(Bool())
+  val stallStageLoad  = Output(Bool())
+  val stallStageAsync = Output(Bool())
+  val stallStageStore = Output(Bool())
 }
 
 /**
@@ -513,27 +507,27 @@ class Exu(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  io.comp              := comp
-  io.branchFlush       := branchFlush
-  io.branchFlushIdx    := flushIdx
-  io.branchFlushTarget := flushTarget
-  io.bpuUpdate         := bpuUpdate
-  io.asyncResp         := asyncResp
-  io.asyncPd           := asyncPd
-  io.issueCount        := PopCount(io.issue.map(_.valid))
-  io.branchResolved    := (fast0Valid && isCtrlClass(e0.info.opClass)) ||
+  io.comp                      := comp
+  io.branchFlush.valid         := branchFlush
+  io.branchFlush.bits.idx      := flushIdx
+  io.branchFlush.bits.target   := flushTarget
+  io.branchFlush.bits.pc       := flushPc
+  io.branchFlush.bits.taken    := flushTaken
+  io.branchFlush.bits.bhtIndex := flushBht
+  io.branchFlush.bits.rasPtr   := flushRas
+  io.branchFlush.bits.kind     := flushType
+  io.bpuUpdate                 := bpuUpdate
+  io.asyncResp                 := asyncResp
+  io.asyncPd                   := asyncPd
+  io.issueCount                := PopCount(io.issue.map(_.valid))
+  io.branchResolved := (fast0Valid && isCtrlClass(e0.info.opClass)) ||
     (fast1Valid && isCtrlClass(e1.info.opClass))
-  io.stallMdu            := mduState =/= sMduIdle
-  io.issue0              := io.issue(0).valid
-  io.issue1              := io.issue(1).valid
-  io.stallStageLoad      := stageLoadBlocked
-  io.stallStageAsync     := asyncResp
-  io.stallStageStore     := io.lsuStoreRespHandshake
-  io.branchFlushKind     := flushType
-  io.branchFlushPc       := flushPc
-  io.branchFlushTaken    := flushTaken
-  io.branchFlushBhtIndex := flushBht
-  io.branchFlushRasPtr   := flushRas
+  io.stallMdu        := mduState =/= sMduIdle
+  io.issue0          := io.issue(0).valid
+  io.issue1          := io.issue(1).valid
+  io.stallStageLoad  := stageLoadBlocked
+  io.stallStageAsync := asyncResp
+  io.stallStageStore := io.lsuStoreRespHandshake
 
   when(io.trapValid) {
     aguValid := false.B
