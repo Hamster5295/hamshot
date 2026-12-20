@@ -4,8 +4,6 @@ import chisel3._
 import chisel3.util._
 import hamshot.cache.CacheMaintenanceReq
 import hamshot.cache.CacheStats
-import hamshot.core.CsrAddr
-import hamshot.core.CsrFile
 import hamshot.core.InterruptInputs
 import hamshot.core.control.CommitUnit
 import hamshot.core.control.CompletionUnit
@@ -13,25 +11,10 @@ import hamshot.core.control.RedirectUnit
 import hamshot.core.control.SimMonitor
 import hamshot.core.control.SystemControl
 import hamshot.core.exu.Exu
-import hamshot.core.frontend.BpuBhtUpdate
 import hamshot.core.frontend.Frontend
-import hamshot.core.lsu.AtomicReq
-import hamshot.core.lsu.AtomicUnit
-import hamshot.core.lsu.Lsu
-import hamshot.core.lsu.LsuBase
-import hamshot.core.lsu.LsuPipelined
-import hamshot.core.rob.Completion
-import hamshot.core.rob.RetireEntry
+import hamshot.core.lsu.DataAccessUnit
 import hamshot.core.rob.Rob
-import hamshot.core.rob.RobConfig
-import hamshot.isa.DecodeInfo
-import hamshot.isa.OpClass
-import hamshot.isa.Priv
-import hamshot.isa.SystemOp
-import hamshot.isa.TrapCause
 import hamshot.mmu.Mmu
-import hamshot.utils.CoreUtils.isCtrlClass
-import hamshot.utils.CoreUtils.usesFpState
 
 /** Core top-level interface. All memory and interrupt inputs are sampled in the cycle they are high. */
 class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
@@ -72,16 +55,11 @@ class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
 class HamshotCore(implicit p: HamshotParameter) extends Module {
   val io = IO(new HamshotCoreIO)
 
-  val frontend = Module(new Frontend)
-  val robUnit  = Module(new Rob)
-  val exu      = Module(new Exu)
-  val mmu      = Module(new Mmu)
-  val lsu: LsuBase = if (p.L1Cache.D.Enabled) {
-    Module(new LsuPipelined)
-  } else {
-    Module(new Lsu)
-  }
-  val atomic     = Module(new AtomicUnit)
+  val frontend   = Module(new Frontend)
+  val robUnit    = Module(new Rob)
+  val exu        = Module(new Exu)
+  val mmu        = Module(new Mmu)
+  val dataAccess = Module(new DataAccessUnit)
   val redirect   = Module(new RedirectUnit)
   val completion = Module(new CompletionUnit)
   val commit     = Module(new CommitUnit)
@@ -94,8 +72,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
 
   val serializeActive = robUnit.io.serializeActive
 
-  val atomicComp = WireDefault(0.U.asTypeOf(new Completion))
-
   val branchFlush       = exu.io.branchFlush
   val branchFlushIdx    = exu.io.branchFlushIdx
   val branchFlushTarget = exu.io.branchFlushTarget
@@ -103,77 +79,18 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val trap          = commit.io.trap
   val trapValid     = trap.valid
   val trapInterrupt = trap.interrupt
-  val trapCause     = trap.cause
-  val trapTval      = trap.tval
   val trapEpc       = trap.epc
   val trapInst      = trap.inst
 
   val headEntry = robUnit.io.retire(0)
   val eHead1    = robUnit.io.retire(1)
 
-  val asyncResp = exu.io.asyncResp
-
-  val serialAtHead = systemCtrl.io.serialAtHead
-
-  val sIdle       = 0.U(2.W)
-  val sRead       = 1.U(2.W)
-  val sWait       = 2.U(2.W)
-  val atomicState = RegInit(sIdle)
-  val atomicAddr  = RegInit(0.U(32.W))
-  val atomicHead  =
-    serialAtHead && headEntry.info.opClass === OpClass.atomic
-  val atomicReq = WireDefault(0.U.asTypeOf(new AtomicReq))
-  atomicReq.op        := headEntry.info.atomicOp
-  atomicReq.addr      := atomicAddr
-  atomicReq.src2      := robUnit.io.csrSource
-  atomic.io.req.valid :=
-    atomicState === sRead && atomicHead && !trapValid
-  atomic.io.req.bits           := atomicReq
-  systemCtrl.io.atomicReadSel2 := atomicState === sRead
-  robUnit.io.serialReadSel2    := systemCtrl.io.serialReadSel2
-
-  when(trapValid) {
-    atomicState := sIdle
-  }.otherwise {
-    switch(atomicState) {
-      is(sIdle) {
-        when(atomicHead && lsu.io.idle && !atomic.io.busy) {
-          atomicAddr  := robUnit.io.csrSource + headEntry.info.imm
-          atomicState := sRead
-        }
-      }
-      is(sRead) {
-        when(atomic.io.req.ready) {
-          atomicState := sWait
-        }
-      }
-      is(sWait) {
-        when(atomic.io.resp.valid) {
-          atomicState := sIdle
-        }
-      }
-    }
-  }
-
-  atomicComp.valid := atomicState === sWait && atomic.io.resp.valid &&
-    !trapValid
-  atomicComp.idx    := head
-  atomicComp.pd     := robUnit.io.headPd
-  atomicComp.result := atomic.io.resp.bits.result
-  when(atomic.io.resp.bits.exc) {
-    atomicComp.exc   := true.B
-    atomicComp.cause := atomic.io.resp.bits.cause
-    atomicComp.tval  := atomic.io.resp.bits.tval
-  }
-
-  val storeRetire = lsu.io.storeRetire
-
   // --- completion and commit wiring ---
   completion.io.exuComp       := exu.io.comp
   completion.io.exuBypassComp := exu.io.bypassComp
   completion.io.exuMulComp    := exu.io.mulComp
-  completion.io.lsuComp       := lsu.io.comp
-  completion.io.atomicComp    := atomicComp
+  completion.io.lsuComp       := dataAccess.io.comp
+  completion.io.atomicComp    := dataAccess.io.atomicComp
   completion.io.csrComp       := systemCtrl.io.csrComp
   completion.io.sysExcComp    := systemCtrl.io.sysExcComp
   completion.io.serialExec0   := systemCtrl.io.serialExec0
@@ -189,10 +106,10 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   commit.io.commitCount    := robUnit.io.commitCount
   commit.io.archPc         := archPc
   commit.io.robCount       := count
-  commit.io.storeFault     := lsu.io.storeFault
-  commit.io.storeFaultPage := lsu.io.storeFaultPage
-  commit.io.headStore      := lsu.io.headStore
-  commit.io.storeRetire    := storeRetire
+  commit.io.storeFault     := dataAccess.io.storeFault
+  commit.io.storeFaultPage := dataAccess.io.storeFaultPage
+  commit.io.headStore      := dataAccess.io.headStore
+  commit.io.storeRetire    := dataAccess.io.storeRetire
   commit.io.csrIrq         := systemCtrl.io.irq
 
   // --- system control wiring ---
@@ -208,10 +125,12 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   systemCtrl.io.fpDirty          := commit.io.fpDirty
   systemCtrl.io.fpFlags          := commit.io.fpFlags
   systemCtrl.io.instRetire       := commit.io.instRetire
+  systemCtrl.io.atomicReadSel2   := dataAccess.io.atomicReadSel2
   systemCtrl.io.cacheMaintDone   := io.cacheMaintDone
   io.cacheMaint.valid            := systemCtrl.io.cacheMaint.valid
   io.cacheMaint.bits             := systemCtrl.io.cacheMaint.bits
   systemCtrl.io.cacheMaint.ready := io.cacheMaint.ready
+  robUnit.io.serialReadSel2      := systemCtrl.io.serialReadSel2
 
   // --- redirect pipeline wiring ---
   redirect.io.branchFlush         := branchFlush
@@ -228,24 +147,26 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   redirect.io.mretPc              := systemCtrl.io.mretPc
   redirect.io.pipelineFlushNow    := systemCtrl.io.pipelineFlushNow
   redirect.io.pipelineFlushPcNow  := systemCtrl.io.pipelineFlushPcNow
+  redirect.io.fetchFlushReq       := frontend.io.l1Flush
+  redirect.io.fetchFlushReady     := io.ifetchFlushReady
 
   // --- FRONTEND / MMU module wiring ---
   frontend.io.imem <> mmu.io.imem
   io.imem <> mmu.io.imemPhys
   io.ptw <> mmu.io.ptw
-  mmu.io.priv              := systemCtrl.io.priv
-  mmu.io.satp              := systemCtrl.io.satp
-  mmu.io.mstatus           := systemCtrl.io.mstatus
-  mmu.io.sfence            := systemCtrl.io.sfenceComplete
-  mmu.io.sfenceVa          := systemCtrl.io.sfenceVa
-  mmu.io.sfenceAsid        := systemCtrl.io.sfenceAsid
-  mmu.io.walkAbort         := systemCtrl.io.walkAbort
-  frontend.io.l1FlushReady := io.ifetchFlushReady
-  io.ifetchFlush           := frontend.io.l1Flush
-  mmu.io.fetchFlush        := frontend.io.l1Flush && io.ifetchFlushReady &&
-    (if (p.L1Cache.I.Enabled) true.B else false.B)
+  io.dmem <> mmu.io.dmemPhys
+  mmu.io.priv                   := systemCtrl.io.priv
+  mmu.io.satp                   := systemCtrl.io.satp
+  mmu.io.mstatus                := systemCtrl.io.mstatus
+  mmu.io.sfence                 := systemCtrl.io.sfenceComplete
+  mmu.io.sfenceVa               := systemCtrl.io.sfenceVa
+  mmu.io.sfenceAsid             := systemCtrl.io.sfenceAsid
+  mmu.io.walkAbort              := systemCtrl.io.walkAbort
+  frontend.io.l1FlushReady      := io.ifetchFlushReady
+  io.ifetchFlush                := frontend.io.l1Flush
+  mmu.io.fetchFlush             := redirect.io.fetchFlush
   frontend.io.issueSpace        := robUnit.io.issueSpace
-  frontend.io.storeSpace        := lsu.io.storeSpace
+  frontend.io.storeSpace        := dataAccess.io.storeSpace
   frontend.io.fencePc           := redirect.io.fencePcQ
   frontend.io.count             := count
   frontend.io.serializeActive   := serializeActive
@@ -275,15 +196,15 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.csrFrm                := systemCtrl.io.frm
   exu.io.trapValid             := trapValid
   exu.io.robHead               := robUnit.io.head
-  exu.io.lsuCompBusy           := lsu.io.comp.valid
-  exu.io.lsuLateValid          := lsu.io.lateValid
-  exu.io.lsuStoreRespHandshake := lsu.io.storeRespHandshake
-  exu.io.lsuLoadFull           := lsu.io.loadFull
-  exu.io.lsuSync               := lsu.io.sync
-  exu.io.lsuBypassHit          := lsu.io.bypassHit
-  exu.io.lsuBypassData         := lsu.io.bypassData
-  exu.io.lsuBypassEff          := lsu.io.bypassEff
-  exu.io.lsuBypassFunc         := lsu.io.bypassFunc
+  exu.io.lsuCompBusy           := dataAccess.io.comp.valid
+  exu.io.lsuLateValid          := dataAccess.io.lateValid
+  exu.io.lsuStoreRespHandshake := dataAccess.io.storeRespHandshake
+  exu.io.lsuLoadFull           := dataAccess.io.loadFull
+  exu.io.lsuSync               := dataAccess.io.lsuSync
+  exu.io.lsuBypassHit          := dataAccess.io.bypassHit
+  exu.io.lsuBypassData         := dataAccess.io.bypassData
+  exu.io.lsuBypassEff          := dataAccess.io.bypassEff
+  exu.io.lsuBypassFunc         := dataAccess.io.bypassFunc
   // --- ROB module wiring ---
   robUnit.io.alloc(0).valid    := frontend.io.disp1
   robUnit.io.alloc(1).valid    := frontend.io.disp2
@@ -300,47 +221,30 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.branchFlushIdx    := redirect.io.branchFlushIdxQ
   robUnit.io.branchFlushTarget := redirect.io.branchFlushTargetQ
   robUnit.io.branchFlushTaken  := redirect.io.branchFlushTakenQ
-  robUnit.io.storeRetire       := storeRetire
+  robUnit.io.storeRetire       := dataAccess.io.storeRetire
 
-  atomic.io.trapValid   := trapValid
-  atomic.io.branchFlush := branchFlush
-  atomic.io.storeRetire := storeRetire
-  atomic.io.storeAddr   := lsu.io.headStore.targetAddr
-
-  // Dispatch reserves SQ entries in program order, even for out-of-order fills.
-  // The serialized head-only atomic engine borrows the ordered data port while
-  // active; the ordinary LSU is idle at that point. Both sources feed the MMU
-  // virtual data port so atomics go through Sv32 translation and PMA checks.
-  val atomicBus = atomic.io.busActive
-  mmu.io.dmem.req.valid :=
-    Mux(atomicBus, atomic.io.dmem.req.valid, lsu.io.dmem.req.valid)
-  mmu.io.dmem.req.bits :=
-    Mux(atomicBus, atomic.io.dmem.req.bits, lsu.io.dmem.req.bits)
-  mmu.io.dmem.resp.ready :=
-    Mux(atomicBus, atomic.io.dmem.resp.ready, lsu.io.dmem.resp.ready)
-  lsu.io.dmem.req.ready     := !atomicBus && mmu.io.dmem.req.ready
-  atomic.io.dmem.req.ready  := atomicBus && mmu.io.dmem.req.ready
-  lsu.io.dmem.resp.valid    := !atomicBus && mmu.io.dmem.resp.valid
-  lsu.io.dmem.resp.bits     := mmu.io.dmem.resp.bits
-  atomic.io.dmem.resp.valid := atomicBus && mmu.io.dmem.resp.valid
-  atomic.io.dmem.resp.bits  := mmu.io.dmem.resp.bits
-  io.dmem <> mmu.io.dmemPhys
-  for (i <- 0 until 2) {
-    val a = robUnit.io.alloc(i)
-    lsu.io.allocStore(i) :=
-      a.valid && !a.bits.exc && a.bits.info.opClass === OpClass.store
-  }
-  lsu.io.tail           := tail
-  lsu.io.branchFlushIdx := redirect.io.branchFlushIdxQ
-  lsu.io.head           := head
-  lsu.io.reqValid       := exu.io.lsuReqValid
-  lsu.io.reqIdx         := exu.io.lsuReqIdx
-  lsu.io.reqEntry       := exu.io.lsuReqEntry
-  lsu.io.fastValid      := exu.io.fastReqValid
-  lsu.io.fastIdx        := exu.io.fastReqIdx
-  lsu.io.fastEntry      := exu.io.fastReqEntry
-  lsu.io.trapValid      := trapValid
-  lsu.io.branchFlush    := redirect.io.branchFlushQ
+  // --- data access unit wiring ---
+  dataAccess.io.dmem <> mmu.io.dmem
+  dataAccess.io.alloc(0).valid  := frontend.io.disp1
+  dataAccess.io.alloc(0).bits   := frontend.io.allocEntry0
+  dataAccess.io.alloc(1).valid  := frontend.io.disp2
+  dataAccess.io.alloc(1).bits   := frontend.io.allocEntry1
+  dataAccess.io.head            := head
+  dataAccess.io.tail            := tail
+  dataAccess.io.headEntry       := headEntry
+  dataAccess.io.headPd          := robUnit.io.headPd
+  dataAccess.io.csrSource       := robUnit.io.csrSource
+  dataAccess.io.serialAtHead    := systemCtrl.io.serialAtHead
+  dataAccess.io.branchFlush     := branchFlush
+  dataAccess.io.branchFlushQ    := redirect.io.branchFlushQ
+  dataAccess.io.branchFlushIdxQ := redirect.io.branchFlushIdxQ
+  dataAccess.io.trapValid       := trapValid
+  dataAccess.io.reqValid        := exu.io.lsuReqValid
+  dataAccess.io.reqIdx          := exu.io.lsuReqIdx
+  dataAccess.io.reqEntry        := exu.io.lsuReqEntry
+  dataAccess.io.fastValid       := exu.io.fastReqValid
+  dataAccess.io.fastIdx         := exu.io.fastReqIdx
+  dataAccess.io.fastEntry       := exu.io.fastReqEntry
 
   if (p.Sim) {
     val simMon = Module(new SimMonitor)
@@ -352,7 +256,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     simMon.io.canCommit1      := robUnit.io.canCommit1
     simMon.io.headEntry       := headEntry
     simMon.io.eHead1          := eHead1
-    simMon.io.headStore       := lsu.io.headStore
+    simMon.io.headStore       := dataAccess.io.headStore
     simMon.io.archPc          := archPc
     simMon.io.intRegs         := robUnit.io.intRegs
     simMon.io.fpRegs          := robUnit.io.fpRegs
@@ -364,10 +268,9 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     simMon.io.dispatchCount   := frontend.io.allocCount
     simMon.io.stallFetchEmpty := frontend.io.stallFetchEmpty
     simMon.io.stallRobFull    := frontend.io.stallRobFull
-    simMon.io.stallDependency := robUnit.io.waiting && !robUnit.io.ready
     simMon.io.serializeActive := serializeActive
-    simMon.io.serialAtHead    := serialAtHead
-    simMon.io.stallMem        := lsu.io.memBusy
+    simMon.io.serialAtHead    := systemCtrl.io.serialAtHead
+    simMon.io.stallMem        := dataAccess.io.memBusy
     simMon.io.stallMdu        := exu.io.stallMdu
     simMon.io.issue0          := exu.io.issue0
     simMon.io.issue1          := exu.io.issue1

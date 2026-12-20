@@ -38,7 +38,6 @@ class SimMonitorIO(implicit p: HamshotParameter) extends Bundle {
 
   val stallFetchEmpty = Input(Bool())
   val stallRobFull    = Input(Bool())
-  val stallDependency = Input(Bool())
   val serializeActive = Input(Bool())
   val serialAtHead    = Input(Bool())
   val stallMem        = Input(Bool())
@@ -110,7 +109,7 @@ class SimMonitor(implicit p: HamshotParameter) extends Module {
 
   io.sim.stats.stallFetchEmpty  := io.stallFetchEmpty
   io.sim.stats.stallRobFull     := io.stallRobFull
-  io.sim.stats.stallDependency  := io.stallDependency
+  io.sim.stats.stallDependency  := io.robWaiting && !io.robReady
   io.sim.stats.stallSerial      := io.serializeActive || io.serialAtHead
   io.sim.stats.stallMem         := io.stallMem
   io.sim.stats.stallMdu         := io.stallMdu

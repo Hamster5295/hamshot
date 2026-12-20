@@ -70,8 +70,7 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
 
   private val csr = Module(new CsrFile)
 
-  private val head      = io.headEntry
-  private val headEntry = io.headEntry
+  private val head = io.headEntry
 
   private val serialAtHead = head.valid && !head.done && !head.exc &&
     (head.info.opClass === OpClass.csr ||

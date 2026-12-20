@@ -24,6 +24,9 @@ class RedirectUnitIO(implicit p: HamshotParameter) extends Bundle {
   val pipelineFlushNow   = Input(Bool())
   val pipelineFlushPcNow = Input(UInt(32.W))
 
+  val fetchFlushReq   = Input(Bool())
+  val fetchFlushReady = Input(Bool())
+
   val branchFlushQ       = Output(Bool())
   val branchFlushIdxQ    = Output(UInt(RobConfig.IdxWidth.W))
   val branchFlushTargetQ = Output(UInt(32.W))
@@ -36,6 +39,7 @@ class RedirectUnitIO(implicit p: HamshotParameter) extends Bundle {
   val mretPcQ      = Output(UInt(32.W))
   val fenceiFlushQ = Output(Bool())
   val fencePcQ     = Output(UInt(32.W))
+  val fetchFlush   = Output(Bool())
 }
 
 /** Registers pipeline redirects and assembles BPU recovery metadata. */
@@ -90,4 +94,6 @@ class RedirectUnit(implicit p: HamshotParameter) extends Module {
   io.mretPcQ            := mretPcQ
   io.fenceiFlushQ       := fenceiFlushQ
   io.fencePcQ           := fencePcQ
+  io.fetchFlush         := io.fetchFlushReq && io.fetchFlushReady &&
+    p.L1Cache.I.Enabled.B
 }
