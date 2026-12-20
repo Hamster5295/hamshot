@@ -6,6 +6,7 @@ import hamshot.FetchPort
 import hamshot.FetchResp
 import hamshot.HamshotParameter
 import hamshot.biu.BiuClient
+import hamshot.biu.BiuUtils
 import hamshot.biu.BiuWriteData
 
 class L1ICacheIO(implicit p: HamshotParameter) extends Bundle {
@@ -157,30 +158,19 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val fillFault    = RegInit(false.B)
   private val missData     = RegInit(0.U(64.W))
 
-  private def setOf(addr: UInt): UInt =
-    addr(offW + idxW - 1, offW)
-  private def tagOf(addr: UInt): UInt =
-    addr(31, offW + idxW)
-  private def wordOf(addr: UInt): UInt =
-    if (lineQwords > 1) (addr >> 3)(pairW - 1, 0) else 0.U(pairW.W)
-  private def dataAddr(set: UInt, way: UInt, word: UInt): UInt = {
-    val withWay = if (ways > 1) Cat(set, way, word) else Cat(set, word)
-    if (lineQwords > 1) withWay
-    else if (ways > 1) Cat(set, way)
-    else set
-  }
+  private val geo = new CacheGeometry(offW, idxW, pairW, ways, lineQwords)
 
   // Combinational lookup for the registered input request.
   private val candidateAddr = s0Addr
-  private val candSet       = setOf(candidateAddr)
-  private val candTag       = tagOf(candidateAddr)
-  private val candWord      = wordOf(candidateAddr)
+  private val candSet       = geo.setOf(candidateAddr)
+  private val candTag       = geo.tagOf(candidateAddr)
+  private val candWord      = geo.qwordOf(candidateAddr)
 
   private val tagLookup   = VecInit((0 until ways).map(w => tagMem(w)(candSet)))
   private val validLookup =
     VecInit((0 until ways).map(w => validMem(w)(candSet)))
-  private val snoopSet  = setOf(io.snoop.bits.addr)
-  private val snoopTag  = tagOf(io.snoop.bits.addr)
+  private val snoopSet  = geo.setOf(io.snoop.bits.addr)
+  private val snoopTag  = geo.tagOf(io.snoop.bits.addr)
   private val snoopTags = VecInit((0 until ways).map(w => tagMem(w)(snoopSet)))
   private val snoopValids =
     VecInit((0 until ways).map(w => validMem(w)(snoopSet)))
@@ -290,8 +280,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val readEn     = s0Advance || stageHold
   private val dataRdAddr = Mux(
     s0Advance,
-    dataAddr(candSet, candWay, candWord),
-    dataAddr(s1Set, s1Way, s1Word),
+    geo.dataAddr(candSet, candWay, candWord),
+    geo.dataAddr(s1Set, s1Way, s1Word),
   )
   hitData := dataMem.read(dataRdAddr, readEn)
 
@@ -343,15 +333,10 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   io.stats.miss := s1Valid && s1Fresh && !s1Prefetch && !s1Hit
 
   // Bus request/response wiring for the refill state machine.
-  io.biu.req.valid          := missActive && missState === mReq
-  io.biu.req.bits.write     := false.B
-  io.biu.req.bits.addr      := Cat(missAddr(31, offW), 0.U(offW.W))
-  io.biu.req.bits.len       := (lineWords - 1).U(4.W)
-  io.biu.req.bits.atomic    := false.B
-  io.biu.req.bits.atomicOp  := 0.U
-  io.biu.req.bits.atomicSrc := 0.U
-  io.biu.wdata.valid        := false.B
-  io.biu.wdata.bits         := 0.U.asTypeOf(new BiuWriteData)
+  BiuUtils.tieIdle(io.biu)
+  io.biu.req.valid     := missActive && missState === mReq
+  io.biu.req.bits.addr := Cat(missAddr(31, offW), 0.U(offW.W))
+  io.biu.req.bits.len  := (lineWords - 1).U(4.W)
 
   private val fillLast      = beatIdx === (lineWords - 1).U
   private val fillCanFinish =
@@ -435,7 +420,7 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     fillFault := missFinalFault
     when(beatIdx(0) === 1.U) {
       dataMem.write(
-        dataAddr(missSet, missVictim, (beatIdx >> 1)(pairW - 1, 0)),
+        geo.dataAddr(missSet, missVictim, (beatIdx >> 1)(pairW - 1, 0)),
         Cat(io.biu.resp.bits.data, fillLow),
       )
       when((beatIdx >> 1) === missWord) {

@@ -6,7 +6,9 @@ import hamshot.HamshotParameter
 import hamshot.biu.BiuClient
 import hamshot.biu.BiuRequest
 import hamshot.biu.BiuResponse
+import hamshot.biu.BiuUtils
 import hamshot.biu.BiuWriteData
+import hamshot.utils.CoreUtils.mergeBytes
 
 /**
   * Shared L2 cache and coherence point for the dual-core system.
@@ -65,21 +67,7 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     VecInit(Seq.fill(sets)(0.U(wayW.W))),
   )
 
-  private def setOf(addr: UInt): UInt =
-    addr(offW + idxW - 1, offW)
-  private def tagOf(addr: UInt): UInt =
-    addr(31, offW + idxW)
-  private def wordOf(addr: UInt):     UInt = (addr >> 2)(wordW - 1, 0)
-  private def lineAddrOf(addr: UInt): UInt =
-    Cat(addr(31, offW), 0.U(offW.W))
-  private def dataAddr(set: UInt, word: UInt): UInt =
-    Cat(set, word)
-  private def mergeBytes(old: UInt, data: UInt, strb: UInt): UInt = {
-    val bytes = (0 until 4).map { i =>
-      Mux(strb(i), data(8 * i + 7, 8 * i), old(8 * i + 7, 8 * i))
-    }
-    Cat(bytes(3), bytes(2), bytes(1), bytes(0))
-  }
+  private val geo = new CacheGeometry(offW, idxW, wordW, 1, lineWords)
 
   private val lineBuf       = Reg(Vec(lineWords, UInt(32.W)))
   private val snoopMask     = RegInit(0.U(4.W))
@@ -149,11 +137,7 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     io.snoop(i).valid     := false.B
     io.snoop(i).bits.addr := 0.U
   }
-  io.biu.req.valid   := false.B
-  io.biu.req.bits    := 0.U.asTypeOf(new BiuRequest)
-  io.biu.wdata.valid := false.B
-  io.biu.wdata.bits  := 0.U.asTypeOf(new BiuWriteData)
-  io.biu.resp.ready  := false.B
+  BiuUtils.tieIdle(io.biu)
 
   private val lastBeat = beatIdx === (lineWords - 1).U
 
@@ -178,10 +162,10 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
       opAtomicSrc  := io.clients(selIdx).req.bits.atomicSrc
       opAddr       := io.clients(selIdx).req.bits.addr
       opLen        := io.clients(selIdx).req.bits.len
-      opLine       := lineAddrOf(io.clients(selIdx).req.bits.addr)
-      opSet        := setOf(io.clients(selIdx).req.bits.addr)
-      opTag        := tagOf(io.clients(selIdx).req.bits.addr)
-      opWord       := wordOf(io.clients(selIdx).req.bits.addr)
+      opLine       := geo.lineAddrOf(io.clients(selIdx).req.bits.addr)
+      opSet        := geo.setOf(io.clients(selIdx).req.bits.addr)
+      opTag        := geo.tagOf(io.clients(selIdx).req.bits.addr)
+      opWord       := geo.wordOf(io.clients(selIdx).req.bits.addr)
       fillFault    := false.B
       respFault    := false.B
       state        := Mux(
@@ -374,7 +358,7 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
       opWord,
     ),
   )
-  private val rdAddr = dataAddr(opSet, lineRdWord)
+  private val rdAddr = geo.dataAddr(opSet, lineRdWord)
   private val rdData = Wire(Vec(ways, UInt(32.W)))
   for (w <- 0 until ways) {
     rdData(w) := dataMem(w).read(rdAddr, lineRdEn && opWay === w.U)
@@ -422,7 +406,7 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
   when(state === sWrHitCommit) {
     for (w <- 0 until ways) {
       when(opWay === w.U) {
-        dataMem(w).write(dataAddr(opSet, opWord), wdataData)
+        dataMem(w).write(geo.dataAddr(opSet, opWord), wdataData)
         dirty(w)(opSet) := true.B
         dir(w)(opSet)   := opKeepDir
       }
@@ -440,7 +424,7 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     val merged = mergeBytes(rdData(opWay), wdataData, wdataStrb)
     for (w <- 0 until ways) {
       when(opWay === w.U) {
-        dataMem(w).write(dataAddr(opSet, opWord), merged)
+        dataMem(w).write(geo.dataAddr(opSet, opWord), merged)
         dirty(w)(opSet) := true.B
         dir(w)(opSet)   := opKeepDir
       }
@@ -522,7 +506,7 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     for (w <- 0 until ways) {
       when(opWay === w.U) {
         dataMem(w).write(
-          dataAddr(opSet, beatIdx),
+          geo.dataAddr(opSet, beatIdx),
           io.biu.resp.bits.data,
         )
       }

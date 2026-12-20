@@ -11,8 +11,7 @@ import hamshot.FetchResp
 import hamshot.HamshotParameter
 import hamshot.biu.Biu
 import hamshot.biu.BiuClient
-import hamshot.biu.BiuRequest
-import hamshot.biu.BiuWriteData
+import hamshot.biu.BiuUtils
 
 class MemorySubsystemIO(implicit p: HamshotParameter) extends Bundle {
   val imem             = Flipped(new FetchPort)
@@ -52,32 +51,10 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   private val dcache =
     if (dCacheOn) Some(Module(new L1DCache)) else None
 
-  private def attach(dst: BiuClient, src: BiuClient): Unit = {
-    dst.req.valid := src.req.valid
-    dst.req.bits  := src.req.bits
-    src.req.ready := dst.req.ready
-
-    dst.wdata.valid := src.wdata.valid
-    dst.wdata.bits  := src.wdata.bits
-    src.wdata.ready := dst.wdata.ready
-
-    src.resp.valid := dst.resp.valid
-    src.resp.bits  := dst.resp.bits
-    dst.resp.ready := src.resp.ready
-  }
-
-  private def tieIdle(dst: BiuClient): Unit = {
-    dst.req.valid   := false.B
-    dst.req.bits    := 0.U.asTypeOf(new BiuRequest)
-    dst.wdata.valid := false.B
-    dst.wdata.bits  := 0.U.asTypeOf(new BiuWriteData)
-    dst.resp.ready  := false.B
-  }
-
-  icache.foreach(c => attach(io.biu(Biu.IcacheClient), c.io.biu))
-  dcache.foreach(c => attach(io.biu(Biu.DcacheClient), c.io.biu))
-  if (!iCacheOn) tieIdle(io.biu(Biu.IcacheClient))
-  if (!dCacheOn) tieIdle(io.biu(Biu.DcacheClient))
+  icache.foreach(c => BiuUtils.attach(io.biu(Biu.IcacheClient), c.io.biu))
+  dcache.foreach(c => BiuUtils.attach(io.biu(Biu.DcacheClient), c.io.biu))
+  if (!iCacheOn) BiuUtils.tieIdle(io.biu(Biu.IcacheClient))
+  if (!dCacheOn) BiuUtils.tieIdle(io.biu(Biu.DcacheClient))
 
   icache.foreach(c => c.io.snoop <> io.iSnoop)
   dcache.foreach(c => c.io.snoop <> io.dSnoop)
@@ -87,9 +64,9 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   if (!dCacheOn) {
     io.dSnoop.ready := true.B
   }
-  attach(io.biu(Biu.IUncachedClient), ufetch.io.biu)
-  attach(io.biu(Biu.DUncachedClient), udata.io.biu)
-  attach(io.biu(Biu.PtwClient), ptwData.io.biu)
+  BiuUtils.attach(io.biu(Biu.IUncachedClient), ufetch.io.biu)
+  BiuUtils.attach(io.biu(Biu.DUncachedClient), udata.io.biu)
+  BiuUtils.attach(io.biu(Biu.PtwClient), ptwData.io.biu)
 
   // PMA decode on the incoming demand requests.
   pma.io.iAddr  := io.imem.req.bits.addr

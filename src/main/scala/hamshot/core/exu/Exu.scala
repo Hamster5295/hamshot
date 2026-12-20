@@ -7,6 +7,7 @@ import hamshot.HamshotParameter
 import hamshot.core.frontend.BpuUpdate
 import hamshot.core.lsu.LsuReq
 import hamshot.core.lsu.LsuSync
+import hamshot.core.lsu.LsuUtils
 import hamshot.core.rob.Completion
 import hamshot.core.rob.ExecuteEntry
 import hamshot.core.rob.IssueToken
@@ -176,24 +177,6 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   def isCtrlClass(op: OpClass.Type): Bool =
     op === OpClass.branch || op === OpClass.jal || op === OpClass.jalr
-
-  // Multiply results and branches occupy distinct ROB entries, so equality
-  // does not need to be excluded here.
-  def youngerThan(idx: UInt, ref: UInt): Bool =
-    (idx - io.robHead) > (ref - io.robHead)
-
-  def extractLoad(merged: UInt, eff: UInt, funct3: UInt): UInt = {
-    val shifted = merged >> Cat(eff(1, 0), 0.U(3.W))
-    val loaded  = WireDefault(shifted)
-    switch(funct3) {
-      is("b000".U)(loaded := Cat(Fill(24, shifted(7)), shifted(7, 0)))
-      is("b001".U)(loaded := Cat(Fill(16, shifted(15)), shifted(15, 0)))
-      is("b010".U)(loaded := shifted)
-      is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
-      is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
-    }
-    loaded
-  }
 
   def controlTarget(e: ExecuteEntry): UInt = {
     val pcImm      = e.pc + e.info.imm
@@ -421,7 +404,7 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val bypassResult  = Mux(
     bypassSync,
     bypassRaw,
-    extractLoad(bypassRaw, bypassEff, bypassFunc),
+    LsuUtils.extractLoad(bypassRaw, bypassEff, bypassFunc),
   )
   io.bypassComp        := 0.U.asTypeOf(new Completion)
   io.bypassComp.valid  := bypassV
@@ -592,8 +575,10 @@ class Exu(implicit p: HamshotParameter) extends Module {
       // Compare against both possible branch indices in parallel so the
       // ALU/mispredict result only drives the final combine.
       val idx   = mulNext(r).bits.idx
-      val kill0 = mispredict0 && youngerThan(idx, issIdx0)
-      val kill1 = mispredict1 && youngerThan(idx, issIdx1)
+      val kill0 = mispredict0 &&
+        LsuUtils.youngerThanRef(idx, io.robHead, issIdx0)
+      val kill1 = mispredict1 &&
+        LsuUtils.youngerThanRef(idx, io.robHead, issIdx1)
       mulPending(r).valid := mulNext(r).valid && !(kill0 || kill1)
       mulPending(r).bits  := mulNext(r).bits
     }

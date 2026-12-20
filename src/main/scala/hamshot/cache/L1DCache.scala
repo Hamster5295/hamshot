@@ -7,7 +7,9 @@ import hamshot.DataReq
 import hamshot.DataResp
 import hamshot.HamshotParameter
 import hamshot.biu.BiuClient
+import hamshot.biu.BiuUtils
 import hamshot.biu.BiuWriteData
+import hamshot.utils.CoreUtils.mergeBytes
 
 class L1DCacheIO(implicit p: HamshotParameter) extends Bundle {
   val dmem       = Flipped(new DataPort)
@@ -111,19 +113,7 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val s1VictimValid = RegInit(false.B)
   private val s1VictimDirty = RegInit(false.B)
 
-  private def setOf(addr: UInt): UInt =
-    addr(offW + idxW - 1, offW)
-  private def tagOf(addr: UInt): UInt =
-    addr(31, offW + idxW)
-  private def wordOf(addr: UInt): UInt = (addr >> 2)(wordW - 1, 0)
-  private def mergeBytes(old: UInt, data: UInt, strb: UInt): UInt = {
-    val bytes = (0 until 4).map { i =>
-      Mux(strb(i), data(8 * i + 7, 8 * i), old(8 * i + 7, 8 * i))
-    }
-    Cat(bytes(3), bytes(2), bytes(1), bytes(0))
-  }
-  private def dataAddr(set: UInt, way: UInt, word: UInt): UInt =
-    if (ways > 1) Cat(set, way, word) else Cat(set, word)
+  private val geo = new CacheGeometry(offW, idxW, wordW, ways, lineWords)
 
   private val lastWriteValid = RegInit(false.B)
   private val lastWriteAddr  = RegInit(0.U(32.W))
@@ -223,9 +213,9 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   inputReq.atomicSrc := io.dmem.req.bits.atomicSrc
 
   // Combinational lookup for the registered input request.
-  private val candSet  = setOf(s0Req.addr)
-  private val candTag  = tagOf(s0Req.addr)
-  private val candWord = wordOf(s0Req.addr)
+  private val candSet  = geo.setOf(s0Req.addr)
+  private val candTag  = geo.tagOf(s0Req.addr)
+  private val candWord = geo.wordOf(s0Req.addr)
 
   // Tag directory read: candidate lookup or flush scan.
   private val flushTagRead = opState === sFlushRead ||
@@ -239,8 +229,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val atomicInvValid = opState === sAtomicReq && io.biu.req.fire
   private val invValid       = io.invalidate.valid || atomicInvValid
   private val invAddr   = Mux(io.invalidate.valid, io.invalidate.bits, opAddr)
-  private val snoopSet  = setOf(io.snoop.bits.addr)
-  private val snoopTag  = tagOf(io.snoop.bits.addr)
+  private val snoopSet  = geo.setOf(io.snoop.bits.addr)
+  private val snoopTag  = geo.tagOf(io.snoop.bits.addr)
   private val snoopTags = VecInit((0 until ways).map(w => tagMem(w)(snoopSet)))
   private val snoopValids =
     VecInit((0 until ways).map(w => validMem(w)(snoopSet)))
@@ -259,8 +249,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val candVictimDirty = dirtyLookup(candVictim)
   private val candVictimTag   = tagLookup(candVictim)
 
-  private val candDataAddr = dataAddr(candSet, candWay, candWord)
-  private val s1DataAddr   = dataAddr(s1Set, s1Way, s1Word)
+  private val candDataAddr = geo.dataAddr(candSet, candWay, candWord)
+  private val s1DataAddr   = geo.dataAddr(s1Set, s1Way, s1Word)
 
   // Atomic requests use the same registered s0 lookup as normal requests;
   // only the decision to start the bypass/writeback FSM waits for registered
@@ -325,10 +315,10 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val dataRdEn   = s0Advance || wbReadEn || wbHold || stageHold
   private val dataRdAddr = Mux(
     wbReadEn,
-    dataAddr(opSet, opVictim, wbReadIdx),
+    geo.dataAddr(opSet, opVictim, wbReadIdx),
     Mux(
       wbHold,
-      dataAddr(opSet, opVictim, opWbIdx),
+      geo.dataAddr(opSet, opVictim, opWbIdx),
       Mux(s0Advance, candDataAddr, s1DataAddr),
     ),
   )
@@ -366,13 +356,7 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   io.stats.miss := s1Valid && s1Fresh && !s1Prefetch && !s1Hit
 
   // BIU request mux.
-  io.biu.req.valid          := false.B
-  io.biu.req.bits.write     := false.B
-  io.biu.req.bits.addr      := 0.U
-  io.biu.req.bits.len       := 0.U
-  io.biu.req.bits.atomic    := false.B
-  io.biu.req.bits.atomicOp  := 0.U
-  io.biu.req.bits.atomicSrc := 0.U
+  BiuUtils.tieIdle(io.biu)
   when(opState === sWbReq) {
     io.biu.req.valid      := true.B
     io.biu.req.bits.write := true.B
@@ -404,8 +388,6 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   }
 
   // BIU write-data mux.
-  io.biu.wdata.valid := false.B
-  io.biu.wdata.bits  := 0.U.asTypeOf(new BiuWriteData)
   when(opState === sWbSend && wbDataReady) {
     io.biu.wdata.valid     := true.B
     io.biu.wdata.bits.data := wbData
@@ -424,7 +406,6 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   }
 
   // BIU response ready.
-  io.biu.resp.ready := false.B
   when(opState === sWbResp) {
     io.biu.resp.ready := true.B
   }.elsewhen(opState === sBypassResp) {
@@ -519,8 +500,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     s1DataAddr,
     Mux(
       fillWriteEn,
-      dataAddr(opSet, opVictim, opBeatIdx),
-      dataAddr(opSet, opVictim, opWord),
+      geo.dataAddr(opSet, opVictim, opBeatIdx),
+      geo.dataAddr(opSet, opVictim, opWord),
     ),
   )
   private val dataWrData = Mux(
@@ -823,8 +804,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val invTakeDirect  = invCanTake && !invPend(0).valid && invValid
   private val invTake        = invTakePending || invTakeDirect
   private val invAddrNow     = Mux(invTakePending, invPend(0).bits, invAddr)
-  private val invSetNow      = setOf(invAddrNow)
-  private val invTagNow      = tagOf(invAddrNow)
+  private val invSetNow      = geo.setOf(invAddrNow)
+  private val invTagNow      = geo.tagOf(invAddrNow)
   private val invTags   = VecInit((0 until ways).map(w => tagMem(w)(invSetNow)))
   private val invValids =
     VecInit((0 until ways).map(w => validMem(w)(invSetNow)))

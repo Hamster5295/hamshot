@@ -89,11 +89,7 @@ class HamshotDual(implicit p: HamshotParameter) extends Module {
   }
   biu.io.clients(0) <> busArb.io.out
   for (i <- 1 until Biu.ClientCount) {
-    biu.io.clients(i).req.valid   := false.B
-    biu.io.clients(i).req.bits    := 0.U.asTypeOf(new BiuRequest)
-    biu.io.clients(i).wdata.valid := false.B
-    biu.io.clients(i).wdata.bits  := 0.U.asTypeOf(new BiuWriteData)
-    biu.io.clients(i).resp.ready  := false.B
+    BiuUtils.tieIdle(biu.io.clients(i))
   }
 
   if (p.BiuKind == "simple") {

@@ -115,48 +115,21 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val memKilled = RegInit(false.B)
   val branchAge = io.branchFlushIdx - io.head
 
-  // LQ entries and in-flight loads are never the flushing control instruction,
-  // so their indices are distinct from branchFlushIdx.
-  def youngerThan(idx: UInt, refAge: UInt): Bool = (idx - io.head) > refAge
-
   val e0 = io.reqEntry
 
   val sq = Module(new StoreQueue)
-  sq.io.allocStore        := io.allocStore
-  sq.io.head              := io.head
-  sq.io.tail              := io.tail
-  sq.io.trapValid         := io.trapValid
-  sq.io.branchFlush.valid := io.branchFlush
-  sq.io.branchFlush.bits  := io.branchFlushIdx
-  sq.io.reqIdx            := io.reqIdx
-  io.storeSpace           := sq.io.storeSpace
-  io.headStore            := sq.io.headStore
+  LsuUtils.connectStoreQueue(sq, io)
 
   val effAddr  = e0.effAddr
   val wordAddr = Cat(effAddr(31, 2), 0.U(2.W))
   // Loads and stores share lane selection; funct3(2) only controls extension.
-  val aligned  = WireDefault(true.B)
-  val byteMask = WireDefault("b1111".U(4.W))
-  switch(e0.funct3(1, 0)) {
-    is("b00".U)(byteMask := ("b0001".U(4.W) << effAddr(1, 0)))
-    is("b01".U) {
-      aligned  := effAddr(0) === 0.U
-      byteMask := ("b0011".U(4.W) << effAddr(1, 0))
-    }
-    is("b10".U)(aligned := effAddr(1, 0) === 0.U)
-  }
+  val (aligned, byteMask) = LsuUtils.alignInfo(e0.funct3, effAddr)
   // Direct EX-cycle load fast path alignment and word address.
   val fastEffAddr = io.fastEntry.effAddr
   val fastWord    = Cat(fastEffAddr(31, 2), 0.U(2.W))
-  val fastAligned = WireDefault(true.B)
-  switch(io.fastEntry.funct3(1, 0)) {
-    is("b01".U)(fastAligned := fastEffAddr(0) === 0.U)
-    is("b10".U)(fastAligned := fastEffAddr(1, 0) === 0.U)
-  }
+  val fastAligned = LsuUtils.isAligned(io.fastEntry.funct3, fastEffAddr)
 
-  val storeDataRaw     = e0.storeDataRaw
-  val storeDataShifted = storeDataRaw << Cat(effAddr(1, 0), 0.U(3.W))
-  val storeData        = storeDataShifted(31, 0)
+  val storeData = LsuUtils.storeData(e0.storeDataRaw, effAddr)
 
   sq.io.wordAddr := wordAddr
   val fwdData = sq.io.fwdData
@@ -177,19 +150,6 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val loadStart      = reqValid && isLoad && aligned
   val loadMisal      = reqValid && isLoad && !aligned
   val loadFwdCovered = (fwdMask & byteMask) === byteMask
-
-  def extractLoad(merged: UInt, eff: UInt, funct3: UInt): UInt = {
-    val shifted = merged >> Cat(eff(1, 0), 0.U(3.W))
-    val loaded  = WireDefault(shifted)
-    switch(funct3) {
-      is("b000".U)(loaded := Cat(Fill(24, shifted(7)), shifted(7, 0)))
-      is("b001".U)(loaded := Cat(Fill(16, shifted(15)), shifted(15, 0)))
-      is("b010".U)(loaded := shifted)
-      is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
-      is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
-    }
-    loaded
-  }
 
   val loadBypassStart = loadStart && loadFwdCovered
   val loadMissStart   = loadStart && !loadFwdCovered
@@ -231,7 +191,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val lqSkipHead  = lqSkipValid && lqSkipSlot === lqHead
   val qHeadKilled = !lqEmpty &&
     (lqKilled(lqHead) || lqSkipHead ||
-      (io.branchFlush && youngerThan(qHead.idx, branchAge)))
+      (io.branchFlush && LsuUtils.youngerThan(qHead.idx, io.head, branchAge)))
   val lqDropHead = !lqEmpty && !io.trapValid && qHeadKilled
 
   val idleQueuedLoadReq = memState === memIdle && !storeCommitStart &&
@@ -280,17 +240,9 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
 
   val respFwdData = Mux(fastDup, fwdData, memFwdData)
   val respFwdMask = Mux(fastDup, fwdMask, memFwdMask)
-  val respBytes   = Wire(Vec(4, UInt(8.W)))
-  for (bi <- 0 until 4) {
-    respBytes(bi) := Mux(
-      respFwdMask(bi),
-      respFwdData(8 * bi + 7, 8 * bi),
-      io.dmem.resp.bits.rdata(8 * bi + 7, 8 * bi),
-    )
-  }
-  val respMerged =
-    Cat(respBytes(3), respBytes(2), respBytes(1), respBytes(0))
-  val respLoaded = extractLoad(respMerged, memEffAddr, memFunct3)
+  val respMerged  =
+    LsuUtils.mergeResponse(io.dmem.resp.bits.rdata, respFwdData, respFwdMask)
+  val respLoaded = LsuUtils.extractLoad(respMerged, memEffAddr, memFunct3)
 
   comp.idx := memIdx
   comp.pd  := memPd
@@ -427,7 +379,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   }.elsewhen(
     io.branchFlush &&
       (memState === memLoadReq || memState === memLoadRsp) &&
-      youngerThan(memIdx, branchAge),
+      LsuUtils.youngerThan(memIdx, io.head, branchAge),
   ) {
     memKilled := true.B
   }.elsewhen(memState === memIdle) {
@@ -451,7 +403,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
       for (i <- 0 until lqDepth) {
         val offset = (i.U - lqHead)(lqPtrW - 1, 0)
         val live   = offset < lqCount
-        when(live && youngerThan(lqIdx(i), branchAge)) {
+        when(live && LsuUtils.youngerThan(lqIdx(i), io.head, branchAge)) {
           lqKilled(i) := true.B
         }
       }

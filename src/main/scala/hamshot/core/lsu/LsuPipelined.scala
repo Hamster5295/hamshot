@@ -60,46 +60,20 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   private val fastReplayPending = RegInit(false.B)
 
   private val branchAge = io.branchFlushIdx - io.head
-  private def youngerThan(idx: UInt, refAge: UInt): Bool =
-    (idx - io.head) > refAge
 
   private val sq = Module(new StoreQueue)
-  sq.io.allocStore        := io.allocStore
-  sq.io.head              := io.head
-  sq.io.tail              := io.tail
-  sq.io.trapValid         := io.trapValid
-  sq.io.branchFlush.valid := io.branchFlush
-  sq.io.branchFlush.bits  := io.branchFlushIdx
-  sq.io.reqIdx            := io.reqIdx
-  io.storeSpace           := sq.io.storeSpace
-  io.headStore            := sq.io.headStore
+  LsuUtils.connectStoreQueue(sq, io)
 
-  private val e0       = io.reqEntry
-  private val effAddr  = e0.effAddr
-  private val wordAddr = Cat(effAddr(31, 2), 0.U(2.W))
-  private val aligned  = WireDefault(true.B)
-  private val byteMask = WireDefault("b1111".U(4.W))
-  switch(e0.funct3(1, 0)) {
-    is("b00".U)(byteMask := ("b0001".U(4.W) << effAddr(1, 0)))
-    is("b01".U) {
-      aligned  := effAddr(0) === 0.U
-      byteMask := ("b0011".U(4.W) << effAddr(1, 0))
-    }
-    is("b10".U)(aligned := effAddr(1, 0) === 0.U)
-  }
+  private val e0                  = io.reqEntry
+  private val effAddr             = e0.effAddr
+  private val wordAddr            = Cat(effAddr(31, 2), 0.U(2.W))
+  private val (aligned, byteMask) = LsuUtils.alignInfo(e0.funct3, effAddr)
 
   private val fastEffAddr = io.fastEntry.effAddr
   private val fastWord    = Cat(fastEffAddr(31, 2), 0.U(2.W))
-  private val fastAligned = WireDefault(true.B)
-  switch(io.fastEntry.funct3(1, 0)) {
-    is("b01".U)(fastAligned := fastEffAddr(0) === 0.U)
-    is("b10".U)(fastAligned := fastEffAddr(1, 0) === 0.U)
-  }
+  private val fastAligned = LsuUtils.isAligned(io.fastEntry.funct3, fastEffAddr)
 
-  private val storeDataRaw     = e0.storeDataRaw
-  private val storeDataShifted =
-    storeDataRaw << Cat(effAddr(1, 0), 0.U(3.W))
-  private val storeData = storeDataShifted(31, 0)
+  private val storeData = LsuUtils.storeData(e0.storeDataRaw, effAddr)
 
   sq.io.wordAddr := wordAddr
   private val fwdData = sq.io.fwdData
@@ -120,7 +94,7 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   private val loadMisal      = reqValid && isLoad && !aligned
   private val loadFwdCovered = (fwdMask & byteMask) === byteMask
   private val newLoadKilled  =
-    io.branchFlush && youngerThan(io.reqIdx, branchAge)
+    io.branchFlush && LsuUtils.youngerThan(io.reqIdx, io.head, branchAge)
   private val loadBypassStart = loadStart && loadFwdCovered
   private val loadNeedMemory  =
     loadStart && !loadFwdCovered && !newLoadKilled
@@ -131,27 +105,10 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   sq.io.write.bits.data := storeData
   sq.io.write.bits.strb := byteMask
 
-  private def extractLoad(
-      merged: UInt,
-      eff:    UInt,
-      funct3: UInt,
-  ): UInt = {
-    val shifted = merged >> Cat(eff(1, 0), 0.U(3.W))
-    val loaded  = WireDefault(shifted)
-    switch(funct3) {
-      is("b000".U)(loaded := Cat(Fill(24, shifted(7)), shifted(7, 0)))
-      is("b001".U)(loaded := Cat(Fill(16, shifted(15)), shifted(15, 0)))
-      is("b010".U)(loaded := shifted)
-      is("b100".U)(loaded := Cat(0.U(24.W), shifted(7, 0)))
-      is("b101".U)(loaded := Cat(0.U(16.W), shifted(15, 0)))
-    }
-    loaded
-  }
-
   private val qHead       = lqEntries(lqHead)
   private val qHeadKilled = !lqEmpty &&
     (lqKilled(lqHead) ||
-      (io.branchFlush && youngerThan(qHead.idx, branchAge)))
+      (io.branchFlush && LsuUtils.youngerThan(qHead.idx, io.head, branchAge)))
   private val lqDropHead = !lqEmpty && !io.trapValid && qHeadKilled
 
   private val storeRetire      = WireDefault(false.B)
@@ -276,18 +233,14 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   private val respFire = metaLive && io.dmem.resp.valid &&
     io.dmem.resp.ready
 
-  private val respMerged = Wire(Vec(4, UInt(8.W)))
-  for (i <- 0 until 4) {
-    respMerged(i) := Mux(
-      headMeta.fwdMask(i),
-      headMeta.fwdData(8 * i + 7, 8 * i),
-      io.dmem.resp.bits.rdata(8 * i + 7, 8 * i),
+  private val respMerged =
+    LsuUtils.mergeResponse(
+      io.dmem.resp.bits.rdata,
+      headMeta.fwdData,
+      headMeta.fwdMask,
     )
-  }
-  private val respWord =
-    Cat(respMerged(3), respMerged(2), respMerged(1), respMerged(0))
   private val respLoaded =
-    extractLoad(respWord, headMeta.eff, headMeta.funct3)
+    LsuUtils.extractLoad(respMerged, headMeta.eff, headMeta.funct3)
 
   private val comp = WireDefault(0.U.asTypeOf(new Completion))
   private val sync = WireDefault(0.U.asTypeOf(new LsuSync))
@@ -365,7 +318,7 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
       for (i <- 0 until lqDepth) {
         val offset = (i.U - lqHead)(lqPtrW - 1, 0)
         val live   = offset < lqCount
-        when(live && youngerThan(lqIdx(i), branchAge)) {
+        when(live && LsuUtils.youngerThan(lqIdx(i), io.head, branchAge)) {
           lqKilled(i) := true.B
         }
       }
@@ -397,7 +350,7 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
       meta(i)
     }
     val killNow = io.branchFlush && !src.isStore &&
-      youngerThan(src.idx, branchAge)
+      LsuUtils.youngerThan(src.idx, io.head, branchAge)
     val fwdUpdate = aguIsFast && !src.isStore &&
       src.idx === io.reqIdx
     metaNext(i)         := src

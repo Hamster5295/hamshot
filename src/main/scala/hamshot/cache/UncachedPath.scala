@@ -10,7 +10,7 @@ import hamshot.FetchReq
 import hamshot.FetchResp
 import hamshot.HamshotParameter
 import hamshot.biu.BiuClient
-import hamshot.biu.BiuWriteData
+import hamshot.biu.BiuUtils
 
 class UncachedFetchIO(implicit p: HamshotParameter) extends Bundle {
   val req      = Flipped(Decoupled(new FetchReq))
@@ -39,16 +39,11 @@ class UncachedFetch(implicit p: HamshotParameter) extends Module {
   io.req.ready := state === sIdle
   io.busy      := state =/= sIdle
 
-  io.biu.req.valid          := state === sReq
-  io.biu.req.bits.write     := false.B
-  io.biu.req.bits.addr      := addrReg
-  io.biu.req.bits.len       := 1.U
-  io.biu.req.bits.atomic    := false.B
-  io.biu.req.bits.atomicOp  := 0.U
-  io.biu.req.bits.atomicSrc := 0.U
-  io.biu.wdata.valid        := false.B
-  io.biu.wdata.bits         := 0.U.asTypeOf(new BiuWriteData)
-  io.biu.resp.ready         := state === sWait
+  BiuUtils.tieIdle(io.biu)
+  io.biu.req.valid     := state === sReq
+  io.biu.req.bits.addr := addrReg
+  io.biu.req.bits.len  := 1.U
+  io.biu.resp.ready    := state === sWait
 
   io.resp.valid          := state === sResp
   io.resp.bits.inst      := respData
@@ -117,6 +112,7 @@ class UncachedData(implicit p: HamshotParameter) extends Module {
   io.req.ready := state === tIdle
   io.busy      := state =/= tIdle
 
+  BiuUtils.tieIdle(io.biu)
   io.biu.req.valid          := state === tReq
   io.biu.req.bits.write     := reqReg.write && !reqReg.atomic
   io.biu.req.bits.addr      := reqReg.addr
