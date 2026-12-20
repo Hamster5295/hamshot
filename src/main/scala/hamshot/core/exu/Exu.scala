@@ -57,8 +57,7 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
   val fastReqIdx   = Output(UInt(RobConfig.IdxWidth.W))
   val fastReqEntry = Output(new LsuReq)
 
-  val asyncResp       = Output(Bool())
-  val asyncPd         = Output(UInt(p.PhysWidth.W))
+  val asyncWake       = Output(Valid(UInt(p.PhysWidth.W)))
   val issueCount      = Output(UInt(2.W))
   val branchResolved  = Output(Bool())
   val issue0          = Output(Bool())
@@ -517,8 +516,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.branchFlush.bits.rasPtr   := flushRas
   io.branchFlush.bits.kind     := flushType
   io.bpuUpdate                 := bpuUpdate
-  io.asyncResp                 := asyncResp
-  io.asyncPd                   := asyncPd
+  io.asyncWake.valid           := asyncResp
+  io.asyncWake.bits            := asyncPd
   io.issueCount                := PopCount(io.issue.map(_.valid))
   io.branchResolved := (fast0Valid && isCtrlClass(e0.info.opClass)) ||
     (fast1Valid && isCtrlClass(e1.info.opClass))

@@ -9,6 +9,8 @@ import hamshot.FetchPort
 import hamshot.FetchReq
 import hamshot.FetchResp
 import hamshot.HamshotParameter
+import hamshot.core.MmuCsrContext
+import hamshot.core.SfenceEvent
 import hamshot.isa.AtomicOp
 import hamshot.isa.Priv
 
@@ -48,12 +50,8 @@ class MmuIO(implicit p: HamshotParameter) extends Bundle {
   val dmemPhys = new DataPort
   val ptw      = new DataPort
 
-  val priv       = Input(UInt(2.W))
-  val satp       = Input(UInt(32.W))
-  val mstatus    = Input(UInt(32.W))
-  val sfence     = Input(Bool())
-  val sfenceVa   = Input(UInt(32.W))
-  val sfenceAsid = Input(UInt(9.W))
+  val csr        = Input(new MmuCsrContext)
+  val sfence     = Input(Valid(new SfenceEvent))
   val walkAbort  = Input(Bool())
   val fetchFlush = Input(Bool())
 }
@@ -70,14 +68,14 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   private val tlbSuper   = Reg(Vec(tlbEntries, Bool()))
   private val tlbValid   = RegInit(0.U(tlbEntries.W))
   private val tlbRepl    = RegInit(0.U(tlbIdxW.W))
-  private val curAsid    = io.satp(30, 22)
+  private val curAsid    = io.csr.satp(30, 22)
 
-  val priv     = io.priv
+  val priv     = io.csr.priv
   val privM    = priv === Priv.M
-  val sum      = io.mstatus(18)
-  val mxr      = io.mstatus(19)
-  val mprv     = io.mstatus(17)
-  val mpp      = io.mstatus(12, 11)
+  val sum      = io.csr.mstatus(18)
+  val mxr      = io.csr.mstatus(19)
+  val mprv     = io.csr.mstatus(17)
+  val mpp      = io.csr.mstatus(12, 11)
   val dataPriv = Mux(mprv, mpp, priv)
 
   def lookup(va: UInt): TlbLookup = {
@@ -230,7 +228,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   wUpdatedFlags.g := wPteG
   wUpdatedFlags.d := wPteD || wIsWrite
 
-  val wLiveBase  = !wAborted && !io.sfence && !io.walkAbort
+  val wLiveBase  = !wAborted && !io.sfence.valid && !io.walkAbort
   val wLiveData  = wLiveBase && !wOwnerFetch
   val wLiveFetch = wLiveBase && wOwnerFetch
   val wLive      = wLiveData || wLiveFetch
@@ -295,7 +293,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val fLookupVa    = RegInit(0.U(32.W))
   val fLookupPriv  = RegInit(0.U(2.W))
 
-  val fNeedTranslate  = !privM && io.satp(31)
+  val fNeedTranslate  = !privM && io.csr.satp(31)
   val fBlock          = fPendValid || fLookupValid
   val fPendCanForward = fPendValid && fPendForward
   val fPendFaultReady = fPendValid && fPendFault && fOutstandingZero
@@ -373,7 +371,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val dLookupSum       = RegInit(false.B)
   val dLookupMxr       = RegInit(false.B)
 
-  val dNeedTranslate  = dataPriv =/= Priv.M && io.satp(31)
+  val dNeedTranslate  = dataPriv =/= Priv.M && io.csr.satp(31)
   val dBlock          = dPendValid || dLookupValid
   val dPendCanForward = dPendValid && dPendForward
   val dPendFaultReady = dPendValid && dPendFault && dOutstandingZero
@@ -435,7 +433,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val fWalkWant  = fPendValid && fPendWalkReq && !io.fetchFlush
   val startData  = wState === sIdle && dWalkWant
   val startFetch = wState === sIdle && !dWalkWant && fWalkWant
-  val rootAddr   = Cat(io.satp(19, 0), 0.U(12.W))
+  val rootAddr   = Cat(io.csr.satp(19, 0), 0.U(12.W))
 
   when(wState === sIdle) {
     wAborted := false.B
@@ -465,7 +463,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
       wState      := sReq1
     }
   }.otherwise {
-    when(io.sfence || io.walkAbort || (wOwnerFetch && io.fetchFlush)) {
+    when(io.sfence.valid || io.walkAbort || (wOwnerFetch && io.fetchFlush)) {
       wAborted := true.B
     }
   }
@@ -650,16 +648,16 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val fillExisting = fillMatch.asUInt.orR
   val fillIdx = Mux(fillExisting, PriorityEncoder(fillMatch.asUInt), tlbRepl)
   val sfenceClear = VecInit((0 until tlbEntries).map { i =>
-    val vaHit = io.sfenceVa === 0.U || Mux(
+    val vaHit = io.sfence.bits.va === 0.U || Mux(
       tlbSuper(i),
-      tlbVpn(i)(19, 10) === io.sfenceVa(31, 22),
-      tlbVpn(i) === io.sfenceVa(31, 12),
+      tlbVpn(i)(19, 10) === io.sfence.bits.va(31, 22),
+      tlbVpn(i) === io.sfence.bits.va(31, 12),
     )
-    val asidHit = io.sfenceAsid === 0.U ||
-      (!tlbFlags(i).g && tlbAsid(i) === io.sfenceAsid)
+    val asidHit = io.sfence.bits.asid === 0.U ||
+      (!tlbFlags(i).g && tlbAsid(i) === io.sfence.bits.asid)
     tlbValid(i) && vaHit && asidHit
   }).asUInt
-  when(io.sfence) {
+  when(io.sfence.valid) {
     tlbValid := tlbValid & ~sfenceClear
     tlbRepl  := 0.U
   }.elsewhen(wFillEn) {

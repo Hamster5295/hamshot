@@ -24,10 +24,8 @@ class CompletionUnitIO(implicit p: HamshotParameter) extends Bundle {
   val sysExcComp    = Input(new Completion)
   val serialExec0   = Input(new SerialExec0)
 
-  val asyncResp    = Input(Bool())
-  val asyncPd      = Input(UInt(p.PhysWidth.W))
-  val csrDeliver   = Input(Bool())
-  val csrPendingPd = Input(UInt(p.PhysWidth.W))
+  val asyncWake = Input(Valid(UInt(p.PhysWidth.W)))
+  val csrWake   = Input(Valid(UInt(p.PhysWidth.W)))
 
   val comp       = Output(Vec(4, new Completion))
   val wakeComp2  = Output(Valid(UInt(p.PhysWidth.W)))
@@ -81,6 +79,7 @@ class CompletionUnit(implicit p: HamshotParameter) extends Module {
   io.wakeSerial.valid := wakeSerialOk.asUInt.orR
   io.wakeSerial.bits  := Mux1H(wakeSerialOk, wakeSerialCand.map(_.pd))
 
-  io.directWake.valid := io.asyncResp || io.csrDeliver
-  io.directWake.bits  := Mux(io.asyncResp, io.asyncPd, io.csrPendingPd)
+  io.directWake.valid := io.asyncWake.valid || io.csrWake.valid
+  io.directWake.bits  :=
+    Mux(io.asyncWake.valid, io.asyncWake.bits, io.csrWake.bits)
 }

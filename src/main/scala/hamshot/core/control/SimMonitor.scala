@@ -15,10 +15,7 @@ import hamshot.isa.OpClass
 class SimMonitorIO(implicit p: HamshotParameter) extends Bundle {
   val sim = Output(new SimPort)
 
-  val trapValid     = Input(Bool())
-  val trapInterrupt = Input(Bool())
-  val trapEpc       = Input(UInt(32.W))
-  val trapInst      = Input(UInt(32.W))
+  val trap = Input(new TrapReport)
 
   val canCommit0 = Input(Bool())
   val canCommit1 = Input(Bool())
@@ -64,12 +61,12 @@ class SimMonitor(implicit p: HamshotParameter) extends Module {
   private val e1   = io.eHead1
 
   private val trace = WireDefault(0.U.asTypeOf(new CommitTrace))
-  when(io.trapValid) {
+  when(io.trap.valid) {
     trace.valid     := true.B
-    trace.pc        := io.trapEpc
-    trace.inst      := io.trapInst
+    trace.pc        := io.trap.epc
+    trace.inst      := io.trap.inst
     trace.trap      := true.B
-    trace.interrupt := io.trapInterrupt
+    trace.interrupt := io.trap.interrupt
   }.otherwise {
     when(io.canCommit0) {
       trace.valid := true.B

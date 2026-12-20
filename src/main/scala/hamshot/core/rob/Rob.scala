@@ -4,14 +4,14 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.core.BranchFlushPayload
+import hamshot.core.PcRedirect
 import hamshot.isa.OpClass
 
 class RobIO(implicit p: HamshotParameter) extends Bundle {
   val alloc           = Input(Vec(2, Valid(new DispatchEntry)))
   val firstSerial     = Input(Bool())
   val comp            = Input(Vec(4, new Completion))
-  val trapValid       = Input(Bool())
-  val trapPc          = Input(UInt(32.W))
+  val trapRedirect    = Input(Valid(new PcRedirect))
   val branchFlush     = Input(Valid(new BranchFlushPayload))
   val storeRetire     = Input(Bool())
   val hold            = Input(Bool())
@@ -127,7 +127,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   rename.io.alloc      := io.alloc
   rename.io.tail       := tail
   rename.io.recovering := recovering
-  rename.io.trapValid  := io.trapValid
+  rename.io.trapValid  := io.trapRedirect.valid
   iq.io.alloc          := io.alloc
   iq.io.token          := rename.io.token
   iq.io.waitSrc        := rename.io.waitSrc
@@ -136,7 +136,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
   iq.io.head           := head
   iq.io.flush.valid    := io.branchFlush.valid
   iq.io.flush.bits     := io.branchFlush.bits.idx
-  iq.io.trap           := io.trapValid
+  iq.io.trap           := io.trapRedirect.valid
   iq.io.hold           := io.hold
   io.issue             := iq.io.issue
   io.issueSpace        := iq.io.space
@@ -336,7 +336,7 @@ class Rob(implicit p: HamshotParameter) extends Module {
     rename.io.undo(i).bits  := mapping.read(undoTail - (i + 1).U)
   }
   val Seq(h, h1) = io.retire.toSeq
-  io.canCommit0 := h.valid && h.done && !h.exc && !io.trapValid &&
+  io.canCommit0 := h.valid && h.done && !h.exc && !io.trapRedirect.valid &&
     !io.branchFlush.valid && (!recovering || io.storeRetire) &&
     (h.info.opClass =/= OpClass.store || io.storeRetire)
   io.canCommit1 := io.canCommit0 && !recovering && h1.valid && h1.done &&
@@ -369,15 +369,16 @@ class Rob(implicit p: HamshotParameter) extends Module {
     undoCount := undoCount - undoStep
     undoTail  := undoTail - undoStep
   }
-  when(io.trapValid || io.branchFlush.valid) {
+  when(io.trapRedirect.valid || io.branchFlush.valid) {
     // A second older redirect during rollback extends the active undo range.
-    val remaining = Mux(recovering, undoCount - undoStep, 0.U)
-    when(!recovering)(undoTail := tail)
-    undoCount := remaining + count - Mux(io.trapValid, 0.U, survivors)
-    tail := Mux(io.trapValid, head, branchTail)
-    count := Mux(io.trapValid, 0.U, survivors)
-    when(io.trapValid)(archPc  := io.trapPc)
-    when(io.trapValid || (serialId - head) > branchDist)(serial := false.B)
+    val remaining         = Mux(recovering, undoCount - undoStep, 0.U)
+    when(!recovering)(undoTail         := tail)
+    undoCount := remaining + count - Mux(io.trapRedirect.valid, 0.U, survivors)
+    tail := Mux(io.trapRedirect.valid, head, branchTail)
+    count := Mux(io.trapRedirect.valid, 0.U, survivors)
+    when(io.trapRedirect.valid)(archPc := io.trapRedirect.bits.pc)
+    when(io.trapRedirect.valid || (serialId - head) > branchDist)(serial :=
+      false.B)
   }
   io.intRegs := 0.U.asTypeOf(io.intRegs)
   io.fpRegs  := 0.U.asTypeOf(io.fpRegs)

@@ -4,19 +4,16 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.core.BranchFlushPayload
+import hamshot.core.PcRedirect
 import hamshot.core.frontend.BpuRecover
 import hamshot.core.rob.RobConfig
 
 class RedirectUnitIO(implicit p: HamshotParameter) extends Bundle {
   val branchFlush = Input(Valid(new BranchFlushPayload))
 
-  val trapValid = Input(Bool())
-  val trapPc    = Input(UInt(32.W))
-  val mretExec  = Input(Bool())
-  val mretPc    = Input(UInt(32.W))
-
-  val pipelineFlushNow   = Input(Bool())
-  val pipelineFlushPcNow = Input(UInt(32.W))
+  val trapRedirect  = Input(Valid(new PcRedirect))
+  val mretRedirect  = Input(Valid(new PcRedirect))
+  val pipelineFlush = Input(Valid(new PcRedirect))
 
   val fetchFlushReq   = Input(Bool())
   val fetchFlushReady = Input(Bool())
@@ -24,13 +21,10 @@ class RedirectUnitIO(implicit p: HamshotParameter) extends Bundle {
   val branchFlushQ = Output(Valid(new BranchFlushPayload))
   val bpuRecover   = Output(Valid(new BpuRecover))
 
-  val trapFlushQ   = Output(Bool())
-  val trapPcQ      = Output(UInt(32.W))
-  val mretFlushQ   = Output(Bool())
-  val mretPcQ      = Output(UInt(32.W))
-  val fenceiFlushQ = Output(Bool())
-  val fencePcQ     = Output(UInt(32.W))
-  val fetchFlush   = Output(Bool())
+  val trapRedirectQ  = Output(Valid(new PcRedirect))
+  val mretRedirectQ  = Output(Valid(new PcRedirect))
+  val pipelineFlushQ = Output(Valid(new PcRedirect))
+  val fetchFlush     = Output(Bool())
 }
 
 /** Registers pipeline redirects and assembles BPU recovery metadata. */
@@ -46,24 +40,24 @@ class RedirectUnit(implicit p: HamshotParameter) extends Module {
   private val branchFlushRasPtrQ   = RegNext(io.branchFlush.bits.rasPtr)
   private val branchFlushKindQ     = RegNext(io.branchFlush.bits.kind)
 
-  private val trapFlushQ   = RegInit(false.B)
-  private val trapPcQ      = RegInit(0.U(32.W))
-  private val mretFlushQ   = RegInit(false.B)
-  private val mretPcQ      = RegInit(0.U(32.W))
-  private val fenceiFlushQ = RegInit(false.B)
-  private val fencePcQ     = RegInit(0.U(32.W))
+  private val trapValidQ  = RegInit(false.B)
+  private val trapPcQ     = RegInit(0.U(32.W))
+  private val mretValidQ  = RegInit(false.B)
+  private val mretPcQ     = RegInit(0.U(32.W))
+  private val flushValidQ = RegInit(false.B)
+  private val flushPcQ    = RegInit(0.U(32.W))
 
-  trapFlushQ   := io.trapValid
-  mretFlushQ   := io.mretExec
-  fenceiFlushQ := io.pipelineFlushNow
-  when(io.trapValid) {
-    trapPcQ := io.trapPc
+  trapValidQ  := io.trapRedirect.valid
+  mretValidQ  := io.mretRedirect.valid
+  flushValidQ := io.pipelineFlush.valid
+  when(io.trapRedirect.valid) {
+    trapPcQ := io.trapRedirect.bits.pc
   }
-  when(io.mretExec) {
-    mretPcQ := io.mretPc
+  when(io.mretRedirect.valid) {
+    mretPcQ := io.mretRedirect.bits.pc
   }
-  when(io.pipelineFlushNow) {
-    fencePcQ := io.pipelineFlushPcNow
+  when(io.pipelineFlush.valid) {
+    flushPcQ := io.pipelineFlush.bits.pc
   }
 
   private val bpuRecover = WireDefault(0.U.asTypeOf(Valid(new BpuRecover)))
@@ -83,12 +77,12 @@ class RedirectUnit(implicit p: HamshotParameter) extends Module {
   io.branchFlushQ.bits.rasPtr   := branchFlushRasPtrQ
   io.branchFlushQ.bits.kind     := branchFlushKindQ
   io.bpuRecover                 := bpuRecover
-  io.trapFlushQ                 := trapFlushQ
-  io.trapPcQ                    := trapPcQ
-  io.mretFlushQ                 := mretFlushQ
-  io.mretPcQ                    := mretPcQ
-  io.fenceiFlushQ               := fenceiFlushQ
-  io.fencePcQ                   := fencePcQ
+  io.trapRedirectQ.valid        := trapValidQ
+  io.trapRedirectQ.bits.pc      := trapPcQ
+  io.mretRedirectQ.valid        := mretValidQ
+  io.mretRedirectQ.bits.pc      := mretPcQ
+  io.pipelineFlushQ.valid       := flushValidQ
+  io.pipelineFlushQ.bits.pc     := flushPcQ
   io.fetchFlush                 := io.fetchFlushReq && io.fetchFlushReady &&
     p.L1Cache.I.Enabled.B
 }

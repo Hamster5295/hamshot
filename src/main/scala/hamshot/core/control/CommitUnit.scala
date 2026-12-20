@@ -3,6 +3,7 @@ package hamshot.core.control
 import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
+import hamshot.core.CommitEffects
 import hamshot.core.frontend.BpuBhtUpdate
 import hamshot.core.rob.HeadStoreView
 import hamshot.core.rob.RetireEntry
@@ -35,11 +36,9 @@ class CommitUnitIO(implicit p: HamshotParameter) extends Bundle {
   val storeRetire    = Input(Bool())
   val csrIrq         = Input(Valid(UInt(6.W)))
 
-  val trap       = Output(new TrapReport)
-  val fpDirty    = Output(Bool())
-  val fpFlags    = Output(Valid(UInt(5.W)))
-  val instRetire = Output(UInt(2.W))
-  val bhtUpdate  = Output(Vec(2, Valid(new BpuBhtUpdate)))
+  val trap      = Output(new TrapReport)
+  val effects   = Output(new CommitEffects)
+  val bhtUpdate = Output(Vec(2, Valid(new BpuBhtUpdate)))
 }
 
 /** Trap arbitration and commit-time architectural side effects. */
@@ -96,18 +95,18 @@ class CommitUnit(implicit p: HamshotParameter) extends Module {
   private val fpCommit0     = io.canCommit0 && usesFpState(head.info)
   private val fpCommit1     = io.canCommit1 && usesFpState(io.eHead1.info)
   private val fpStoreCommit = io.storeRetire && usesFpState(head.info)
-  io.fpDirty := fpCommit0 || fpCommit1 || fpStoreCommit
+  io.effects.fpDirty := fpCommit0 || fpCommit1 || fpStoreCommit
 
   private val fpFlagsValid0 =
     io.canCommit0 && head.info.opClass === OpClass.fp
   private val fpFlagsValid1 =
     io.canCommit1 && io.eHead1.info.opClass === OpClass.fp
-  io.fpFlags.valid := fpFlagsValid0 || fpFlagsValid1
-  io.fpFlags.bits  :=
+  io.effects.fpFlags.valid := fpFlagsValid0 || fpFlagsValid1
+  io.effects.fpFlags.bits  :=
     Mux(fpFlagsValid0, head.fflags, 0.U(5.W)) |
       Mux(fpFlagsValid1, io.eHead1.fflags, 0.U(5.W))
 
-  io.instRetire := io.commitCount
+  io.effects.instRetire := io.commitCount
 
   private def commitBhtUpdate(
       e:     RetireEntry,

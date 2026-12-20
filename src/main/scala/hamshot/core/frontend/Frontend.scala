@@ -5,6 +5,8 @@ import chisel3.util._
 import hamshot.FetchPort
 import hamshot.HamshotParameter
 import hamshot.core.BranchFlushPayload
+import hamshot.core.FrontendCsrView
+import hamshot.core.PcRedirect
 import hamshot.core.rob.DispatchEntry
 import hamshot.core.rob.RobConfig
 import hamshot.isa.DecodeInfo
@@ -19,23 +21,16 @@ import hamshot.utils.CoreUtils.usesFpState
 class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val imem = new FetchPort
 
-  val fencePc         = Input(UInt(32.W))
   val issueSpace      = Input(UInt(2.W))
   val storeSpace      = Input(UInt(3.W))
   val count           = Input(UInt(RobConfig.CountWidth.W))
   val serializeActive = Input(Bool())
+  val csr             = Input(new FrontendCsrView)
 
-  val csrMstatusFS = Input(UInt(2.W))
-  val csrFrm       = Input(UInt(3.W))
-  val csrPriv      = Input(UInt(2.W))
-  val irqValid     = Input(Bool())
-
-  val trapRedirect = Input(Bool())
-  val trapPc       = Input(UInt(32.W))
-  val branchFlush  = Input(Valid(new BranchFlushPayload))
-  val mretExec     = Input(Bool())
-  val mretPc       = Input(UInt(32.W))
-  val fenceiExec   = Input(Bool())
+  val trapRedirect  = Input(Valid(new PcRedirect))
+  val branchFlush   = Input(Valid(new BranchFlushPayload))
+  val mretRedirect  = Input(Valid(new PcRedirect))
+  val fenceRedirect = Input(Valid(new PcRedirect))
 
   val bpuUpdate  = Input(Valid(new BpuUpdate))
   val bhtUpdate  = Input(Vec(2, Valid(new BpuBhtUpdate)))
@@ -104,13 +99,13 @@ class Frontend(implicit p: HamshotParameter) extends Module {
 
   val out0Valid = slot0.valid
   val out1Valid = slot1.valid
-  val fpEnabled = p.ExtF.B && io.csrMstatusFS =/= 0.U
+  val fpEnabled = p.ExtF.B && io.csr.mstatusFS =/= 0.U
   def fpDecodeLegal(info: DecodeInfo): Bool =
     if (!p.ExtF) {
       true.B
     } else {
       val rmOk = !info.rmUsed ||
-        Mux(info.rm === 7.U, io.csrFrm <= 4.U, info.rm <= 4.U)
+        Mux(info.rm === 7.U, io.csr.frm <= 4.U, info.rm <= 4.U)
       !usesFpState(info) || (fpEnabled && rmOk)
     }
   val fpLegal0      = fpDecodeLegal(di0)
@@ -126,13 +121,14 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     di1.opClass =/= OpClass.system && di1.opClass =/= OpClass.atomic
   val secondEligible = secondOk
 
-  val redirectValid = io.trapRedirect || io.branchFlush.valid ||
-    io.mretExec || io.fenceiExec
+  val redirectValid = io.trapRedirect.valid || io.branchFlush.valid ||
+    io.mretRedirect.valid || io.fenceRedirect.valid
   // Serialized system instructions already block dispatch through
   // serializeActive; keep only non-serial redirects here.
-  val dispatchBlock = io.branchFlush.valid || io.irqValid || io.trapRedirect
-  val robSpace      = RobConfig.Depth.U - io.count
-  val dispatchBase  =
+  val dispatchBlock = io.branchFlush.valid || io.csr.irqValid ||
+    io.trapRedirect.valid
+  val robSpace     = RobConfig.Depth.U - io.count
+  val dispatchBase =
     out0Valid && !io.serializeActive && !dispatchBlock
   val store0 = di0.opClass === OpClass.store && !firstExc
   val store1 = di1.opClass === OpClass.store
@@ -159,21 +155,26 @@ class Frontend(implicit p: HamshotParameter) extends Module {
 
   fetchUnit.io.out(0).ready := fetchReady0
   fetchUnit.io.out(1).ready := fetchReady1
-  val trapPcPlus2 = pcPlus2(io.trapPc)
-  val trapPcPlus4 = pcPlus4(io.trapPc)
+  val trapPcPlus2 = pcPlus2(io.trapRedirect.bits.pc)
+  val trapPcPlus4 = pcPlus4(io.trapRedirect.bits.pc)
   val nonTrapPc   = Mux(
     io.branchFlush.valid,
     io.branchFlush.bits.target,
-    Mux(io.fenceiExec, io.fencePc, io.mretPc),
+    Mux(
+      io.fenceRedirect.valid,
+      io.fenceRedirect.bits.pc,
+      io.mretRedirect.bits.pc,
+    ),
   )
   val nonTrapPcPlus2 = pcPlus2(nonTrapPc)
   val nonTrapPcPlus4 = pcPlus4(nonTrapPc)
   fetchUnit.io.redirect.valid   := redirectValid
-  fetchUnit.io.redirect.bits.pc := Mux(io.trapRedirect, io.trapPc, nonTrapPc)
+  fetchUnit.io.redirect.bits.pc :=
+    Mux(io.trapRedirect.valid, io.trapRedirect.bits.pc, nonTrapPc)
   fetchUnit.io.redirect.bits.pcPlus2 :=
-    Mux(io.trapRedirect, trapPcPlus2, nonTrapPcPlus2)
+    Mux(io.trapRedirect.valid, trapPcPlus2, nonTrapPcPlus2)
   fetchUnit.io.redirect.bits.pcPlus4 :=
-    Mux(io.trapRedirect, trapPcPlus4, nonTrapPcPlus4)
+    Mux(io.trapRedirect.valid, trapPcPlus4, nonTrapPcPlus4)
 
   val nextSlot0 = WireDefault(0.U.asTypeOf(new FrontendSlot))
   val nextSlot1 = WireDefault(0.U.asTypeOf(new FrontendSlot))
@@ -230,9 +231,9 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   entry0.tval := initialTval
   entry0.exc  := firstExc
   val ecallCause = Mux(
-    io.csrPriv === Priv.U,
+    io.csr.priv === Priv.U,
     TrapCause.EcallFromU.U,
-    Mux(io.csrPriv === Priv.S, TrapCause.EcallFromS.U, TrapCause.EcallFromM.U),
+    Mux(io.csr.priv === Priv.S, TrapCause.EcallFromS.U, TrapCause.EcallFromM.U),
   )
   entry0.cause := Mux(
     f0.fault,
@@ -260,7 +261,7 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   io.allocEntry0     := entry0
   io.allocEntry1     := entry1
   io.allocCount      := allocCount
-  io.stallFetchEmpty := !out0Valid && !io.trapRedirect && !redirectValid
+  io.stallFetchEmpty := !out0Valid && !io.trapRedirect.valid && !redirectValid
   io.stallRobFull    :=
-    out0Valid && robSpace === 0.U && !io.trapRedirect && !redirectValid
+    out0Valid && robSpace === 0.U && !io.trapRedirect.valid && !redirectValid
 }

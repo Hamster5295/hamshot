@@ -4,10 +4,15 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.cache.CacheMaintenanceReq
+import hamshot.core.CommitEffects
 import hamshot.core.CsrAddr
 import hamshot.core.CsrFile
 import hamshot.core.CsrState
+import hamshot.core.FrontendCsrView
 import hamshot.core.InterruptInputs
+import hamshot.core.MmuCsrContext
+import hamshot.core.PcRedirect
+import hamshot.core.SfenceEvent
 import hamshot.core.rob.Completion
 import hamshot.core.rob.RetireEntry
 import hamshot.core.rob.RobConfig
@@ -25,43 +30,33 @@ class SystemControlIO(implicit p: HamshotParameter) extends Bundle {
   val headPd         = Input(UInt(p.PhysWidth.W))
   val csrSource      = Input(UInt(32.W))
   val robDraining    = Input(Bool())
-  val asyncResp      = Input(Bool())
+  val asyncWake      = Input(Valid(UInt(p.PhysWidth.W)))
   val atomicReadSel2 = Input(Bool())
 
   val trap           = Input(new TrapReport)
-  val fpDirty        = Input(Bool())
-  val fpFlags        = Input(Valid(UInt(5.W)))
-  val instRetire     = Input(UInt(2.W))
+  val effects        = Input(new CommitEffects)
   val cacheMaintDone = Input(Bool())
   val cacheMaint     = Decoupled(new CacheMaintenanceReq)
 
-  val csrState  = Output(new CsrState)
-  val frm       = Output(UInt(3.W))
-  val mstatusFs = Output(UInt(2.W))
-  val priv      = Output(UInt(2.W))
-  val satp      = Output(UInt(32.W))
-  val mstatus   = Output(UInt(32.W))
-  val trapPc    = Output(UInt(32.W))
-  val irq       = Output(Valid(UInt(6.W)))
+  val csrState    = Output(new CsrState)
+  val frontendCsr = Output(new FrontendCsrView)
+  val mmuCsr      = Output(new MmuCsrContext)
+  val irq         = Output(Valid(UInt(6.W)))
 
   val serialAtHead   = Output(Bool())
   val serialReadSel2 = Output(Bool())
 
-  val sfenceComplete = Output(Bool())
-  val sfenceVa       = Output(UInt(32.W))
-  val sfenceAsid     = Output(UInt(9.W))
-  val walkAbort      = Output(Bool())
+  val sfence    = Output(Valid(new SfenceEvent))
+  val walkAbort = Output(Bool())
 
-  val mretExec           = Output(Bool())
-  val mretPc             = Output(UInt(32.W))
-  val pipelineFlushNow   = Output(Bool())
-  val pipelineFlushPcNow = Output(UInt(32.W))
+  val trapRedirect  = Output(Valid(new PcRedirect))
+  val mretRedirect  = Output(Valid(new PcRedirect))
+  val pipelineFlush = Output(Valid(new PcRedirect))
 
-  val csrComp      = Output(new Completion)
-  val sysExcComp   = Output(new Completion)
-  val serialExec0  = Output(new SerialExec0)
-  val csrDeliver   = Output(Bool())
-  val csrPendingPd = Output(UInt(p.PhysWidth.W))
+  val csrComp     = Output(new Completion)
+  val sysExcComp  = Output(new Completion)
+  val serialExec0 = Output(new SerialExec0)
+  val csrWake     = Output(Valid(UInt(p.PhysWidth.W)))
 }
 
 /** CSR file, serialized SYSTEM/CSR execution and cache-maintenance control. */
@@ -131,7 +126,7 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
 
   private val csrBaseExecNow =
     serialAtHead && !csrPending && head.info.opClass === OpClass.csr &&
-      !io.asyncResp && !io.robDraining
+      !io.asyncWake.valid && !io.robDraining
   private val csrSatpWrite = csrBaseExecNow && csrLegal && csrDoWrite &&
     head.targetAddr(31, 20) === CsrAddr.Satp
   private val csrNeedsMaint = cacheEnabled.B && csrSatpWrite
@@ -139,7 +134,7 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
     csrBaseExecNow && (!csrNeedsMaint || csrSatpMaintDone)
 
   private val sysExecNow = serialAtHead &&
-    head.info.opClass === OpClass.system && !io.asyncResp
+    head.info.opClass === OpClass.system && !io.asyncWake.valid
   private val sysOp          = head.info.systemOp
   private val sysPrivIllegal =
     (sysOp === SystemOp.mret && !privM) ||
@@ -303,30 +298,33 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
   csr.io.trap.bits.cause               := io.trap.cause
   csr.io.trap.bits.tval                := io.trap.tval
   csr.io.trap.bits.pc                  := io.trap.epc
-  csr.io.instRetire                    := io.instRetire
-  csr.io.fpDirty                       := io.fpDirty
-  csr.io.fpFlags                       := io.fpFlags
+  csr.io.instRetire                    := io.effects.instRetire
+  csr.io.fpDirty                       := io.effects.fpDirty
+  csr.io.fpFlags                       := io.effects.fpFlags
 
-  io.csrState           := csr.io.state
-  io.frm                := csr.io.frm
-  io.mstatusFs          := csr.io.state.mstatus(14, 13)
-  io.priv               := csr.io.state.priv
-  io.satp               := csr.io.state.satp
-  io.mstatus            := csr.io.state.mstatus
-  io.trapPc             := csr.io.trapPc
-  io.irq                := csr.io.irq
-  io.serialReadSel2     := io.atomicReadSel2 || sfencePhase
-  io.sfenceComplete     := sfenceComplete
-  io.sfenceVa           := sfenceVaReg
-  io.sfenceAsid         := io.csrSource(8, 0)
-  io.walkAbort          := satpWriteComplete
-  io.mretExec           := xretNow
-  io.mretPc             := Mux(mretNow, csr.io.mretPc, csr.io.sretPc)
-  io.pipelineFlushNow   := pipelineFlushNow
-  io.pipelineFlushPcNow := pipelineFlushPcNow
-  io.csrComp            := csrComp
-  io.sysExcComp         := sysExcComp
-  io.serialExec0        := serialExec0
-  io.csrDeliver         := csrDeliver
-  io.csrPendingPd       := csrPendingPd
+  io.csrState              := csr.io.state
+  io.frontendCsr.mstatusFS := csr.io.state.mstatus(14, 13)
+  io.frontendCsr.frm       := csr.io.frm
+  io.frontendCsr.priv      := csr.io.state.priv
+  io.frontendCsr.irqValid  := csr.io.irq.valid
+  io.mmuCsr.priv           := csr.io.state.priv
+  io.mmuCsr.satp           := csr.io.state.satp
+  io.mmuCsr.mstatus        := csr.io.state.mstatus
+  io.irq                   := csr.io.irq
+  io.serialReadSel2        := io.atomicReadSel2 || sfencePhase
+  io.sfence.valid          := sfenceComplete
+  io.sfence.bits.va        := sfenceVaReg
+  io.sfence.bits.asid      := io.csrSource(8, 0)
+  io.walkAbort             := satpWriteComplete
+  io.trapRedirect.valid    := io.trap.valid
+  io.trapRedirect.bits.pc  := csr.io.trapPc
+  io.mretRedirect.valid    := xretNow
+  io.mretRedirect.bits.pc  := Mux(mretNow, csr.io.mretPc, csr.io.sretPc)
+  io.pipelineFlush.valid   := pipelineFlushNow
+  io.pipelineFlush.bits.pc := pipelineFlushPcNow
+  io.csrComp               := csrComp
+  io.sysExcComp            := sysExcComp
+  io.serialExec0           := serialExec0
+  io.csrWake.valid         := csrDeliver
+  io.csrWake.bits          := csrPendingPd
 }
