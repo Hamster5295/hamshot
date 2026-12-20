@@ -52,12 +52,14 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
 
   // Tags are small asynchronous read NORAMs (distributed RAM) so the incoming
   // address can be compared before the synchronous BRAM data read is issued.
-  private val tagMem  = Seq.fill(ways)(Mem(sets, UInt(tagBits.W)))
-  private val dataMem = SyncReadMem(sets * ways * lineQwords, UInt(64.W))
-  private val valid   = RegInit(
-    VecInit(Seq.fill(ways)(VecInit(Seq.fill(sets)(false.B)))),
-  )
-  private val rr = RegInit(
+  private val tagMem   = Seq.fill(ways)(Mem(sets, UInt(tagBits.W)))
+  private val validMem = Seq.fill(ways)(Mem(sets, Bool()))
+  private val dataMem  = SyncReadMem(sets * ways * lineQwords, UInt(64.W))
+  private val initDone = RegInit(false.B)
+  private val initSet  = RegInit(0.U(idxW.W))
+  private val invSweep = RegInit(false.B)
+  private val invSet   = RegInit(0.U(idxW.W))
+  private val rr       = RegInit(
     VecInit(Seq.fill(sets)(0.U(wayW.W))),
   )
 
@@ -67,9 +69,12 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val l0Entries = 32
   private val l0IdxW    = log2Ceil(l0Entries)
   private val l0TagW    = 32 - 3 - l0IdxW
-  private val l0Valid   = RegInit(VecInit(Seq.fill(l0Entries)(false.B)))
-  private val l0Tag     = Mem(l0Entries, UInt(l0TagW.W))
-  private val l0Data    = Mem(l0Entries, UInt(64.W))
+  private def l0WordTag(w:   UInt): UInt = w(l0TagW - 1, 0)
+  private def l0WordValid(w: UInt): Bool = w(l0TagW)
+  private val l0Tag = Mem(l0Entries, UInt((l0TagW + 1).W))
+  private val l0Data = Mem(l0Entries, UInt(64.W))
+  private val l0Sweep = RegInit(false.B)
+  private val l0SweepIdx = RegInit(0.U(l0IdxW.W))
 
   private def l0Index(addr: UInt): UInt =
     addr(3 + l0IdxW - 1, 3)
@@ -118,9 +123,11 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   }
 
   // Input request register stage and lookup result stage.
-  private val s0Valid    = RegInit(false.B)
-  private val s0Prefetch = RegInit(false.B)
-  private val s0Addr     = RegInit(0.U(32.W))
+  private val s0Valid     = RegInit(false.B)
+  private val s0Prefetch  = RegInit(false.B)
+  private val s0Addr      = RegInit(0.U(32.W))
+  private val s0L0TagIdx  = RegInit(0.U(l0IdxW.W))
+  private val s0L0DataIdx = RegInit(0.U(l0IdxW.W))
 
   private val s1Valid    = RegInit(false.B)
   private val s1Fresh    = RegInit(false.B)
@@ -169,33 +176,32 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val candTag       = tagOf(candidateAddr)
   private val candWord      = wordOf(candidateAddr)
 
-  private val tagLookup = VecInit((0 until ways).map(w => tagMem(w)(candSet)))
+  private val tagLookup   = VecInit((0 until ways).map(w => tagMem(w)(candSet)))
+  private val validLookup =
+    VecInit((0 until ways).map(w => validMem(w)(candSet)))
   private val snoopSet  = setOf(io.snoop.bits.addr)
   private val snoopTag  = tagOf(io.snoop.bits.addr)
   private val snoopTags = VecInit((0 until ways).map(w => tagMem(w)(snoopSet)))
-  io.snoop.ready := true.B
-  private val candWayHit = VecInit((0 until ways).map { w =>
-    valid(w)(candSet) && tagLookup(w) === candTag
-  })
+  private val snoopValids =
+    VecInit((0 until ways).map(w => validMem(w)(snoopSet)))
+  private val candWayHit =
+    VecInit((0 until ways).map(w => validLookup(w) && tagLookup(w) === candTag))
   private val candHit        = candWayHit.asUInt.orR
   private val candWay        = PriorityEncoder(candWayHit.asUInt)
-  private val candInvalidWay = VecInit(
-    (0 until ways).map(w => !valid(w)(candSet)),
-  )
-  private val candVictim = Mux(
+  private val candInvalidWay = VecInit((0 until ways).map(w => !validLookup(w)))
+  private val candVictim     = Mux(
     candInvalidWay.asUInt.orR,
     PriorityEncoder(candInvalidWay.asUInt),
     rr(candSet),
   )
 
-  io.flushReady := !io.invalidate
-  private val l0ReqIdx       = l0Index(s0Addr)
-  private val l0ReqTag       = l0TagOf(s0Addr)
-  private val l0TagRead      = l0Tag(l0ReqIdx)
-  private val l0TagMatch     = !(l0TagRead ^ l0ReqTag).orR
-  private val l0Hit          = s0Valid && l0Valid(l0ReqIdx) && l0TagMatch
-  private val l0FastSelect   = s0Valid && !s0Prefetch && !s1Valid && !missActive
-  private val l0FastEligible = l0FastSelect && l0Hit
+  io.flushReady := initDone && !io.invalidate && !invSweep
+  private val l0ReqTag   = l0TagOf(s0Addr)
+  private val l0TagRead  = l0Tag(s0L0TagIdx)
+  private val l0TagMatch = l0WordValid(l0TagRead) &&
+    l0WordTag(l0TagRead) === l0ReqTag
+  private val l0FastSelect = !l0Sweep && !s0Prefetch && !s1Valid && !missActive
+  private val l0FastEligible = s0Valid && l0FastSelect && l0TagMatch
   private val l0FastFire     = l0FastEligible && respEnq.ready
 
   private val hitData = Wire(UInt(64.W))
@@ -225,7 +231,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     !missActive && !s1MissStartRaw && s1CanTake,
     true.B,
   )
-  private val canAccept = !missActive &&
+  private val acceptEnabled = initDone && !invSweep
+  private val canAccept     = acceptEnabled && !missActive &&
     (io.flush || canAcceptNoFlush)
 
   // Elastic one-entry input skid. The external ready depends only on the
@@ -247,14 +254,14 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   )
   // Ready depends only on the registered skid occupancy. A flush with an
   // occupied skid drops the old request and retries the redirect next cycle.
-  io.imem.req.ready := !inBufValid
-  io.prefetch.ready := canAccept && !inBufValid && !io.imem.req.valid &&
-    !io.flush
+  io.imem.req.ready := acceptEnabled && !inBufValid
+  io.prefetch.ready := acceptEnabled && canAccept && !inBufValid &&
+    !io.imem.req.valid && !io.flush
 
   private val acceptPrefetchFlag = intPrefetch
   private val s0Load             = canAccept && intValid
   private val acceptAddr         = intAddr
-  val inBufCapture               = io.imem.req.valid && !inBufValid
+  val inBufCapture = acceptEnabled && io.imem.req.valid && !inBufValid
   // Keep the address register capture independent of the late flush/s0 load
   // decision. A direct request may write it harmlessly while inBufValid stays
   // clear; only a request actually held in the buffer uses it.
@@ -303,7 +310,7 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   respEnq.bits.inst := Mux(
     hitWantsResp,
     hitData,
-    Mux(l0FastSelect, l0Data(l0ReqIdx), missFinalData),
+    Mux(l0FastSelect, l0Data(s0L0DataIdx), missFinalData),
   )
   respEnq.bits.fault := Mux(
     hitWantsResp,
@@ -317,15 +324,14 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val l0FillMiss =
     missWantsResp && respEnq.ready && !missFinalFault
   private val l0FillPref  = s1Valid && s1Hit && s1Prefetch
-  private val l0FillValid = l0FillHit || l0FillMiss || l0FillPref
-  private val l0FillAddr  =
+  private val l0FillValid = (l0FillHit || l0FillMiss || l0FillPref) &&
+    !l0Sweep
+  private val l0FillAddr =
     Mux(l0FillMiss, missAddr, s1Addr)
   private val l0FillData =
     Mux(l0FillMiss, missFinalData, hitData)
   when(l0FillValid) {
-    l0Valid(l0Index(l0FillAddr)) := true.B
-    l0Tag(l0Index(l0FillAddr))   := l0TagOf(l0FillAddr)
-    l0Data(l0Index(l0FillAddr))  := l0FillData
+    l0Data(l0Index(l0FillAddr)) := l0FillData
   }
 
   io.imem.resp.valid := respDeq.valid
@@ -356,14 +362,18 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   when(io.flush) {
     s0Valid := s0Load
     when(s0Load) {
-      s0Prefetch := acceptPrefetchFlag
-      s0Addr     := acceptAddr
+      s0Prefetch  := acceptPrefetchFlag
+      s0Addr      := acceptAddr
+      s0L0TagIdx  := l0Index(acceptAddr)
+      s0L0DataIdx := l0Index(acceptAddr)
     }
   }.otherwise {
     when(s0Load) {
-      s0Valid    := true.B
-      s0Prefetch := acceptPrefetchFlag
-      s0Addr     := acceptAddr
+      s0Valid     := true.B
+      s0Prefetch  := acceptPrefetchFlag
+      s0Addr      := acceptAddr
+      s0L0TagIdx  := l0Index(acceptAddr)
+      s0L0DataIdx := l0Index(acceptAddr)
     }.elsewhen(s0Advance || l0FastFire) {
       s0Valid := false.B
     }
@@ -413,11 +423,6 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     fillFault    := false.B
     missData     := 0.U
     missDiscard  := false.B
-    for (w <- 0 until ways) {
-      when(s1Victim === w.U) {
-        valid(w)(s1Set) := false.B
-      }
-    }
   }
 
   when(missActive && missState === mReq && io.biu.req.fire) {
@@ -441,12 +446,6 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     }
     when(fillLast) {
       when(!missFinalFault) {
-        for (w <- 0 until ways) {
-          when(missVictim === w.U) {
-            tagMem(w).write(missSet, missTag)
-            valid(w)(missSet) := true.B
-          }
-        }
         rr(missSet) := (missVictim + 1.U)(wayW - 1, 0)
       }
       missActive  := false.B
@@ -467,12 +466,6 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   }
 
   when(io.invalidate) {
-    for (w <- 0 until ways; s <- 0 until sets) {
-      valid(w)(s) := false.B
-    }
-    for (i <- 0 until l0Entries) {
-      l0Valid(i) := false.B
-    }
     s0Valid     := false.B
     s1Valid     := false.B
     s1Fresh     := false.B
@@ -482,20 +475,98 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     missDiscard := false.B
   }
 
-  // Remote coherence invalidation. The snoop only removes directory state;
-  // requests already accepted before the snoop may still complete.
-  when(io.snoop.fire) {
-    for (w <- 0 until ways) {
-      when(valid(w)(snoopSet) && snoopTags(w) === snoopTag) {
-        valid(w)(snoopSet) := false.B
-      }
-    }
-    // The tiny L0 word buffer is logically part of L1; invalidate it
-    // wholesale on any snoop to avoid replicating the directory there.
-    for (i <- 0 until l0Entries) {
-      l0Valid(i) := false.B
+  // Remote coherence invalidation clears the tiny L0 word buffer wholesale.
+  // A short sweep clears the valid bits while the L0 fast path is bypassed.
+  when(io.snoop.fire && !l0Sweep) {
+    l0Sweep    := true.B
+    l0SweepIdx := 0.U
+  }.elsewhen(l0Sweep) {
+    when(l0SweepIdx === (l0Entries - 1).U) {
+      l0Sweep    := false.B
+      l0SweepIdx := 0.U
+    }.otherwise {
+      l0SweepIdx := l0SweepIdx + 1.U
     }
   }
 
-  io.idle := !s0Valid && !s1Valid && !missActive && respStored === 0.U
+  io.idle := initDone && !invSweep && !s0Valid && !s1Valid && !missActive &&
+    respStored === 0.U
+
+  // Tag-word metadata write port: reset clear, invalidation sweep, victim
+  // clear, fill install and snoop invalidate are serialized onto one write
+  // per way.
+  private val initActive = !initDone
+  when(initActive) {
+    when(initSet === (sets - 1).U) {
+      initDone := true.B
+      initSet  := 0.U
+    }.otherwise {
+      initSet := initSet + 1.U
+    }
+  }
+  when(io.invalidate && initDone) {
+    invSweep := true.B
+    invSet   := 0.U
+  }.elsewhen(invSweep) {
+    when(invSet === (sets - 1).U) {
+      invSweep := false.B
+      invSet   := 0.U
+    }.otherwise {
+      invSet := invSet + 1.U
+    }
+  }
+  private val fillDone = missActive && missState === mFill &&
+    io.biu.resp.fire && fillLast
+  private val fillInstall = fillDone && !missFinalFault
+  private val clearSweep  = initActive || invSweep
+  private val clearAddr   = Mux(initActive, initSet, invSet)
+  io.snoop.ready := initDone && !io.invalidate && !clearSweep && !fillDone
+  private val snoopFire  = io.snoop.fire
+  private val snoopMatch = VecInit((0 until ways).map(w =>
+    snoopValids(w) && snoopTags(w) === snoopTag,
+  ))
+  when(fillInstall) {
+    for (w <- 0 until ways) {
+      when(missVictim === w.U) {
+        tagMem(w).write(missSet, missTag)
+      }
+    }
+  }
+  // L0 tag/valid array clear sweep on init, global invalidate and snoop.
+  private val initL0Clear = initActive && initSet < l0Entries.U
+  private val invL0Clear  = invSweep && invSet < l0Entries.U
+  private val l0TagWrEn   = initL0Clear || invL0Clear || l0Sweep || l0FillValid
+  when(l0TagWrEn) {
+    l0Tag.write(
+      Mux(
+        initActive,
+        initSet(l0IdxW - 1, 0),
+        Mux(
+          invSweep,
+          invSet(l0IdxW - 1, 0),
+          Mux(l0Sweep, l0SweepIdx, l0Index(l0FillAddr)),
+        ),
+      ),
+      Mux(
+        initActive || invSweep || l0Sweep,
+        0.U,
+        Cat(1.U(1.W), l0TagOf(l0FillAddr)),
+      ),
+    )
+  }
+  for (w <- 0 until ways) {
+    val fillWr      = fillDone && missVictim === w.U
+    val snoopWr     = snoopFire && snoopMatch(w)
+    val validWrEn   = clearSweep || fillWr || snoopWr
+    val validWrAddr = Mux(
+      clearSweep,
+      clearAddr,
+      Mux(fillDone, missSet, snoopSet),
+    )
+    val validWrData = !clearSweep && fillDone && !missFinalFault
+    when(validWrEn) {
+      validMem(w).write(validWrAddr, validWrData)
+    }
+  }
+
 }
