@@ -96,31 +96,26 @@ class Decoder(implicit p: HamshotParameter) extends Module {
       info.opClass := OpClass.branch
       info.useRs1  := true.B
       info.useRs2  := true.B
-      info.legal   := true.B
-      when(funct3 === "b010".U || funct3 === "b011".U) {
-        info.legal := false.B
-      }
+      info.legal   :=
+        !(funct3 === "b010".U || funct3 === "b011".U)
     }
     is("b0000011".U) { // LOAD
       info.imm     := immI
       info.opClass := OpClass.load
       info.useRs1  := true.B
       info.writeRd := true.B
-      info.legal   := true.B
-      when(funct3 === "b011".U || funct3 === "b110".U || funct3 === "b111".U) {
-        info.legal := false.B
-      }
+      info.legal   :=
+        !(funct3 === "b011".U || funct3 === "b110".U ||
+          funct3 === "b111".U)
     }
     is("b0100011".U) { // STORE
       info.imm     := immS
       info.opClass := OpClass.store
       info.useRs1  := true.B
       info.useRs2  := true.B
-      info.legal   := true.B
-      when(funct3 === "b011".U || funct3 === "b100".U || funct3 === "b101".U ||
-        funct3 === "b110".U || funct3 === "b111".U) {
-        info.legal := false.B
-      }
+      info.legal   :=
+        !(funct3 === "b011".U || funct3 === "b100".U ||
+          funct3 === "b101".U || funct3 === "b110".U || funct3 === "b111".U)
     }
     is("b0101111".U) { // AMO / LR / SC (.W only)
       val funct5 = inst(31, 27)

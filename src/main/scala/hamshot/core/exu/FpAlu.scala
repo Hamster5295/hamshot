@@ -50,42 +50,44 @@ object FpAlu {
   }
 
   def alignSmall(sig: UInt, diff: UInt): (UInt, Bool) = {
-    val truncated = WireDefault(0.U(27.W))
-    val sticky    = WireDefault(false.B)
-    val ext       = (sig << 3)(26, 0)
-    when(diff === 0.U) {
-      truncated := ext
-    }.elsewhen(diff >= 27.U) {
-      sticky := sig =/= 0.U
-    }.otherwise {
-      val d      = diff(4, 0)
-      val mask32 = (1.U(32.W) << d) - 1.U
-      truncated := ext >> d
-      sticky    := (ext & mask32(26, 0)) =/= 0.U
-    }
+    val ext         = (sig << 3)(26, 0)
+    val d           = diff(4, 0)
+    val mask32      = (1.U(32.W) << d) - 1.U
+    val shifted     = ext >> d
+    val shiftSticky = (ext & mask32(26, 0)) =/= 0.U
+    val truncated   = Mux(
+      diff === 0.U,
+      ext,
+      Mux(diff >= 27.U, 0.U(27.W), shifted),
+    )
+    val sticky = Mux(
+      diff === 0.U,
+      false.B,
+      Mux(diff >= 27.U, sig =/= 0.U, shiftSticky),
+    )
     (truncated, sticky)
   }
 
   def alignFmaTerm(sig: UInt, p: UInt, delta: SInt): (UInt, Bool) = {
-    val keep  = 64
-    val shift = keep.S(EW.W) - delta - p.pad(EW).asSInt
-    val out   = WireDefault(0.U((keep + 1).W))
-    val st    = WireDefault(false.B)
-    when(shift >= 0.S) {
-      val amt = shift.asUInt(7, 0)
-      out := (sig.pad(keep + 1) << amt)(keep, 0)
-    }.otherwise {
-      val amt = (-shift).asUInt
-      when(amt >= (keep + 1).U) {
-        out := 0.U
-        st  := sig =/= 0.U
-      }.otherwise {
-        val a    = amt(6, 0)
-        val mask = (1.U(1.W) << a) - 1.U
-        out := sig.pad(keep + 1) >> a
-        st  := (sig.pad(keep + 1) & mask) =/= 0.U
-      }
-    }
+    val keep        = 64
+    val shift       = keep.S(EW.W) - delta - p.pad(EW).asSInt
+    val leftAmt     = shift.asUInt(7, 0)
+    val rightAmt    = (-shift).asUInt
+    val rightShift  = rightAmt(6, 0)
+    val mask        = (1.U(1.W) << rightShift) - 1.U
+    val leftOut     = (sig.pad(keep + 1) << leftAmt)(keep, 0)
+    val rightOut    = sig.pad(keep + 1) >> rightShift
+    val rightSticky = (sig.pad(keep + 1) & mask) =/= 0.U
+    val out         = Mux(
+      shift >= 0.S,
+      leftOut,
+      Mux(rightAmt >= (keep + 1).U, 0.U((keep + 1).W), rightOut),
+    )
+    val st = Mux(
+      shift >= 0.S,
+      false.B,
+      Mux(rightAmt >= (keep + 1).U, sig =/= 0.U, rightSticky),
+    )
     (out, st)
   }
 

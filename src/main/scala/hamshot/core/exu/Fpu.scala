@@ -142,52 +142,54 @@ class Fpu(implicit p: HamshotParameter) extends Module {
   )
   val lessThan = !nan1 && !nan2 && !bothZero && magLt
 
-  val fminmaxResult = WireDefault(FpAlu.canonicalNaN)
-  when(!nan1 && !nan2) {
-    when(bothZero) {
-      val minSign = sgn1 || sgn2
-      val maxSign = sgn1 && sgn2
-      fminmaxResult := Cat(
-        Mux(opReg === FpOp.min, minSign, maxSign),
-        0.U(31.W),
-      )
-    }.elsewhen(opReg === FpOp.min) {
-      fminmaxResult := Mux(lessThan, b1, b2)
-    }.otherwise {
-      fminmaxResult := Mux(lessThan, b2, b1)
-    }
-  }.elsewhen(oneNaN) {
-    fminmaxResult := Mux(nan1, b2, b1)
-  }
+  val bothZeroResult = Cat(
+    Mux(opReg === FpOp.min, sgn1 || sgn2, sgn1 && sgn2),
+    0.U(31.W),
+  )
+  val orderedMinMax = Mux(
+    opReg === FpOp.min,
+    Mux(lessThan, b1, b2),
+    Mux(lessThan, b2, b1),
+  )
+  val fminmaxResult = Mux(
+    !nan1 && !nan2,
+    Mux(bothZero, bothZeroResult, orderedMinMax),
+    Mux(oneNaN, Mux(nan1, b2, b1), FpAlu.canonicalNaN),
+  )
   val fminmaxNV = snan1 || snan2
 
-  val compareResult = WireDefault(0.U(32.W))
-  val compareNV     = WireDefault(false.B)
-  when(opReg === FpOp.eq) {
-    compareResult := Mux(valuesEqual, 1.U, 0.U)
-    compareNV     := snan1 || snan2
-  }.elsewhen(opReg === FpOp.lt) {
-    compareResult := Mux(lessThan, 1.U, 0.U)
-    compareNV     := nan1 || nan2
-  }.otherwise {
-    compareResult := Mux(lessThan || valuesEqual, 1.U, 0.U)
-    compareNV     := nan1 || nan2
-  }
+  val compareResult = Mux(
+    opReg === FpOp.eq,
+    Mux(valuesEqual, 1.U(32.W), 0.U(32.W)),
+    Mux(
+      opReg === FpOp.lt,
+      Mux(lessThan, 1.U(32.W), 0.U(32.W)),
+      Mux(lessThan || valuesEqual, 1.U(32.W), 0.U(32.W)),
+    ),
+  )
+  val compareNV = Mux(
+    opReg === FpOp.eq,
+    snan1 || snan2,
+    nan1 || nan2,
+  )
 
-  val fclassMask = WireDefault(0.U(32.W))
-  when(!nan1) {
-    when(inf1) {
-      fclassMask := Mux(sgn1, 1.U << 0, 1.U << 7)
-    }.elsewhen(zero1) {
-      fclassMask := Mux(sgn1, 1.U << 3, 1.U << 4)
-    }.elsewhen(exp1 === 0.U) {
-      fclassMask := Mux(sgn1, 1.U << 2, 1.U << 5)
-    }.otherwise {
-      fclassMask := Mux(sgn1, 1.U << 1, 1.U << 6)
-    }
-  }.otherwise {
-    fclassMask := Mux(snan1, 1.U << 8, 1.U << 9)
-  }
+  val fclassMask = Mux(
+    !nan1,
+    Mux(
+      inf1,
+      Mux(sgn1, 1.U(32.W) << 0, 1.U(32.W) << 7),
+      Mux(
+        zero1,
+        Mux(sgn1, 1.U(32.W) << 3, 1.U(32.W) << 4),
+        Mux(
+          exp1 === 0.U,
+          Mux(sgn1, 1.U(32.W) << 2, 1.U(32.W) << 5),
+          Mux(sgn1, 1.U(32.W) << 1, 1.U(32.W) << 6),
+        ),
+      ),
+    ),
+    Mux(snan1, 1.U(32.W) << 8, 1.U(32.W) << 9),
+  )
 
   val miscResult = WireDefault(0.U(32.W))
   val miscFlags  = WireDefault(0.U(5.W))

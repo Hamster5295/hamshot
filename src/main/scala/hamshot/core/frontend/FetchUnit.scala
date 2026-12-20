@@ -299,43 +299,33 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   io.bpuQuery(2).pc := streamPcPlus4
 
   val out0 = WireDefault(0.U.asTypeOf(new FetchInst))
-  out0.pc := streamPc
-  when(!faultFirst) {
-    out0.raw := h0.data
-    when(first32) {
-      out0.inst  := Cat(h1.data, h0.data)
-      out0.len   := 4.U
-      out0.legal := true.B
-    }.otherwise {
-      out0.inst  := rvc0.io.expanded
-      out0.len   := 2.U
-      out0.legal := rvc0.io.legal
-    }
-  }.otherwise {
-    out0.fault     := true.B
-    out0.faultPage := pageFaultFirst
-  }
+  out0.pc   := streamPc
+  out0.raw  := Mux(faultFirst, 0.U, h0.data)
+  out0.inst := Mux(
+    faultFirst,
+    0.U,
+    Mux(first32, Cat(h1.data, h0.data), rvc0.io.expanded),
+  )
+  out0.len   := Mux(faultFirst, 0.U, Mux(first32, 4.U, 2.U))
+  out0.legal := Mux(faultFirst, false.B, Mux(first32, true.B, rvc0.io.legal))
+  out0.fault := faultFirst
+  out0.faultPage := Mux(faultFirst, pageFaultFirst, false.B)
   val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
-  out1.pc := Mux(first32, streamPcPlus4, streamPcPlus2)
-  when(!faultSecond) {
-    out1.raw := secondData
-    when(second32) {
-      when(first32) {
-        out1.inst := Cat(h3.data, h2.data)
-      }.otherwise {
-        out1.inst := Cat(h2.data, h1.data)
-      }
-      out1.len   := 4.U
-      out1.legal := true.B
-    }.otherwise {
-      out1.inst  := rvc1.io.expanded
-      out1.len   := 2.U
-      out1.legal := rvc1.io.legal
-    }
-  }.otherwise {
-    out1.fault     := true.B
-    out1.faultPage := pageFaultSecond
-  }
+  out1.pc   := Mux(first32, streamPcPlus4, streamPcPlus2)
+  out1.raw  := Mux(faultSecond, 0.U, secondData)
+  out1.inst := Mux(
+    faultSecond,
+    0.U,
+    Mux(
+      second32,
+      Mux(first32, Cat(h3.data, h2.data), Cat(h2.data, h1.data)),
+      rvc1.io.expanded,
+    ),
+  )
+  out1.len   := Mux(faultSecond, 0.U, Mux(second32, 4.U, 2.U))
+  out1.legal := Mux(faultSecond, false.B, Mux(second32, true.B, rvc1.io.legal))
+  out1.fault := faultSecond
+  out1.faultPage := Mux(faultSecond, pageFaultSecond, false.B)
 
   // Enqueue extracted instructions independently of Frontend backpressure.
   val enqSpace0  = outCount =/= 4.U
