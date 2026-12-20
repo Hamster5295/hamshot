@@ -7,6 +7,7 @@ import hamshot.cache.CacheStats
 import hamshot.core.CsrAddr
 import hamshot.core.CsrFile
 import hamshot.core.InterruptInputs
+import hamshot.core.control.SimMonitor
 import hamshot.core.exu.Exu
 import hamshot.core.frontend.BpuBhtUpdate
 import hamshot.core.frontend.BpuRecover
@@ -514,41 +515,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
     Mux(fpFlagsValid0, headEntry.fflags, 0.U(5.W)) |
       Mux(fpFlagsValid1, eHead1.fflags, 0.U(5.W))
 
-  // Sim trace output.
-  val trace = WireDefault(0.U.asTypeOf(new CommitTrace))
-  when(trapValid) {
-    trace.valid     := true.B
-    trace.pc        := trapEpc
-    trace.inst      := trapInst
-    trace.trap      := true.B
-    trace.interrupt := trapInterrupt
-  }.otherwise {
-    when(canCommit0) {
-      trace.valid := true.B
-      trace.pc    := headEntry.pc
-      trace.inst  := headEntry.inst
-      when(headEntry.info.opClass === OpClass.store) {
-        trace.store     := true.B
-        trace.storeAddr := lsu.io.headStore.targetAddr
-        trace.storeData := lsu.io.headStore.result
-        trace.storeStrb := lsu.io.headStore.stStrb
-      }.otherwise {
-        trace.regWrite :=
-          headEntry.info.writeRd && headEntry.info.rd =/= 0.U
-        trace.rd    := headEntry.info.rd
-        trace.wdata := headEntry.result
-      }
-    }
-    when(canCommit1) {
-      trace.valid1    := true.B
-      trace.pc1       := eHead1.pc
-      trace.inst1     := eHead1.inst
-      trace.regWrite1 := eHead1.info.writeRd && eHead1.info.rd =/= 0.U
-      trace.rd1       := eHead1.info.rd
-      trace.wdata1    := eHead1.result
-    }
-  }
-
   def commitBhtUpdate(
       e:     RetireEntry,
       valid: Bool,
@@ -567,50 +533,6 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val bhtUpdate = Wire(Vec(2, Valid(new BpuBhtUpdate)))
   bhtUpdate(0) := commitBhtUpdate(headEntry, canCommit0)
   bhtUpdate(1) := commitBhtUpdate(eHead1, canCommit1)
-
-  val branchResolved  = exu.io.branchResolved
-  val issueCount      = exu.io.issueCount
-  val stallFetchEmpty = frontend.io.stallFetchEmpty
-  val stallRobFull    = frontend.io.stallRobFull
-  val stallDependency = robUnit.io.waiting && !robUnit.io.ready
-  val stallSerial     = serializeActive || serialAtHead
-  val stallMem        = lsu.io.memBusy
-  val stallMdu        = exu.io.stallMdu
-  if (p.Sim) {
-    io.sim.get.trace                  := trace
-    io.sim.get.state.pc               := archPc
-    io.sim.get.state.regs             := robUnit.io.intRegs
-    io.sim.get.state.fregs            := robUnit.io.fpRegs
-    io.sim.get.state.csrs             := csr.io.state
-    io.sim.get.stats.branch           := branchResolved
-    io.sim.get.stats.branchMiss       := branchFlush
-    io.sim.get.stats.redirect         := branchFlush
-    io.sim.get.stats.issue            := issueCount
-    io.sim.get.stats.dispatch         := frontend.io.allocCount
-    io.sim.get.stats.stallFetchEmpty  := stallFetchEmpty
-    io.sim.get.stats.stallRobFull     := stallRobFull
-    io.sim.get.stats.stallDependency  := stallDependency
-    io.sim.get.stats.stallSerial      := stallSerial
-    io.sim.get.stats.stallMem         := stallMem
-    io.sim.get.stats.stallMdu         := stallMdu
-    io.sim.get.stats.issue0           := exu.io.issue0
-    io.sim.get.stats.issue1           := exu.io.issue1
-    io.sim.get.stats.stallStageLoad   := exu.io.stallStageLoad
-    io.sim.get.stats.stallStageAsync  := exu.io.stallStageAsync
-    io.sim.get.stats.stallStageStore  := exu.io.stallStageStore
-    io.sim.get.stats.branchMissBranch :=
-      branchFlush && exu.io.branchFlushKind === 0.U
-    io.sim.get.stats.branchMissJal :=
-      branchFlush && exu.io.branchFlushKind === 1.U
-    io.sim.get.stats.branchMissJalr :=
-      branchFlush && exu.io.branchFlushKind === 2.U
-    io.sim.get.stats.stallStruct   := (robUnit.io.ready && !exu.io.issue0)
-    io.sim.get.stats.stallSrcEmpty := !robUnit.io.waiting
-    io.sim.get.stats.icacheHit     := io.icacheStats.hit
-    io.sim.get.stats.icacheMiss    := io.icacheStats.miss
-    io.sim.get.stats.dcacheHit     := io.dcacheStats.hit
-    io.sim.get.stats.dcacheMiss    := io.dcacheStats.miss
-  }
 
   // --- FRONTEND / MMU module wiring ---
   frontend.io.imem <> mmu.io.imem
@@ -738,5 +660,44 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   lsu.io.fastEntry      := exu.io.fastReqEntry
   lsu.io.trapValid      := trapValid
   lsu.io.branchFlush    := branchFlushQ
+
+  if (p.Sim) {
+    val simMon = Module(new SimMonitor)
+    simMon.io.trapValid       := trapValid
+    simMon.io.trapInterrupt   := trapInterrupt
+    simMon.io.trapEpc         := trapEpc
+    simMon.io.trapInst        := trapInst
+    simMon.io.canCommit0      := robUnit.io.canCommit0
+    simMon.io.canCommit1      := robUnit.io.canCommit1
+    simMon.io.headEntry       := headEntry
+    simMon.io.eHead1          := eHead1
+    simMon.io.headStore       := lsu.io.headStore
+    simMon.io.archPc          := archPc
+    simMon.io.intRegs         := robUnit.io.intRegs
+    simMon.io.fpRegs          := robUnit.io.fpRegs
+    simMon.io.csrs            := csr.io.state
+    simMon.io.branchResolved  := exu.io.branchResolved
+    simMon.io.branchFlush     := branchFlush
+    simMon.io.branchFlushKind := exu.io.branchFlushKind
+    simMon.io.issueCount      := exu.io.issueCount
+    simMon.io.dispatchCount   := frontend.io.allocCount
+    simMon.io.stallFetchEmpty := frontend.io.stallFetchEmpty
+    simMon.io.stallRobFull    := frontend.io.stallRobFull
+    simMon.io.stallDependency := robUnit.io.waiting && !robUnit.io.ready
+    simMon.io.serializeActive := serializeActive
+    simMon.io.serialAtHead    := serialAtHead
+    simMon.io.stallMem        := lsu.io.memBusy
+    simMon.io.stallMdu        := exu.io.stallMdu
+    simMon.io.issue0          := exu.io.issue0
+    simMon.io.issue1          := exu.io.issue1
+    simMon.io.stallStageLoad  := exu.io.stallStageLoad
+    simMon.io.stallStageAsync := exu.io.stallStageAsync
+    simMon.io.stallStageStore := exu.io.stallStageStore
+    simMon.io.robReady        := robUnit.io.ready
+    simMon.io.robWaiting      := robUnit.io.waiting
+    simMon.io.icacheStats     := io.icacheStats
+    simMon.io.dcacheStats     := io.dcacheStats
+    io.sim.get                := simMon.io.sim
+  }
 
 }
