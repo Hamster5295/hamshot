@@ -8,6 +8,10 @@ object AluOp extends ChiselEnum {
   val add, sub, sll, slt, sltu, xor, srl, sra, or, and = Value
 }
 
+object ImmFormat extends ChiselEnum {
+  val none, i, s, b, u, j = Value
+}
+
 object OpClass extends ChiselEnum {
   val lui, auipc, jal, jalr, branch, load, store, alu, mdu, csr, system, fp,
       atomic = Value
