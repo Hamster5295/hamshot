@@ -1,5 +1,5 @@
 TARGET := coremark
-ITERATIONS ?= 2
+ITERATIONS ?= 10
 SRCS += $(shell find port -name "*.[cS]")
 SRCS += $(shell find repo -maxdepth 1 -name "*.c")
 

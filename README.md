@@ -115,16 +115,16 @@ submodules: `Frontend`, `Rob`, `Exu`, `DataAccessUnit`, `Mmu`, `SystemControl`,
 ### CoreMark
 
 Measured with `sim/app/coremark` using the default simulation configuration
-(`config/sim.toml`, TAGE depth 1024), GCC 15.2.0 with `-O2`, two iterations,
+(`config/sim.toml`, TAGE depth 1024), GCC 15.2.0 with `-O2`, 10 iterations,
 and `PERFORMANCE_RUN=1`.
 
 **Default**
 
-- Perf       = 4.470 CoreMark/MHz
-- IPC        = 1.2884 (timed) / 1.2618 (full program)
-- BranchMiss = 2.89% (3,699 / 128,162)
-- L1 cache hit rate = 99.92%
-- Total ticks = 447,428 (2 iterations)
+- Perf       = 4.503 CoreMark/MHz
+- IPC        = 1.2919 (full program: 2,904,016 instructions / 2,247,868 cycles)
+- BranchMiss = 2.32% (14,332 / 617,203)
+- L1 cache hit rate = 99.98%
+- Total ticks = 2,220,864 (10 iterations)
 
 
 ### FPGA
