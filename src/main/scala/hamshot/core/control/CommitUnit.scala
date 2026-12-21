@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.core.CommitEffects
-import hamshot.core.frontend.BpuBhtUpdate
+import hamshot.core.frontend.branch.BpuBhtUpdate
 import hamshot.core.lsu.StoreCommitStatus
 import hamshot.core.rob.HeadStoreView
 import hamshot.core.rob.RetireEntry

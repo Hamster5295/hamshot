@@ -5,7 +5,7 @@ import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.core.BranchFlushPayload
 import hamshot.core.PcRedirect
-import hamshot.core.frontend.BpuRecover
+import hamshot.core.frontend.branch.BpuRecover
 import hamshot.core.rob.RobConfig
 
 class RedirectUnitIO(implicit p: HamshotParameter) extends Bundle {

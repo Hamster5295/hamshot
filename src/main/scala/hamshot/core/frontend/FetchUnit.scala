@@ -4,6 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.FetchPort
 import hamshot.HamshotParameter
+import hamshot.core.frontend.branch._
 
 /** Expanded instruction emitted by the fetch unit. `len` is 2 or 4 bytes. */
 class FetchInst(implicit p: HamshotParameter) extends Bundle {

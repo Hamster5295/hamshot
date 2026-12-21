@@ -7,6 +7,7 @@ import hamshot.HamshotParameter
 import hamshot.core.BranchFlushPayload
 import hamshot.core.FrontendCsrView
 import hamshot.core.PcRedirect
+import hamshot.core.frontend.branch._
 import hamshot.core.rob.DispatchEntry
 import hamshot.core.rob.RobConfig
 import hamshot.isa.DecodeInfo

@@ -5,7 +5,7 @@ import chisel3.dontTouch
 import chisel3.util._
 import hamshot.HamshotParameter
 import hamshot.core.BranchFlushPayload
-import hamshot.core.frontend.BpuUpdate
+import hamshot.core.frontend.branch.BpuUpdate
 import hamshot.core.lsu.LsuFeedback
 import hamshot.core.lsu.LsuIssueReq
 import hamshot.core.lsu.LsuReq
