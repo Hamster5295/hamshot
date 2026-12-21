@@ -63,7 +63,8 @@ class SystemControlIO(implicit p: HamshotParameter) extends Bundle {
 class SystemControl(implicit p: HamshotParameter) extends Module {
   val io = IO(new SystemControlIO)
 
-  private val csr = Module(new CsrFile)
+  private val csr            = Module(new CsrFile)
+  private val cacheMaintCtrl = Module(new CacheMaintController)
 
   private val head = io.headEntry
 
@@ -84,7 +85,6 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
   private val csrPendingWrite  = RegInit(false.B)
   private val csrPendingAddr   = RegInit(0.U(12.W))
   private val csrPendingData   = RegInit(0.U(32.W))
-  private val csrSatpMaintDone = RegInit(false.B)
   private val sfencePhase      = RegInit(false.B)
   private val sfenceVaReg      = RegInit(0.U(32.W))
 
@@ -131,7 +131,7 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
     head.targetAddr(31, 20) === CsrAddr.Satp
   private val csrNeedsMaint = cacheEnabled.B && csrSatpWrite
   private val csrExecNow    =
-    csrBaseExecNow && (!csrNeedsMaint || csrSatpMaintDone)
+    csrBaseExecNow && (!csrNeedsMaint || cacheMaintCtrl.io.csrSatpMaintDone)
 
   private val sysExecNow = serialAtHead &&
     head.info.opClass === OpClass.system && !io.asyncWake.valid
@@ -159,48 +159,24 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
   private val sysNopNow     = WireDefault(false.B)
 
   if (cacheEnabled) {
-    val maintBusy       = RegInit(false.B)
-    val maintSent       = RegInit(false.B)
-    val maintIsFencei   = RegInit(false.B)
-    val maintForCsr     = RegInit(false.B)
-    val maintDonePulse  = maintBusy && maintSent && io.cacheMaintDone
-    val sysMaintDone    = maintDonePulse && !maintForCsr
-    val maintTriggerSys = sysExecNow && sysNeedsMaint && !maintBusy
-    val maintTriggerCsr =
-      csrSatpWrite && !csrSatpMaintDone && !maintBusy
-
     sysNopNow := sysExecNow && !sysIllegalNow && !xretNow &&
-      !sfenceWaiting && (!sysNeedsMaint || sysMaintDone)
-
-    io.cacheMaint.valid            := maintBusy && !maintSent
-    io.cacheMaint.bits.flushD      := dFlushNeeded
-    io.cacheMaint.bits.waitIdle    := true.B
-    io.cacheMaint.bits.invalidateI := maintIsFencei
-    when(io.cacheMaint.fire) {
-      maintSent := true.B
-    }
-    when(maintTriggerSys || maintTriggerCsr) {
-      maintBusy     := true.B
-      maintSent     := false.B
-      maintIsFencei := maintTriggerSys && fenceiNow
-      maintForCsr   := maintTriggerCsr
-    }
-    when(maintDonePulse) {
-      maintBusy := false.B
-      maintSent := false.B
-      when(maintForCsr) {
-        csrSatpMaintDone := true.B
-      }
-    }
+      !sfenceWaiting && (!sysNeedsMaint || cacheMaintCtrl.io.sysMaintDone)
   } else {
     // With no cache instantiated fence/fence.i keep their original immediate
     // serialized completion and do not pay a maintenance handshake.
     sysNopNow := sysExecNow && !sysIllegalNow && !xretNow && !sfenceWaiting
-    io.cacheMaint.valid            := false.B
-    io.cacheMaint.bits.flushD      := false.B
-    io.cacheMaint.bits.waitIdle    := false.B
-    io.cacheMaint.bits.invalidateI := false.B
   }
+
+  cacheMaintCtrl.io.sysExecNow       := sysExecNow
+  cacheMaintCtrl.io.sysNeedsMaint    := sysNeedsMaint
+  cacheMaintCtrl.io.fenceiNow        := fenceiNow
+  cacheMaintCtrl.io.csrSatpWrite     := csrSatpWrite
+  cacheMaintCtrl.io.csrExecNow       := csrExecNow
+  cacheMaintCtrl.io.trapValid        := io.trap.valid
+  cacheMaintCtrl.io.cacheMaintDone   := io.cacheMaintDone
+  io.cacheMaint.valid                := cacheMaintCtrl.io.cacheMaint.valid
+  io.cacheMaint.bits                 := cacheMaintCtrl.io.cacheMaint.bits
+  cacheMaintCtrl.io.cacheMaint.ready := io.cacheMaint.ready
 
   when(io.trap.valid || sysIllegalNow) {
     sfencePhase := false.B
@@ -246,9 +222,6 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
     csrPendingWrite  := csrLegal && csrDoWrite
     csrPendingAddr   := head.targetAddr(31, 20)
     csrPendingData   := csrNew
-  }
-  when(csrExecNow || io.trap.valid) {
-    csrSatpMaintDone := false.B
   }
 
   private val sysExcComp = WireDefault(0.U.asTypeOf(new Completion))

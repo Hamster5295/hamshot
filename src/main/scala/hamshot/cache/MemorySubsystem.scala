@@ -39,10 +39,11 @@ class MemorySubsystemIO(implicit p: HamshotParameter) extends Bundle {
 class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   val io = IO(new MemorySubsystemIO)
 
-  private val pma     = Module(new Pma)
-  private val ufetch  = Module(new UncachedFetch)
-  private val udata   = Module(new UncachedData)
-  private val ptwData = Module(new UncachedData)
+  private val maintCtrl = Module(new MemoryMaintenanceController)
+  private val pma       = Module(new Pma)
+  private val ufetch    = Module(new UncachedFetch)
+  private val udata     = Module(new UncachedData)
+  private val ptwData   = Module(new UncachedData)
 
   private val iCacheOn = p.L1Cache.I.Enabled
   private val dCacheOn = p.L1Cache.D.Enabled
@@ -81,32 +82,11 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   private val dCacheable = dAllowed && pma.io.dCacheable && dCacheOn.B
 
   // Maintenance controller.
-  private val sIdle        = 0.U(3.W)
-  private val sWaitD       = 1.U(3.W)
-  private val sFlushD      = 2.U(3.W)
-  private val sWaitI       = 3.U(3.W)
-  private val sInvalidateI = 4.U(3.W)
-  private val sDone        = 5.U(3.W)
-
-  private val mState     = RegInit(sIdle)
-  private val mFlushFlag = RegInit(false.B)
-  private val mInvFlag   = RegInit(false.B)
-
-  private val maintBlock = mState =/= sIdle || io.maint.valid
-  io.maint.ready := mState === sIdle
-  io.maintDone   := mState === sDone
-
-  when(io.maint.fire) {
-    mFlushFlag := io.maint.bits.flushD && dCacheOn.B
-    mInvFlag   := io.maint.bits.invalidateI && iCacheOn.B
-    val waitD = dCacheOn.B &&
-      (io.maint.bits.flushD || io.maint.bits.waitIdle)
-    mState := Mux(
-      waitD,
-      sWaitD,
-      Mux(iCacheOn.B && io.maint.bits.invalidateI, sWaitI, sDone),
-    )
-  }
+  maintCtrl.io.reqValid := io.maint.valid
+  maintCtrl.io.reqBits  := io.maint.bits
+  io.maint.ready        := maintCtrl.io.reqReady
+  io.maintDone          := maintCtrl.io.maintDone
+  private val maintBlock = maintCtrl.io.maintBlock
 
   private val dcacheIdle      = WireDefault(true.B)
   private val dcacheFlushDone = WireDefault(true.B)
@@ -122,14 +102,14 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   dcache.foreach { c =>
     c.io.invalidate.valid   := ptwWriteFire
     c.io.invalidate.bits    := io.ptw.req.bits.addr
-    c.io.flushReq           := mState === sFlushD
+    c.io.flushReq           := maintCtrl.io.dcacheFlushReq
     dcacheIdle              := c.io.idle
     dcacheFlushDone         := c.io.flushDone
     c.io.prefetch.valid     := false.B
     c.io.prefetch.bits.addr := 0.U
   }
   icache.foreach { c =>
-    c.io.invalidate         := mState === sInvalidateI
+    c.io.invalidate         := maintCtrl.io.icacheInvalidate
     c.io.flush              := iFlushAccept
     iFlushReady             := c.io.flushReady
     icacheIdle              := c.io.idle
@@ -276,33 +256,13 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
     io.dStats.miss := false.B
   }
 
-  // Maintenance sequencing. Disabled caches skip their drain/flush phases.
-  switch(mState) {
-    is(sIdle) {}
-    is(sWaitD) {
-      when(dcacheIdle && !udata.io.busy && !uReqValid) {
-        mState := Mux(
-          mFlushFlag,
-          sFlushD,
-          Mux(mInvFlag, sWaitI, sDone),
-        )
-      }
-    }
-    is(sFlushD) {
-      when(dcacheFlushDone) {
-        mState := Mux(mInvFlag, sWaitI, sDone)
-      }
-    }
-    is(sWaitI) {
-      when(icacheIdle && !ufetch.io.busy && !uPending) {
-        mState := sInvalidateI
-      }
-    }
-    is(sInvalidateI) {
-      mState := sDone
-    }
-    is(sDone) {
-      mState := sIdle
-    }
-  }
+  // Maintenance sequencing inputs.
+  maintCtrl.io.dcacheIdle      := dcacheIdle
+  maintCtrl.io.dcacheFlushDone := dcacheFlushDone
+  maintCtrl.io.dSlowBusy       := udata.io.busy
+  maintCtrl.io.dPending        := uReqValid
+  maintCtrl.io.icacheIdle      := icacheIdle
+  maintCtrl.io.iSlowBusy       := ufetch.io.busy
+  maintCtrl.io.iPending        := uPending
+
 }
