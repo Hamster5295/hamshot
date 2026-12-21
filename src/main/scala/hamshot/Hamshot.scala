@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.biu._
 import hamshot.cache.MemorySubsystem
-import hamshot.core.InterruptInputs
+import hamshot.core.csr.InterruptInputs
 
 /**
   * Chip-level top: HamshotCore + PMA/L1 caches + selected BIU.

@@ -1,4 +1,4 @@
-package hamshot.core
+package hamshot.core.csr
 
 import chisel3._
 import chisel3.util._

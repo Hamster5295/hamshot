@@ -6,7 +6,7 @@ import hamshot._
 import hamshot.biu._
 import hamshot.cache.L2Cache
 import hamshot.cache.MemorySubsystem
-import hamshot.core.InterruptInputs
+import hamshot.core.csr.InterruptInputs
 
 /**
   * Dual-core Hamshot system with private coherent L1 caches and a shared L2.

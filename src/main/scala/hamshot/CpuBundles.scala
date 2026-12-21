@@ -2,8 +2,8 @@ package hamshot
 
 import chisel3._
 import chisel3.util._
-import hamshot.core.CsrState
-import hamshot.core.InterruptInputs
+import hamshot.core.csr.CsrState
+import hamshot.core.csr.InterruptInputs
 
 /** Instruction fetch request. The address must be 8-byte aligned for 64-bit fetch. */
 class FetchReq extends Bundle {

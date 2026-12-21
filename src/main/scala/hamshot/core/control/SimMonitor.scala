@@ -7,7 +7,7 @@ import hamshot.HamshotParameter
 import hamshot.SimPort
 import hamshot.cache.CacheStats
 import hamshot.core.BranchFlushPayload
-import hamshot.core.CsrState
+import hamshot.core.csr.CsrState
 import hamshot.core.lsu.StoreCommitStatus
 import hamshot.core.rob.RetireEntry
 import hamshot.isa.OpClass
