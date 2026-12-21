@@ -35,7 +35,6 @@ class TagePredictorIO(implicit p: HamshotParameter) extends Bundle {
 class TagePredictor(implicit p: HamshotParameter) extends Module {
   val io = IO(new TagePredictorIO)
 
-  private val btbParam    = p.Branch.TargetBuf
   private val gshareParam = p.Branch.Gshare
   private val baseBits    = log2Ceil(gshareParam.Depth)
   private val initCnt     = ((BigInt(1) << (gshareParam.RecordWidth - 1)) - 1)
@@ -49,13 +48,13 @@ class TagePredictor(implicit p: HamshotParameter) extends Module {
   private val baseBht = Mem(gshareParam.Depth, UInt(gshareParam.RecordWidth.W))
   private val ghr     = RegInit(0.U(gshareParam.GhrWidth.W))
 
-  private val tageEntries = p.Branch.TageDepth
-  private val tageTagW    = 8
-  private val tageIdxW    = log2Ceil(tageEntries)
-  private val tageCw      = 3
-  private val tageHist    = Seq(24, 32)
-  private val tageMem     = Seq.fill(2)(
-    Mem(tageEntries, new TageEntry(tageTagW, tageCw)),
+  private val entries  = p.Branch.TageDepth
+  private val tagW     = 8
+  private val idxW     = log2Ceil(entries)
+  private val ctrW     = 3
+  private val histLens = Seq(24, 32)
+  private val tables   = Seq.fill(2)(
+    Mem(entries, new TageEntry(tagW, ctrW)),
   )
 
   private def foldSeg(h: UInt, len: Int, outBits: Int): UInt = {
@@ -74,18 +73,18 @@ class TagePredictor(implicit p: HamshotParameter) extends Module {
   private def histHash(pc: UInt): UInt =
     foldSeg(pc(31, 1), 31, gshareParam.GhrWidth)
 
-  private def tageIndex(pc: UInt, hist: UInt, len: Int): UInt = {
-    val f  = foldSeg(hist, len, tageIdxW)
-    val b1 = Cat(0.U((tageIdxW - 2).W), pc(1), 0.U(1.W))
-    pc(tageIdxW + 1, 2) ^ f ^ pc(2 * tageIdxW + 1, tageIdxW + 2) ^ b1
+  private def indexOf(pc: UInt, hist: UInt, len: Int): UInt = {
+    val f  = foldSeg(hist, len, idxW)
+    val b1 = Cat(0.U((idxW - 2).W), pc(1), 0.U(1.W))
+    pc(idxW + 1, 2) ^ f ^ pc(2 * idxW + 1, idxW + 2) ^ b1
   }
 
-  private def tageTagOf(pc: UInt, hist: UInt, len: Int): UInt = {
-    val f  = foldSeg(hist, len, tageTagW)
-    val lo = tageIdxW + 2
-    val b1 = Cat(pc(1), 0.U((tageTagW - 1).W))
-    pc(lo + tageTagW - 1, lo) ^ f ^
-      pc(lo + 2 * tageTagW - 1, lo + tageTagW) ^ b1
+  private def tagOf(pc: UInt, hist: UInt, len: Int): UInt = {
+    val f  = foldSeg(hist, len, tagW)
+    val lo = idxW + 2
+    val b1 = Cat(pc(1), 0.U((tagW - 1).W))
+    pc(lo + tagW - 1, lo) ^ f ^
+      pc(lo + 2 * tagW - 1, lo + tagW) ^ b1
   }
 
   private def satCounter(c: UInt, t: Bool, max: UInt): UInt =
@@ -109,20 +108,20 @@ class TagePredictor(implicit p: HamshotParameter) extends Module {
     val baseVal  = baseBht.read(baseIdx) ^ initCnt
     val basePred = baseVal(gshareParam.RecordWidth - 1)
 
-    val idx0    = tageIndex(pc, ghr, tageHist(0))
-    val idx1    = tageIndex(pc, ghr, tageHist(1))
-    val tg0     = tageTagOf(pc, ghr, tageHist(0))
-    val tg1     = tageTagOf(pc, ghr, tageHist(1))
-    val qEntry0 = tageMem(0).read(idx0)
-    val qEntry1 = tageMem(1).read(idx1)
+    val idx0    = indexOf(pc, ghr, histLens(0))
+    val idx1    = indexOf(pc, ghr, histLens(1))
+    val tg0     = tagOf(pc, ghr, histLens(0))
+    val tg1     = tagOf(pc, ghr, histLens(1))
+    val qEntry0 = tables(0).read(idx0)
+    val qEntry1 = tables(1).read(idx1)
     val m0      = qEntry0.valid && qEntry0.tag === tg0
     val m1      = qEntry1.valid && qEntry1.tag === tg1
     val dirPred = Mux(
       m1,
-      qEntry1.ctr(tageCw - 1),
+      qEntry1.ctr(ctrW - 1),
       Mux(
         m0,
-        qEntry0.ctr(tageCw - 1),
+        qEntry0.ctr(ctrW - 1),
         basePred,
       ),
     )
@@ -198,12 +197,12 @@ class TagePredictor(implicit p: HamshotParameter) extends Module {
     )
   }
 
-  val uIdx0   = tageIndex(updPc, updGhr, tageHist(0))
-  val uIdx1   = tageIndex(updPc, updGhr, tageHist(1))
-  val uTg0    = tageTagOf(updPc, updGhr, tageHist(0))
-  val uTg1    = tageTagOf(updPc, updGhr, tageHist(1))
-  val uEntry0 = tageMem(0).read(uIdx0)
-  val uEntry1 = tageMem(1).read(uIdx1)
+  val uIdx0   = indexOf(updPc, updGhr, histLens(0))
+  val uIdx1   = indexOf(updPc, updGhr, histLens(1))
+  val uTg0    = tagOf(updPc, updGhr, histLens(0))
+  val uTg1    = tagOf(updPc, updGhr, histLens(1))
+  val uEntry0 = tables(0).read(uIdx0)
+  val uEntry1 = tables(1).read(uIdx1)
   val uTag0   = uEntry0.tag
   val uTag1   = uEntry1.tag
   val uCtr0   = uEntry0.ctr
@@ -220,47 +219,47 @@ class TagePredictor(implicit p: HamshotParameter) extends Module {
   val baseMsb = updBaseOld(gshareParam.RecordWidth - 1)
   val updPred = Mux(
     prov1,
-    uCtr1(tageCw - 1),
-    Mux(prov0, uCtr0(tageCw - 1), baseMsb),
+    uCtr1(ctrW - 1),
+    Mux(prov0, uCtr0(ctrW - 1), baseMsb),
   )
   val wrong = updPred =/= updTaken
 
-  val tageMaxCtr  = ((BigInt(1) << tageCw) - 1).U(tageCw.W)
-  val tageInitCtr = (BigInt(1) << (tageCw - 1)).U(tageCw.W)
-  val avail0      = !uValid0 || uUse0 === 0.U
-  val avail1      = !uValid1 || uUse1 === 0.U
-  val allocCtr    = Mux(updTaken, tageInitCtr, tageInitCtr - 1.U)
-  val alloc0      = wrong && !provAny && avail0
-  val alloc1      = wrong && !prov1 &&
+  val maxCtr   = ((BigInt(1) << ctrW) - 1).U(ctrW.W)
+  val initCtr  = (BigInt(1) << (ctrW - 1)).U(ctrW.W)
+  val avail0   = !uValid0 || uUse0 === 0.U
+  val avail1   = !uValid1 || uUse1 === 0.U
+  val allocCtr = Mux(updTaken, initCtr, initCtr - 1.U)
+  val alloc0   = wrong && !provAny && avail0
+  val alloc1   = wrong && !prov1 &&
     (prov0 || (!provAny && !avail0)) && avail1
 
   val wr0 = prov0 || alloc0
   val wr1 = prov1 || alloc1
 
-  val wEntry0 = Wire(new TageEntry(tageTagW, tageCw))
+  val wEntry0 = Wire(new TageEntry(tagW, ctrW))
   wEntry0.valid := true.B
   wEntry0.tag   := Mux(alloc0, uTg0, uTag0)
   wEntry0.ctr   := Mux(
     alloc0,
     allocCtr,
-    satCounter(uCtr0, updTaken, tageMaxCtr),
+    satCounter(uCtr0, updTaken, maxCtr),
   )
   wEntry0.use := Mux(alloc0, 0.U(2.W), satUseful(uUse0, wrong))
   when(updValid && wr0) {
-    tageMem(0).write(uIdx0, wEntry0)
+    tables(0).write(uIdx0, wEntry0)
   }
 
-  val wEntry1 = Wire(new TageEntry(tageTagW, tageCw))
+  val wEntry1 = Wire(new TageEntry(tagW, ctrW))
   wEntry1.valid := true.B
   wEntry1.tag   := Mux(alloc1, uTg1, uTag1)
   wEntry1.ctr   := Mux(
     alloc1,
     allocCtr,
-    satCounter(uCtr1, updTaken, tageMaxCtr),
+    satCounter(uCtr1, updTaken, maxCtr),
   )
   wEntry1.use := Mux(alloc1, 0.U(2.W), satUseful(uUse1, wrong))
   when(updValid && wr1) {
-    tageMem(1).write(uIdx1, wEntry1)
+    tables(1).write(uIdx1, wEntry1)
   }
 
   val fetch0Valid =

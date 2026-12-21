@@ -67,7 +67,7 @@ class BpuRecover(implicit p: HamshotParameter) extends Bundle {
   *   `bhtUpdate` at commit so TAGE training and mispredict recovery recover the
   *   exact history that was used for prediction.
   * - `update` is sampled on the rising clock edge and reports control flow
-  *   resolved at the issue stage; it installs indirect BTB target data.
+  *   resolved at the issue stage; it installs target-buffer entries.
   * - `bhtUpdate` trains the bimodal/TAGE direction tables in commit order; two
   *   conditional commits in one cycle are queued so none are dropped.
   * - `fetchUpdate` shifts predicted conditional outcomes into the speculative
@@ -90,27 +90,27 @@ class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /**
-  * Two-table TAGE branch predictor with a bimodal base, indirect BTB and
+  * Two-table TAGE branch predictor with a bimodal base, target buffer and
   * speculative RAS.
   *
-  * `TagePredictor`, `Btb` and `Ras` own their respective tables and update
-  * state; this top level combines their combinational query results into the
-  * branch prediction bundle and exports the RAS checkpoints.
+  * `TagePredictor`, `TargetBuffer` and `RetAddrStack` own their respective
+  * tables and update state; this top level combines their combinational query
+  * results into the branch prediction bundle and exports the RAS checkpoints.
   */
 class BranchPredictor(implicit p: HamshotParameter) extends Module {
   val io = IO(new BranchPredictorIO)
 
   if (p.Branch.Enabled) {
-    val btb  = Module(new Btb)
-    val ras  = Module(new RetAddrStack)
-    val tage = Module(new TagePredictor)
+    val targetBuffer = Module(new TargetBuffer)
+    val retAddrStack = Module(new RetAddrStack)
+    val tage         = Module(new TagePredictor)
 
-    btb.io.query  := io.query
-    btb.io.update := io.update
+    targetBuffer.io.query  := io.query
+    targetBuffer.io.update := io.update
 
-    ras.io.update    := io.rasUpdate
-    ras.io.recover   := io.recover
-    io.rasCheckpoint := ras.io.checkpoint
+    retAddrStack.io.update  := io.rasUpdate
+    retAddrStack.io.recover := io.recover
+    io.rasCheckpoint        := retAddrStack.io.checkpoint
 
     tage.io.query       := io.query
     tage.io.bhtUpdate   := io.bhtUpdate
@@ -118,11 +118,15 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
     tage.io.recover     := io.recover
 
     for (i <- 0 until 3) {
-      val entry    = btb.io.entry(i)
-      val hit      = btb.io.hit(i)
-      val returnOk = entry.isReturn && !ras.io.empty
+      val entry    = targetBuffer.io.entry(i)
+      val hit      = targetBuffer.io.hit(i)
+      val returnOk = entry.isReturn && !retAddrStack.io.empty
       val target   =
-        Mux(returnOk, ras.io.top, Mux(hit, entry.target, io.query(i).pc))
+        Mux(
+          returnOk,
+          retAddrStack.io.top,
+          Mux(hit, entry.target, io.query(i).pc),
+        )
       io.prediction(i).taken :=
         hit && (!entry.isCond || tage.io.prediction(i).taken)
       io.prediction(i).target            := target

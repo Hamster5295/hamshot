@@ -32,14 +32,14 @@ class RetAddrStack(implicit p: HamshotParameter) extends Module {
   private val full    = ptr(param.PtrWidth - 1)
   private val topIdx  = (ptr - 1.U)(param.IndexWidth - 1, 0)
 
-  private def rasBankIdx(idx: UInt): UInt =
+  private def bankIdx(idx: UInt): UInt =
     if (param.IndexWidth == 1) 0.U
     else idx(param.IndexWidth - 1, 1)
 
   val top = Mux(
     topIdx(0),
-    memOdd.read(rasBankIdx(topIdx)),
-    memEven.read(rasBankIdx(topIdx)),
+    memOdd.read(bankIdx(topIdx)),
+    memEven.read(bankIdx(topIdx)),
   )
   io.top   := top
   io.empty := empty
@@ -48,46 +48,46 @@ class RetAddrStack(implicit p: HamshotParameter) extends Module {
     !full
   val pop0 = io.update(0).valid && io.update(0).bits.isReturn &&
     !empty && !push0
-  val rasPtr1 = Mux(
+  val ptr1 = Mux(
     push0,
     (ptr + 1.U)(param.PtrWidth - 1, 0),
     Mux(pop0, (ptr - 1.U)(param.PtrWidth - 1, 0), ptr),
   )
-  val rasIdx0 = ptr(param.IndexWidth - 1, 0)
-  val empty1  = rasPtr1 === 0.U
-  val full1   = rasPtr1(param.PtrWidth - 1)
-  val push1   = io.update(1).valid && io.update(1).bits.isCall && !full1
-  val pop1    = io.update(1).valid && io.update(1).bits.isReturn &&
+  val idx0   = ptr(param.IndexWidth - 1, 0)
+  val empty1 = ptr1 === 0.U
+  val full1  = ptr1(param.PtrWidth - 1)
+  val push1  = io.update(1).valid && io.update(1).bits.isCall && !full1
+  val pop1   = io.update(1).valid && io.update(1).bits.isReturn &&
     !empty1 && !push1
-  val rasPtr2 = Mux(
+  val ptr2 = Mux(
     push1,
-    (rasPtr1 + 1.U)(param.PtrWidth - 1, 0),
-    Mux(pop1, (rasPtr1 - 1.U)(param.PtrWidth - 1, 0), rasPtr1),
+    (ptr1 + 1.U)(param.PtrWidth - 1, 0),
+    Mux(pop1, (ptr1 - 1.U)(param.PtrWidth - 1, 0), ptr1),
   )
-  val rasIdx1     = rasPtr1(param.IndexWidth - 1, 0)
-  val push0Even   = push0 && !rasIdx0(0)
-  val push0Odd    = push0 && rasIdx0(0)
-  val push1Even   = push1 && !rasIdx1(0)
-  val push1Odd    = push1 && rasIdx1(0)
-  val rasEvenIdx  = Mux(push0Even, rasBankIdx(rasIdx0), rasBankIdx(rasIdx1))
-  val rasEvenData = Mux(
+  val idx1      = ptr1(param.IndexWidth - 1, 0)
+  val push0Even = push0 && !idx0(0)
+  val push0Odd  = push0 && idx0(0)
+  val push1Even = push1 && !idx1(0)
+  val push1Odd  = push1 && idx1(0)
+  val evenIdx   = Mux(push0Even, bankIdx(idx0), bankIdx(idx1))
+  val evenData  = Mux(
     push0Even,
     io.update(0).bits.retAddr,
     io.update(1).bits.retAddr,
   )
-  val rasOddIdx  = Mux(push0Odd, rasBankIdx(rasIdx0), rasBankIdx(rasIdx1))
-  val rasOddData = Mux(
+  val oddIdx  = Mux(push0Odd, bankIdx(idx0), bankIdx(idx1))
+  val oddData = Mux(
     push0Odd,
     io.update(0).bits.retAddr,
     io.update(1).bits.retAddr,
   )
   when(push0Even || push1Even) {
-    memEven.write(rasEvenIdx, rasEvenData)
+    memEven.write(evenIdx, evenData)
   }
   when(push0Odd || push1Odd) {
-    memOdd.write(rasOddIdx, rasOddData)
+    memOdd.write(oddIdx, oddData)
   }
-  io.checkpoint(0) := rasPtr1
-  io.checkpoint(1) := rasPtr2
-  ptr              := Mux(io.recover.valid, io.recover.bits.rasPtr, rasPtr2)
+  io.checkpoint(0) := ptr1
+  io.checkpoint(1) := ptr2
+  ptr              := Mux(io.recover.valid, io.recover.bits.rasPtr, ptr2)
 }
