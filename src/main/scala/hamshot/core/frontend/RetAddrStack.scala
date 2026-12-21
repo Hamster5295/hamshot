@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameter
 
-class RasIO(implicit p: HamshotParameter) extends Bundle {
+class RetAddrStackIO(implicit p: HamshotParameter) extends Bundle {
   val top        = Output(UInt(32.W))
   val empty      = Output(Bool())
   val update     = Input(Vec(2, Valid(new BpuRasUpdate)))
@@ -20,51 +20,51 @@ class RasIO(implicit p: HamshotParameter) extends Bundle {
   * Two consecutive pushes target opposite banks, and the exported checkpoints
   * let redirect recovery restore the post-instruction stack pointer.
   */
-class Ras(implicit p: HamshotParameter) extends Module {
-  val io = IO(new RasIO)
+class RetAddrStack(implicit p: HamshotParameter) extends Module {
+  val io = IO(new RetAddrStackIO)
 
-  private val rasParam  = p.Branch.RetAddrStack
-  private val rasHalf   = rasParam.Depth / 2
-  private val rasEven   = Mem(rasHalf, UInt(32.W))
-  private val rasOdd    = Mem(rasHalf, UInt(32.W))
-  private val rasPtr    = RegInit(0.U(rasParam.PtrWidth.W))
-  private val rasEmpty  = rasPtr === 0.U
-  private val rasFull   = rasPtr(rasParam.PtrWidth - 1)
-  private val rasTopIdx = (rasPtr - 1.U)(rasParam.IndexWidth - 1, 0)
+  private val param   = p.Branch.RetAddrStack
+  private val half    = param.Depth / 2
+  private val memEven = Mem(half, UInt(32.W))
+  private val memOdd  = Mem(half, UInt(32.W))
+  private val ptr     = RegInit(0.U(param.PtrWidth.W))
+  private val empty   = ptr === 0.U
+  private val full    = ptr(param.PtrWidth - 1)
+  private val topIdx  = (ptr - 1.U)(param.IndexWidth - 1, 0)
 
   private def rasBankIdx(idx: UInt): UInt =
-    if (rasParam.IndexWidth == 1) 0.U
-    else idx(rasParam.IndexWidth - 1, 1)
+    if (param.IndexWidth == 1) 0.U
+    else idx(param.IndexWidth - 1, 1)
 
-  val rasTop = Mux(
-    rasTopIdx(0),
-    rasOdd.read(rasBankIdx(rasTopIdx)),
-    rasEven.read(rasBankIdx(rasTopIdx)),
+  val top = Mux(
+    topIdx(0),
+    memOdd.read(rasBankIdx(topIdx)),
+    memEven.read(rasBankIdx(topIdx)),
   )
-  io.top   := rasTop
-  io.empty := rasEmpty
+  io.top   := top
+  io.empty := empty
 
   val push0 = io.update(0).valid && io.update(0).bits.isCall &&
-    !rasFull
+    !full
   val pop0 = io.update(0).valid && io.update(0).bits.isReturn &&
-    !rasEmpty && !push0
+    !empty && !push0
   val rasPtr1 = Mux(
     push0,
-    (rasPtr + 1.U)(rasParam.PtrWidth - 1, 0),
-    Mux(pop0, (rasPtr - 1.U)(rasParam.PtrWidth - 1, 0), rasPtr),
+    (ptr + 1.U)(param.PtrWidth - 1, 0),
+    Mux(pop0, (ptr - 1.U)(param.PtrWidth - 1, 0), ptr),
   )
-  val rasIdx0 = rasPtr(rasParam.IndexWidth - 1, 0)
+  val rasIdx0 = ptr(param.IndexWidth - 1, 0)
   val empty1  = rasPtr1 === 0.U
-  val full1   = rasPtr1(rasParam.PtrWidth - 1)
+  val full1   = rasPtr1(param.PtrWidth - 1)
   val push1   = io.update(1).valid && io.update(1).bits.isCall && !full1
   val pop1    = io.update(1).valid && io.update(1).bits.isReturn &&
     !empty1 && !push1
   val rasPtr2 = Mux(
     push1,
-    (rasPtr1 + 1.U)(rasParam.PtrWidth - 1, 0),
-    Mux(pop1, (rasPtr1 - 1.U)(rasParam.PtrWidth - 1, 0), rasPtr1),
+    (rasPtr1 + 1.U)(param.PtrWidth - 1, 0),
+    Mux(pop1, (rasPtr1 - 1.U)(param.PtrWidth - 1, 0), rasPtr1),
   )
-  val rasIdx1     = rasPtr1(rasParam.IndexWidth - 1, 0)
+  val rasIdx1     = rasPtr1(param.IndexWidth - 1, 0)
   val push0Even   = push0 && !rasIdx0(0)
   val push0Odd    = push0 && rasIdx0(0)
   val push1Even   = push1 && !rasIdx1(0)
@@ -82,12 +82,12 @@ class Ras(implicit p: HamshotParameter) extends Module {
     io.update(1).bits.retAddr,
   )
   when(push0Even || push1Even) {
-    rasEven.write(rasEvenIdx, rasEvenData)
+    memEven.write(rasEvenIdx, rasEvenData)
   }
   when(push0Odd || push1Odd) {
-    rasOdd.write(rasOddIdx, rasOddData)
+    memOdd.write(rasOddIdx, rasOddData)
   }
   io.checkpoint(0) := rasPtr1
   io.checkpoint(1) := rasPtr2
-  rasPtr           := Mux(io.recover.valid, io.recover.bits.rasPtr, rasPtr2)
+  ptr              := Mux(io.recover.valid, io.recover.bits.rasPtr, rasPtr2)
 }

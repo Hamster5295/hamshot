@@ -102,7 +102,7 @@ class BranchPredictor(implicit p: HamshotParameter) extends Module {
 
   if (p.Branch.Enabled) {
     val btb  = Module(new Btb)
-    val ras  = Module(new Ras)
+    val ras  = Module(new RetAddrStack)
     val tage = Module(new TagePredictor)
 
     btb.io.query  := io.query
