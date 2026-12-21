@@ -21,60 +21,60 @@ class FetchMetaQueue(implicit p: HamshotParameter) extends Module {
 
   private val cacheOn = p.L1Cache.I.Enabled
 
-  private val metaEntries =
+  private val entries =
     RegInit(VecInit(Seq.fill(4)(0.U.asTypeOf(new FetchMeta))))
-  private val metaHead  = RegInit(0.U(2.W))
-  private val metaTail  = RegInit(0.U(2.W))
-  private val metaCount = RegInit(0.U(3.W))
+  private val head  = RegInit(0.U(2.W))
+  private val tail  = RegInit(0.U(2.W))
+  private val count = RegInit(0.U(3.W))
 
-  io.front := metaEntries(metaHead)
-  io.count := metaCount
+  io.front := entries(head)
+  io.count := count
 
   if (cacheOn) {
     when(io.flushGranted) {
-      metaHead  := 0.U
-      metaTail  := Mux(io.push, 1.U(2.W), 0.U)
-      metaCount := Mux(io.push, 1.U(3.W), 0.U)
+      head  := 0.U
+      tail  := Mux(io.push, 1.U(2.W), 0.U)
+      count := Mux(io.push, 1.U(3.W), 0.U)
       for (i <- 0 until 4) {
-        metaEntries(i).stale := true.B
+        entries(i).stale := true.B
       }
       when(io.push) {
-        metaEntries(0).stale := false.B
-        metaEntries(0).skip  := io.pushSkip
+        entries(0).stale := false.B
+        entries(0).skip  := io.pushSkip
       }
     }.otherwise {
       when(io.push) {
-        metaTail := (metaTail + 1.U)(1, 0)
+        tail := (tail + 1.U)(1, 0)
       }
       when(io.pop) {
-        metaHead := (metaHead + 1.U)(1, 0)
+        head := (head + 1.U)(1, 0)
       }
-      metaCount := metaCount - io.pop.asUInt + io.push.asUInt
+      count := count - io.pop.asUInt + io.push.asUInt
       for (i <- 0 until 4) {
         when(io.flush) {
-          metaEntries(i).stale := true.B
+          entries(i).stale := true.B
         }
-        when(io.push && metaTail === i.U) {
-          metaEntries(i).stale := false.B
-          metaEntries(i).skip  := io.pushSkip
+        when(io.push && tail === i.U) {
+          entries(i).stale := false.B
+          entries(i).skip  := io.pushSkip
         }
       }
     }
   } else {
     when(io.push) {
-      metaTail := (metaTail + 1.U)(1, 0)
+      tail := (tail + 1.U)(1, 0)
     }
     when(io.pop) {
-      metaHead := (metaHead + 1.U)(1, 0)
+      head := (head + 1.U)(1, 0)
     }
-    metaCount := metaCount - io.pop.asUInt + io.push.asUInt
+    count := count - io.pop.asUInt + io.push.asUInt
     for (i <- 0 until 4) {
       when(io.flush) {
-        metaEntries(i).stale := true.B
+        entries(i).stale := true.B
       }
-      when(io.push && metaTail === i.U) {
-        metaEntries(i).stale := false.B
-        metaEntries(i).skip  := io.pushSkip
+      when(io.push && tail === i.U) {
+        entries(i).stale := false.B
+        entries(i).skip  := io.pushSkip
       }
     }
   }

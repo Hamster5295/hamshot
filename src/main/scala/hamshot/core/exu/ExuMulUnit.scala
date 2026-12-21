@@ -53,66 +53,66 @@ class ExuMulUnitIO(implicit p: HamshotParameter) extends Bundle {
 class ExuMulUnit(implicit p: HamshotParameter) extends Module {
   val io = IO(new ExuMulUnitIO)
 
-  val mulPending = RegInit(
+  val pending = RegInit(
     VecInit(Seq.fill(2)(0.U.asTypeOf(Valid(new MulResult)))),
   )
-  val mulS1V   = RegInit(false.B)
-  val mulS1Idx = RegInit(0.U(RobConfig.IdxWidth.W))
-  val mulS1Pd  = RegInit(0.U(p.PhysWidth.W))
-  val mulS1A   = RegInit(0.U(32.W))
-  val mulS1B   = RegInit(0.U(32.W))
-  val mulS1Op  = RegInit(0.U(3.W))
+  val s1Valid = RegInit(false.B)
+  val s1Idx   = RegInit(0.U(RobConfig.IdxWidth.W))
+  val s1Pd    = RegInit(0.U(p.PhysWidth.W))
+  val s1A     = RegInit(0.U(32.W))
+  val s1B     = RegInit(0.U(32.W))
+  val s1Op    = RegInit(0.U(3.W))
 
-  val mulHead     = mulPending(0)
-  val mulComplete = mulHead.valid && !io.compBusy
+  val head     = pending(0)
+  val complete = head.valid && !io.compBusy
   // Reserve space using only the registered queue occupancy. Letting the
   // current LSU completion combinationally free a slot would feed the L1D
   // response state into execute-stage hold and the next memory request.
-  val mulSpace = !(mulPending(0).valid && mulPending(1).valid)
-  val mulStall = io.reqPending && !mulSpace
+  val space = !(pending(0).valid && pending(1).valid)
+  val stall = io.reqPending && !space
 
-  val mulCalcFull   = (mulS1A.asSInt * mulS1B.asSInt)(63, 0)
-  val mulCalcLo     = mulCalcFull(31, 0).asUInt
-  val mulCalcHi     = mulCalcFull(63, 32).asUInt
-  val mulCorrA      = Mux(mulS1B(31), mulS1A, 0.U(32.W))
-  val mulCorrB      = Mux(mulS1A(31), mulS1B, 0.U(32.W))
-  val mulCorrAB     = mulCorrA + mulCorrB
-  val mulCorrection = MuxLookup(mulS1Op, 0.U(32.W))(
-    Seq(2.U -> mulCorrA, 3.U -> mulCorrAB),
+  val calcFull   = (s1A.asSInt * s1B.asSInt)(63, 0)
+  val calcLo     = calcFull(31, 0).asUInt
+  val calcHi     = calcFull(63, 32).asUInt
+  val corrA      = Mux(s1B(31), s1A, 0.U(32.W))
+  val corrB      = Mux(s1A(31), s1B, 0.U(32.W))
+  val corrAB     = corrA + corrB
+  val correction = MuxLookup(s1Op, 0.U(32.W))(
+    Seq(2.U -> corrA, 3.U -> corrAB),
   )
-  val mulCalcHiRes = mulCalcHi + mulCorrection
-  val mulCalcRes   = Mux(mulS1Op === 0.U, mulCalcLo, mulCalcHiRes)
+  val calcHiRes = calcHi + correction
+  val calcRes   = Mux(s1Op === 0.U, calcLo, calcHiRes)
 
-  val captureMul = io.req.valid && !io.flush
-  val captured   = Wire(Valid(new MulResult))
-  captured.valid       := mulS1V
-  captured.bits.idx    := mulS1Idx
-  captured.bits.pd     := mulS1Pd
-  captured.bits.result := mulCalcRes
+  val capture  = io.req.valid && !io.flush
+  val captured = Wire(Valid(new MulResult))
+  captured.valid       := s1Valid
+  captured.bits.idx    := s1Idx
+  captured.bits.pd     := s1Pd
+  captured.bits.result := calcRes
 
-  io.stall               := mulStall
-  io.comp.valid          := mulComplete
+  io.stall               := stall
+  io.comp.valid          := complete
   io.comp.bits           := 0.U.asTypeOf(new Completion)
-  io.comp.bits.valid     := mulComplete
-  io.comp.bits.idx       := mulHead.bits.idx
-  io.comp.bits.pd        := mulHead.bits.pd
-  io.comp.bits.result    := mulHead.bits.result
-  io.wake.valid          := mulS1V && mulS1Pd.orR
-  io.wake.bits           := mulS1Pd
-  io.bypass(0).valid     := mulPending(0).valid
-  io.bypass(0).bits.addr := mulPending(0).bits.pd
-  io.bypass(0).bits.data := mulPending(0).bits.result
-  io.bypass(1).valid     := mulPending(1).valid
-  io.bypass(1).bits.addr := mulPending(1).bits.pd
-  io.bypass(1).bits.data := mulPending(1).bits.result
+  io.comp.bits.valid     := complete
+  io.comp.bits.idx       := head.bits.idx
+  io.comp.bits.pd        := head.bits.pd
+  io.comp.bits.result    := head.bits.result
+  io.wake.valid          := s1Valid && s1Pd.orR
+  io.wake.bits           := s1Pd
+  io.bypass(0).valid     := pending(0).valid
+  io.bypass(0).bits.addr := pending(0).bits.pd
+  io.bypass(0).bits.data := pending(0).bits.result
+  io.bypass(1).valid     := pending(1).valid
+  io.bypass(1).bits.addr := pending(1).bits.pd
+  io.bypass(1).bits.data := pending(1).bits.result
 
   val oldAfterPop = Wire(Vec(2, Valid(new MulResult)))
   oldAfterPop(0).valid :=
-    Mux(mulComplete, mulPending(1).valid, mulPending(0).valid)
+    Mux(complete, pending(1).valid, pending(0).valid)
   oldAfterPop(0).bits :=
-    Mux(mulComplete, mulPending(1).bits, mulPending(0).bits)
-  oldAfterPop(1).valid := Mux(mulComplete, false.B, mulPending(1).valid)
-  oldAfterPop(1).bits  := mulPending(1).bits
+    Mux(complete, pending(1).bits, pending(0).bits)
+  oldAfterPop(1).valid := Mux(complete, false.B, pending(1).valid)
+  oldAfterPop(1).bits  := pending(1).bits
   if (p.Sim) {
     assert(
       PopCount(
@@ -121,37 +121,37 @@ class ExuMulUnit(implicit p: HamshotParameter) extends Module {
       "MUL result queue overflow",
     )
   }
-  val mulNext = Wire(Vec(2, Valid(new MulResult)))
-  mulNext(0).valid := oldAfterPop(0).valid || captured.valid
-  mulNext(0).bits  :=
+  val next = Wire(Vec(2, Valid(new MulResult)))
+  next(0).valid := oldAfterPop(0).valid || captured.valid
+  next(0).bits  :=
     Mux(oldAfterPop(0).valid, oldAfterPop(0).bits, captured.bits)
-  mulNext(1).valid :=
+  next(1).valid :=
     oldAfterPop(0).valid && (oldAfterPop(1).valid || captured.valid)
-  mulNext(1).bits :=
+  next(1).bits :=
     Mux(oldAfterPop(1).valid, oldAfterPop(1).bits, captured.bits)
 
   when(io.flush) {
-    mulS1V                        := false.B
-    for (q <- mulPending) q.valid := false.B
+    s1Valid                    := false.B
+    for (q <- pending) q.valid := false.B
   }.otherwise {
-    mulS1V := captureMul
-    when(captureMul) {
-      mulS1Idx := io.req.bits.idx
-      mulS1Pd  := io.req.bits.pd
-      mulS1A   := io.req.bits.a
-      mulS1B   := io.req.bits.b
-      mulS1Op  := io.req.bits.op
+    s1Valid := capture
+    when(capture) {
+      s1Idx := io.req.bits.idx
+      s1Pd  := io.req.bits.pd
+      s1A   := io.req.bits.a
+      s1B   := io.req.bits.b
+      s1Op  := io.req.bits.op
     }
     for (r <- 0 until 2) {
       // Compare against both possible branch indices in parallel so the
       // ALU/mispredict result only drives the final combine.
-      val idx   = mulNext(r).bits.idx
+      val idx   = next(r).bits.idx
       val kill0 = io.kill(0).valid &&
         LsuUtils.youngerThanRef(idx, io.robHead, io.kill(0).bits)
       val kill1 = io.kill(1).valid &&
         LsuUtils.youngerThanRef(idx, io.robHead, io.kill(1).bits)
-      mulPending(r).valid := mulNext(r).valid && !(kill0 || kill1)
-      mulPending(r).bits  := mulNext(r).bits
+      pending(r).valid := next(r).valid && !(kill0 || kill1)
+      pending(r).bits  := next(r).bits
     }
   }
 }

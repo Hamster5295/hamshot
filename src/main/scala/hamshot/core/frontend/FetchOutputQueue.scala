@@ -16,37 +16,37 @@ class FetchOutputQueueIO(implicit p: HamshotParameter) extends Bundle {
 class FetchOutputQueue(implicit p: HamshotParameter) extends Module {
   val io = IO(new FetchOutputQueueIO)
 
-  private val outQueue = Reg(Vec(4, new FetchInst))
-  private val outHead  = RegInit(0.U(2.W))
-  private val outTail  = RegInit(0.U(2.W))
-  private val outCount = RegInit(0.U(3.W))
+  private val queue = Reg(Vec(4, new FetchInst))
+  private val head  = RegInit(0.U(2.W))
+  private val tail  = RegInit(0.U(2.W))
+  private val count = RegInit(0.U(3.W))
 
-  io.space(0) := outCount =/= 4.U
-  io.space(1) := outCount <= 2.U
+  io.space(0) := count =/= 4.U
+  io.space(1) := count <= 2.U
 
-  val out1Head = (outHead + 1.U)(1, 0)
-  io.out(0).bits  := outQueue(outHead)
-  io.out(1).bits  := outQueue(out1Head)
-  io.out(0).valid := !io.flush && outCount =/= 0.U
-  io.out(1).valid := !io.flush && outCount > 1.U
+  val head1 = (head + 1.U)(1, 0)
+  io.out(0).bits  := queue(head)
+  io.out(1).bits  := queue(head1)
+  io.out(0).valid := !io.flush && count =/= 0.U
+  io.out(1).valid := !io.flush && count > 1.U
 
-  val outPop0     = io.out(0).valid && io.out(0).ready
-  val outPop1     = outPop0 && io.out(1).valid && io.out(1).ready
-  val outPopCount =
-    Mux(outPop1, 2.U(3.W), Mux(outPop0, 1.U(3.W), 0.U(3.W)))
+  val pop0     = io.out(0).valid && io.out(0).ready
+  val pop1     = pop0 && io.out(1).valid && io.out(1).ready
+  val popCount =
+    Mux(pop1, 2.U(3.W), Mux(pop0, 1.U(3.W), 0.U(3.W)))
   val enqCount = io.enqValid(0).asUInt +& io.enqValid(1).asUInt
 
   when(io.flush) {
-    outHead  := 0.U
-    outTail  := 0.U
-    outCount := 0.U
+    head  := 0.U
+    tail  := 0.U
+    count := 0.U
   }.otherwise {
-    when(io.enqValid(0))(outQueue(outTail) := io.enqBits(0))
+    when(io.enqValid(0))(queue(tail) := io.enqBits(0))
     when(io.enqValid(1)) {
-      outQueue((outTail + 1.U)(1, 0)) := io.enqBits(1)
+      queue((tail + 1.U)(1, 0)) := io.enqBits(1)
     }
-    outTail  := (outTail + enqCount)(1, 0)
-    outHead  := (outHead + outPopCount)(1, 0)
-    outCount := outCount + Cat(0.U(1.W), enqCount) - outPopCount
+    tail  := (tail + enqCount)(1, 0)
+    head  := (head + popCount)(1, 0)
+    count := count + Cat(0.U(1.W), enqCount) - popCount
   }
 }
