@@ -53,9 +53,11 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
 
   // Tags are small asynchronous read NORAMs (distributed RAM) so the incoming
   // address can be compared before the synchronous BRAM data read is issued.
-  private val tagMem   = Seq.fill(ways)(Mem(sets, UInt(tagBits.W)))
-  private val validMem = Seq.fill(ways)(Mem(sets, Bool()))
-  private val dataMem  = SyncReadMem(sets * ways * lineQwords, UInt(64.W))
+  private val tagStorage =
+    Module(new CacheTagArray(sets, ways, tagBits, withDirty = false))
+  private val dataStorage =
+    Module(new CacheDataArray(sets * ways * lineQwords, 64))
+  tagStorage.io.extraReadSet := 0.U
   private val initDone = RegInit(false.B)
   private val initSet  = RegInit(0.U(idxW.W))
   private val invSweep = RegInit(false.B)
@@ -166,15 +168,15 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val candTag       = geo.tagOf(candidateAddr)
   private val candWord      = geo.qwordOf(candidateAddr)
 
-  private val tagLookup   = VecInit((0 until ways).map(w => tagMem(w)(candSet)))
-  private val validLookup =
-    VecInit((0 until ways).map(w => validMem(w)(candSet)))
-  private val snoopSet  = geo.setOf(io.snoop.bits.addr)
-  private val snoopTag  = geo.tagOf(io.snoop.bits.addr)
-  private val snoopTags = VecInit((0 until ways).map(w => tagMem(w)(snoopSet)))
-  private val snoopValids =
-    VecInit((0 until ways).map(w => validMem(w)(snoopSet)))
-  private val candWayHit =
+  tagStorage.io.mainReadSet := candSet
+  private val tagLookup   = tagStorage.io.mainTags
+  private val validLookup = tagStorage.io.mainVals
+  private val snoopSet    = geo.setOf(io.snoop.bits.addr)
+  private val snoopTag    = geo.tagOf(io.snoop.bits.addr)
+  tagStorage.io.snoopReadSet := snoopSet
+  private val snoopTags   = tagStorage.io.snoopTags
+  private val snoopValids = tagStorage.io.snoopVals
+  private val candWayHit  =
     VecInit((0 until ways).map(w => validLookup(w) && tagLookup(w) === candTag))
   private val candHit        = candWayHit.asUInt.orR
   private val candWay        = PriorityEncoder(candWayHit.asUInt)
@@ -283,7 +285,13 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     geo.dataAddr(candSet, candWay, candWord),
     geo.dataAddr(s1Set, s1Way, s1Word),
   )
-  hitData := dataMem.read(dataRdAddr, readEn)
+  dataStorage.io.rdAddr := dataRdAddr
+  dataStorage.io.rdEn   := readEn
+  hitData               := dataStorage.io.rdData
+
+  dataStorage.io.wrEn   := false.B
+  dataStorage.io.wrAddr := 0.U
+  dataStorage.io.wrData := 0.U
 
   // Response FIFO enqueue from either a hit or the final refill beat.
   private val missFinalData = Wire(UInt(64.W))
@@ -419,10 +427,10 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   when(missActive && missState === sMissFill && io.biu.resp.fire) {
     fillFault := missFinalFault
     when(beatIdx(0) === 1.U) {
-      dataMem.write(
-        geo.dataAddr(missSet, missVictim, (beatIdx >> 1)(pairW - 1, 0)),
-        Cat(io.biu.resp.bits.data, fillLow),
-      )
+      dataStorage.io.wrEn   := true.B
+      dataStorage.io.wrAddr :=
+        geo.dataAddr(missSet, missVictim, (beatIdx >> 1)(pairW - 1, 0))
+      dataStorage.io.wrData := Cat(io.biu.resp.bits.data, fillLow)
       when((beatIdx >> 1) === missWord) {
         missData := Cat(io.biu.resp.bits.data, fillLow)
       }
@@ -510,13 +518,10 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val snoopMatch = VecInit((0 until ways).map(w =>
     snoopValids(w) && snoopTags(w) === snoopTag,
   ))
-  when(fillInstall) {
-    for (w <- 0 until ways) {
-      when(missVictim === w.U) {
-        tagMem(w).write(missSet, missTag)
-      }
-    }
-  }
+  tagStorage.io.tagWrEn   := fillInstall
+  tagStorage.io.tagWrSet  := missSet
+  tagStorage.io.tagWrWay  := missVictim
+  tagStorage.io.tagWrData := missTag
   // L0 tag/valid array clear sweep on init, global invalidate and snoop.
   private val initL0Clear = initActive && initSet < l0Entries.U
   private val invL0Clear  = invSweep && invSet < l0Entries.U
@@ -549,9 +554,12 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
       Mux(fillDone, missSet, snoopSet),
     )
     val validWrData = !clearSweep && fillDone && !missFinalFault
-    when(validWrEn) {
-      validMem(w).write(validWrAddr, validWrData)
-    }
+    tagStorage.io.validWrEn(w)   := validWrEn
+    tagStorage.io.validWrAddr(w) := validWrAddr
+    tagStorage.io.validWrData(w) := validWrData
+    tagStorage.io.dirtyWrEn(w)   := false.B
+    tagStorage.io.dirtyWrAddr(w) := 0.U
+    tagStorage.io.dirtyWrData(w) := false.B
   }
 
 }

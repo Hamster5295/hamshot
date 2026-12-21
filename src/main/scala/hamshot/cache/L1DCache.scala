@@ -58,10 +58,10 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   // wide register arrays. Valid and dirty are split into separate one-bit
   // arrays so store-hit dirty updates and coherence invalidations use
   // independent write ports and never need to stall the common hit path.
-  private val tagMem   = Seq.fill(ways)(Mem(sets, UInt(tagBits.W)))
-  private val validMem = Seq.fill(ways)(Mem(sets, Bool()))
-  private val dirtyMem = Seq.fill(ways)(Mem(sets, Bool()))
-  private val dataMem  = SyncReadMem(sets * ways * lineWords, UInt(32.W))
+  private val tagStorage =
+    Module(new CacheTagArray(sets, ways, tagBits, withDirty = true))
+  private val dataStorage =
+    Module(new CacheDataArray(sets * ways * lineWords, 32))
   private val initDone = RegInit(false.B)
   private val initSet  = RegInit(0.U(idxW.W))
   private val rr       = RegInit(
@@ -220,20 +220,19 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   // Tag directory read: candidate lookup or flush scan.
   private val flushTagRead = opState === sFlushRead ||
     opState === sFlushCheck
-  private val tagRdSet  = Mux(flushTagRead, flushSet, candSet)
-  private val tagLookup = VecInit((0 until ways).map(w => tagMem(w)(tagRdSet)))
-  private val validLookup =
-    VecInit((0 until ways).map(w => validMem(w)(tagRdSet)))
-  private val dirtyLookup =
-    VecInit((0 until ways).map(w => dirtyMem(w)(tagRdSet)))
+  private val tagRdSet = Mux(flushTagRead, flushSet, candSet)
+  tagStorage.io.mainReadSet := tagRdSet
+  private val tagLookup      = tagStorage.io.mainTags
+  private val validLookup    = tagStorage.io.mainVals
+  private val dirtyLookup    = tagStorage.io.mainDirts
   private val atomicInvValid = opState === sAtomicReq && io.biu.req.fire
   private val invValid       = io.invalidate.valid || atomicInvValid
-  private val invAddr   = Mux(io.invalidate.valid, io.invalidate.bits, opAddr)
-  private val snoopSet  = geo.setOf(io.snoop.bits.addr)
-  private val snoopTag  = geo.tagOf(io.snoop.bits.addr)
-  private val snoopTags = VecInit((0 until ways).map(w => tagMem(w)(snoopSet)))
-  private val snoopValids =
-    VecInit((0 until ways).map(w => validMem(w)(snoopSet)))
+  private val invAddr  = Mux(io.invalidate.valid, io.invalidate.bits, opAddr)
+  private val snoopSet = geo.setOf(io.snoop.bits.addr)
+  private val snoopTag = geo.tagOf(io.snoop.bits.addr)
+  tagStorage.io.snoopReadSet := snoopSet
+  private val snoopTags   = tagStorage.io.snoopTags
+  private val snoopValids = tagStorage.io.snoopVals
 
   private val candWayHit =
     VecInit((0 until ways).map(w => validLookup(w) && tagLookup(w) === candTag))
@@ -322,7 +321,9 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
       Mux(s0Advance, candDataAddr, s1DataAddr),
     ),
   )
-  dataRead := dataMem.read(dataRdAddr, dataRdEn)
+  dataStorage.io.rdAddr := dataRdAddr
+  dataStorage.io.rdEn   := dataRdEn
+  dataRead              := dataStorage.io.rdData
   private val wbData = dataRead
 
   // Response sources.
@@ -509,9 +510,9 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     storeMerged,
     Mux(fillWriteEn, fillWriteData, opMerged),
   )
-  when(dataWrEn) {
-    dataMem.write(dataWrAddr, dataWrData)
-  }
+  dataStorage.io.wrEn   := dataWrEn
+  dataStorage.io.wrAddr := dataWrAddr
+  dataStorage.io.wrData := dataWrData
 
   when(s1Valid && s1Hit && !s1Prefetch) {
     rr(s1Set) := (s1Way + 1.U)(wayW - 1, 0)
@@ -806,10 +807,10 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val invAddrNow     = Mux(invTakePending, invPend(0).bits, invAddr)
   private val invSetNow      = geo.setOf(invAddrNow)
   private val invTagNow      = geo.tagOf(invAddrNow)
-  private val invTags   = VecInit((0 until ways).map(w => tagMem(w)(invSetNow)))
-  private val invValids =
-    VecInit((0 until ways).map(w => validMem(w)(invSetNow)))
-  private val invMatch = VecInit((0 until ways).map(w =>
+  tagStorage.io.extraReadSet := invSetNow
+  private val invTags   = tagStorage.io.extraTags
+  private val invValids = tagStorage.io.extraVals
+  private val invMatch  = VecInit((0 until ways).map(w =>
     invValids(w) && invTags(w) === invTagNow,
   ))
 
@@ -834,13 +835,10 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   invPend(1).valid := postPop1Valid || (invPush && postPop0Valid)
   invPend(1).bits  := Mux(postPop1Valid, postPop1Bits, invAddr)
 
-  when(fillInstall) {
-    for (w <- 0 until ways) {
-      when(opVictim === w.U) {
-        tagMem(w).write(opSet, opTag)
-      }
-    }
-  }
+  tagStorage.io.tagWrEn   := fillInstall
+  tagStorage.io.tagWrSet  := opSet
+  tagStorage.io.tagWrWay  := opVictim
+  tagStorage.io.tagWrData := opTag
 
   for (w <- 0 until ways) {
     val opWrWay =
@@ -865,18 +863,15 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     )
     val validWrData =
       !initActive && fillInstall && opVictim === w.U
-    when(validWrEn) {
-      validMem(w).write(validWrAddr, validWrData)
-    }
+    tagStorage.io.validWrEn(w)   := validWrEn
+    tagStorage.io.validWrAddr(w) := validWrAddr
+    tagStorage.io.validWrData(w) := validWrData
 
     val fillDirty  = fillInstall && opVictim === w.U
     val storeDirty = storeHitFire && !writeThroughB && s1Way === w.U
-    when(fillDirty || storeDirty) {
-      dirtyMem(w).write(
-        Mux(fillDirty, opSet, s1Set),
-        Mux(fillDirty, opIsStore, true.B),
-      )
-    }
+    tagStorage.io.dirtyWrEn(w)   := fillDirty || storeDirty
+    tagStorage.io.dirtyWrAddr(w) := Mux(fillDirty, opSet, s1Set)
+    tagStorage.io.dirtyWrData(w) := Mux(fillDirty, opIsStore, true.B)
   }
 
   io.flushDone := flushDoneReg
