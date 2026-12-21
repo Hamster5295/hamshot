@@ -14,23 +14,6 @@ import hamshot.core.SfenceEvent
 import hamshot.isa.AtomicOp
 import hamshot.isa.Priv
 
-/** Cached leaf permission bits stored in the unified TLB. */
-class TlbFlags extends Bundle {
-  val r = Bool()
-  val w = Bool()
-  val x = Bool()
-  val u = Bool()
-  val g = Bool()
-  val d = Bool()
-}
-
-class TlbLookup extends Bundle {
-  val hit       = Bool()
-  val superpage = Bool()
-  val flags     = new TlbFlags
-  val ppn       = UInt(20.W)
-}
-
 /**
   * Shared Sv32 MMU for the fetch and data ports.
   *
@@ -59,16 +42,8 @@ class MmuIO(implicit p: HamshotParameter) extends Bundle {
 class Mmu(implicit p: HamshotParameter) extends Module {
   val io = IO(new MmuIO)
 
-  private val tlbEntries = 8
-  private val tlbIdxW    = log2Ceil(tlbEntries)
-  private val tlbVpn     = Reg(Vec(tlbEntries, UInt(20.W)))
-  private val tlbPpn     = Reg(Vec(tlbEntries, UInt(20.W)))
-  private val tlbFlags   = Reg(Vec(tlbEntries, new TlbFlags))
-  private val tlbAsid    = Reg(Vec(tlbEntries, UInt(9.W)))
-  private val tlbSuper   = Reg(Vec(tlbEntries, Bool()))
-  private val tlbValid   = RegInit(0.U(tlbEntries.W))
-  private val tlbRepl    = RegInit(0.U(tlbIdxW.W))
-  private val curAsid    = io.csr.satp(30, 22)
+  private val tlb     = Module(new MmuTlb)
+  private val curAsid = io.csr.satp(30, 22)
 
   val priv     = io.csr.priv
   val privM    = priv === Priv.M
@@ -77,70 +52,6 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val mprv     = io.csr.mstatus(17)
   val mpp      = io.csr.mstatus(12, 11)
   val dataPriv = Mux(mprv, mpp, priv)
-
-  def lookup(va: UInt): TlbLookup = {
-    val res  = Wire(new TlbLookup)
-    val vpn  = va(31, 12)
-    val hits = VecInit((0 until tlbEntries).map { i =>
-      val vpnHit = Mux(
-        tlbSuper(i),
-        tlbVpn(i)(19, 10) === vpn(19, 10),
-        tlbVpn(i) === vpn,
-      )
-      tlbValid(i) && vpnHit && (tlbFlags(i).g || tlbAsid(i) === curAsid)
-    })
-    val idx = PriorityEncoder(hits.asUInt)
-    res.hit       := hits.asUInt.orR
-    res.superpage := tlbSuper(idx)
-    res.flags     := tlbFlags(idx)
-    res.ppn       := tlbPpn(idx)
-    res
-  }
-
-  def tlbPhys(tlb: TlbLookup, va: UInt): UInt = {
-    val ppn = Mux(
-      tlb.superpage,
-      Cat(tlb.ppn(19, 10), va(21, 12)),
-      tlb.ppn,
-    )
-    Cat(ppn, va(11, 0))
-  }
-
-  def checkPermBase(
-      flags:   TlbFlags,
-      ctxPriv: UInt,
-      ctxSum:  Bool,
-      ctxMxr:  Bool,
-      isFetch: Bool,
-      isWrite: Bool,
-  ): Bool = {
-    val userOk = Mux(
-      ctxPriv === Priv.U,
-      flags.u,
-      Mux(
-        ctxPriv === Priv.S,
-        !flags.u || (ctxSum && !isFetch),
-        true.B,
-      ),
-    )
-    val accessOk = Mux(
-      isFetch,
-      flags.x,
-      Mux(isWrite, flags.w, flags.r || (ctxMxr && flags.x)),
-    )
-    userOk && accessOk
-  }
-
-  def checkPerm(
-      flags:   TlbFlags,
-      ctxPriv: UInt,
-      ctxSum:  Bool,
-      ctxMxr:  Bool,
-      isFetch: Bool,
-      isWrite: Bool,
-  ): Bool =
-    checkPermBase(flags, ctxPriv, ctxSum, ctxMxr, isFetch, isWrite) &&
-      (!isWrite || flags.d)
 
   // ---------------------------------------------------------------------------
   // Shared page-table walker
@@ -199,7 +110,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   wPteFlags.u := wPteU
   wPteFlags.g := wPteG
   wPteFlags.d := wPteD
-  val wPtePermOk = checkPermBase(
+  val wPtePermOk = MmuUtils.checkPermBase(
     wPteFlags,
     wPriv,
     wSum,
@@ -297,9 +208,11 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val fBlock          = fPendValid || fLookupValid
   val fPendCanForward = fPendValid && fPendForward
   val fPendFaultReady = fPendValid && fPendFault && fOutstandingZero
-  val fLookupTlb      = lookup(fLookupVa)
-  val fLookupTlbOk    = fLookupTlb.hit &&
-    checkPermBase(
+  tlb.io.lookupFetch.va   := fLookupVa
+  tlb.io.lookupFetch.asid := curAsid
+  val fLookupTlb   = tlb.io.fetchResult
+  val fLookupTlbOk = fLookupTlb.hit &&
+    MmuUtils.checkPermBase(
       fLookupTlb.flags,
       fLookupPriv,
       false.B,
@@ -375,8 +288,10 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   val dBlock          = dPendValid || dLookupValid
   val dPendCanForward = dPendValid && dPendForward
   val dPendFaultReady = dPendValid && dPendFault && dOutstandingZero
-  val dLookupTlb      = lookup(dLookupVa)
-  val dLookupTlbOk    = dLookupTlb.hit && checkPermBase(
+  tlb.io.lookupData.va   := dLookupVa
+  tlb.io.lookupData.asid := curAsid
+  val dLookupTlb   = tlb.io.dataResult
+  val dLookupTlbOk = dLookupTlb.hit && MmuUtils.checkPermBase(
     dLookupTlb.flags,
     dLookupPriv,
     dLookupSum,
@@ -537,7 +452,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
       fPendForward   := true.B
       fPendFault     := false.B
       fPendPageFault := false.B
-      fPendPhys      := tlbPhys(fLookupTlb, fLookupVa)
+      fPendPhys      := MmuUtils.tlbPhys(fLookupTlb, fLookupVa)
     }.otherwise {
       fPendWalkReq   := false.B
       fPendForward   := false.B
@@ -617,7 +532,7 @@ class Mmu(implicit p: HamshotParameter) extends Module {
       dPendForward   := true.B
       dPendFault     := false.B
       dPendPageFault := false.B
-      dPendPhys      := tlbPhys(dLookupTlb, dLookupVa)
+      dPendPhys      := MmuUtils.tlbPhys(dLookupTlb, dLookupVa)
     }
   }
   when(wTerminal && !wOwnerFetch && dPendValid && dPendEpoch === wEpoch) {
@@ -632,41 +547,12 @@ class Mmu(implicit p: HamshotParameter) extends Module {
   }
 
   // TLB fill and selective SFENCE.VMA invalidation.
-  val fillMatch = VecInit((0 until tlbEntries).map { i =>
-    val vpnMatch = Mux(
-      wFillSuper,
-      tlbVpn(i)(19, 10) === wVa(31, 22),
-      tlbVpn(i) === wVa(31, 12),
-    )
-    val asidMatch = Mux(
-      tlbFlags(i).g || wFillFlags.g,
-      tlbFlags(i).g && wFillFlags.g,
-      tlbAsid(i) === wAsid,
-    )
-    tlbValid(i) && tlbSuper(i) === wFillSuper && vpnMatch && asidMatch
-  })
-  val fillExisting = fillMatch.asUInt.orR
-  val fillIdx = Mux(fillExisting, PriorityEncoder(fillMatch.asUInt), tlbRepl)
-  val sfenceClear = VecInit((0 until tlbEntries).map { i =>
-    val vaHit = io.sfence.bits.va === 0.U || Mux(
-      tlbSuper(i),
-      tlbVpn(i)(19, 10) === io.sfence.bits.va(31, 22),
-      tlbVpn(i) === io.sfence.bits.va(31, 12),
-    )
-    val asidHit = io.sfence.bits.asid === 0.U ||
-      (!tlbFlags(i).g && tlbAsid(i) === io.sfence.bits.asid)
-    tlbValid(i) && vaHit && asidHit
-  }).asUInt
-  when(io.sfence.valid) {
-    tlbValid := tlbValid & ~sfenceClear
-    tlbRepl  := 0.U
-  }.elsewhen(wFillEn) {
-    tlbVpn(fillIdx)   := wVa(31, 12)
-    tlbPpn(fillIdx)   := wFillPpn
-    tlbFlags(fillIdx) := wFillFlags
-    tlbAsid(fillIdx)  := wAsid
-    tlbSuper(fillIdx) := wFillSuper
-    tlbValid          := tlbValid | (1.U(tlbEntries.W) << fillIdx)
-    tlbRepl           := Mux(fillExisting, tlbRepl, tlbRepl + 1.U)
-  }
+  tlb.io.fill.valid          := wFillEn
+  tlb.io.fill.bits.va        := wVa
+  tlb.io.fill.bits.ppn       := wFillPpn
+  tlb.io.fill.bits.flags     := wFillFlags
+  tlb.io.fill.bits.asid      := wAsid
+  tlb.io.fill.bits.superpage := wFillSuper
+  tlb.io.sfence              := io.sfence
+
 }
