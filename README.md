@@ -97,7 +97,8 @@ main flow is:
   the L1D switches to write-through/no-write-allocate and the L2 maintains the
   coherence directory and issues snoop invalidations.
 - The BIU supports a normalized simple bus interface and an AXI4 master
-  interface, selected by `HamshotParameter.BiuKind`.
+  interface, selected at elaboration time through the generic BIU type of
+  `Hamshot` and its `BiuParameters`.
 
 
 ### System Control
@@ -108,7 +109,7 @@ main flow is:
 - `RedirectUnit` registers branch, trap, `mret`/`sret` and pipeline-flush
   redirects and prepares BPU recovery state.
 - `SimMonitor` generates the simulation commit trace, architectural state and
-  performance statistics when `HamshotParameter.Sim` is enabled.
+  performance statistics when `HamshotParameters.Sim` is enabled.
 
 
 ## PPA
