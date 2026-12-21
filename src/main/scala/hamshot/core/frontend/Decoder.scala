@@ -35,6 +35,8 @@ class DecoderIO(implicit p: HamshotParameter) extends Bundle {
 class Decoder(implicit p: HamshotParameter) extends Module {
   val io = IO(new DecoderIO)
 
+  // Instruction Fields
+
   val inst   = io.inst
   val opcode = inst(6, 0)
   val rd     = inst(11, 7)
@@ -42,6 +44,8 @@ class Decoder(implicit p: HamshotParameter) extends Module {
   val rs1    = inst(19, 15)
   val rs2    = inst(24, 20)
   val funct7 = inst(31, 25)
+
+  // Immediates
 
   val immI = Cat(Fill(20, inst(31)), inst(31, 20))
   val immS = Cat(Fill(20, inst(31)), inst(31, 25), inst(11, 7))
@@ -63,6 +67,8 @@ class Decoder(implicit p: HamshotParameter) extends Module {
     0.U(1.W),
   )
 
+  // Decode Metadata
+
   val info = WireDefault(0.U.asTypeOf(new DecodeInfo))
   info.rd     := rd
   info.rs1    := rs1
@@ -71,6 +77,8 @@ class Decoder(implicit p: HamshotParameter) extends Module {
   info.legal  := false.B
 
   val rmLegal = funct3 =/= 5.U && funct3 =/= 6.U
+
+  // Instruction Tables
 
   private val baseInsts = Seq(
     // format: off
@@ -190,6 +198,8 @@ class Decoder(implicit p: HamshotParameter) extends Module {
   private val instByPattern =
     allInsts.map(i => i.inst.rawString -> i).toMap
 
+  // Decode Helpers
+
   private def infoOf(bp: BitPat): InstInfo =
     instByPattern(bp.rawString)
 
@@ -223,6 +233,8 @@ class Decoder(implicit p: HamshotParameter) extends Module {
     info.useFpRs3  := infoRow.useFpRs3.B
     info.writeFpRd := infoRow.writeFpRd.B
   }
+
+  // Opcode Decode
 
   switch(opcode) {
     is("b0110111".U)(emit(infoOf(LUI)))

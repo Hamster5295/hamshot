@@ -15,6 +15,8 @@ class RvcExpanderIO(implicit p: HamshotParameter) extends Bundle {
 class RvcExpander(implicit p: HamshotParameter) extends Module {
   val io = IO(new RvcExpanderIO)
 
+  // Instruction Fields
+
   val inst     = io.inst
   val quadrant = inst(1, 0)
   val funct3   = inst(15, 13)
@@ -27,6 +29,8 @@ class RvcExpander(implicit p: HamshotParameter) extends Module {
   val x0 = 0.U(5.W)
   val x1 = 1.U(5.W)
   val x2 = 2.U(5.W)
+
+  // Immediates
 
   val addi4spnImm = Cat(inst(10, 7), inst(12, 11), inst(5), inst(6), 0.U(2.W))
   val lwImm       = Cat(inst(5), inst(12, 10), inst(6), 0.U(2.W))
@@ -57,6 +61,8 @@ class RvcExpander(implicit p: HamshotParameter) extends Module {
   val lwspImm = Cat(inst(3, 2), inst(12), inst(6, 4), 0.U(2.W))
   val swspImm = Cat(inst(8, 7), inst(12, 9), 0.U(2.W))
 
+  // Opcode Constants
+
   val opImm  = "b0010011".U(7.W)
   val op     = "b0110011".U(7.W)
   val load   = "b0000011".U(7.W)
@@ -70,13 +76,16 @@ class RvcExpander(implicit p: HamshotParameter) extends Module {
   val expanded = WireDefault(0.U(p.XLEN.W))
   val legal    = WireDefault(false.B)
 
+  // Emit Helper
+
   def emit(value: UInt, ok: Bool = true.B): Unit = {
     expanded := value
     legal    := ok
   }
 
   switch(quadrant) {
-    is("b00".U) { // Quadrant 0
+    // Quadrant 0
+    is("b00".U) {
       switch(funct3) {
         is("b000".U(3.W)) { // C.ADDI4SPN
           emit(
@@ -118,7 +127,8 @@ class RvcExpander(implicit p: HamshotParameter) extends Module {
         }
       }
     }
-    is("b01".U) { // Quadrant 1
+    // Quadrant 1
+    is("b01".U) {
       switch(funct3) {
         is("b000".U(3.W)) { // C.ADDI / C.NOP
           emit(iType(addiImm, rs1, "b000".U(3.W), rs1, opImm))
@@ -241,7 +251,8 @@ class RvcExpander(implicit p: HamshotParameter) extends Module {
         }
       }
     }
-    is("b10".U) { // Quadrant 2
+    // Quadrant 2
+    is("b10".U) {
       switch(funct3) {
         is("b000".U(3.W)) { // C.SLLI
           emit(
@@ -306,6 +317,8 @@ class RvcExpander(implicit p: HamshotParameter) extends Module {
       }
     }
   }
+
+  // Outputs
 
   io.expanded := expanded
   io.legal    := legal

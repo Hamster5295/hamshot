@@ -6,6 +6,8 @@ import hamshot.HamshotParameter
 import hamshot.isa.FpOp
 import harith.fp._
 
+// Bundles
+
 class FpuReq extends Bundle {
   val op   = FpOp()
   val src1 = UInt(32.W)
@@ -37,6 +39,8 @@ class FpuIO extends Bundle {
 class Fpu(implicit p: HamshotParameter) extends Module {
   val io = IO(new FpuIO)
 
+  // Submodules & Parameters
+
   private val fmt    = FpFormat.Fp32
   private val policy = FpPolicy()
 
@@ -45,6 +49,8 @@ class Fpu(implicit p: HamshotParameter) extends Module {
   )
   val divUnit  = Module(new FpRestoringDiv(fmt, fmt, fmt, policy))
   val sqrtUnit = Module(new FpRestoringSqrt(fmt, fmt, policy))
+
+  // State & Registers
 
   val sIdle = 0.U(2.W)
   val sWait = 1.U(2.W)
@@ -62,6 +68,8 @@ class Fpu(implicit p: HamshotParameter) extends Module {
   val respValidReg = RegInit(false.B)
   val respDataReg  = RegInit(0.U(32.W))
   val respFlagsReg = RegInit(0.U(5.W))
+
+  // Pipeline Inputs
 
   val fmaNegA = opReg === FpOp.fnmsub || opReg === FpOp.fnmadd
   val fmaNegC = opReg === FpOp.fmsub || opReg === FpOp.fnmadd
@@ -87,6 +95,8 @@ class Fpu(implicit p: HamshotParameter) extends Module {
   miscPipe.io.src1 := src1Reg
   miscPipe.io.rm   := rmReg
 
+  // Request Arbitration
+
   def isFmaOp(op: FpOp.Type): Bool =
     op === FpOp.fmadd || op === FpOp.fmsub ||
       op === FpOp.fnmsub || op === FpOp.fnmadd
@@ -111,7 +121,7 @@ class Fpu(implicit p: HamshotParameter) extends Module {
   sqrtUnit.io.in.bits.rm  := io.req.bits.rm
   sqrtUnit.io.flush       := io.flush
 
-  // --- custom combinational operations ---
+  // Combinational Ops
   val b1    = src1Reg
   val b2    = src2Reg
   val sgn1  = b1(31)
@@ -223,6 +233,8 @@ class Fpu(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Result Selection
+
   val fixedResult = WireDefault(miscResult)
   val fixedFlags  = WireDefault(miscFlags)
   switch(opReg) {
@@ -253,6 +265,8 @@ class Fpu(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Wait Cycles
+
   val reqWaitCycles = MuxLookup(reqOp, 0.U(8.W))(
     Seq(
       FpOp.mul     -> p.Fpu.MulStages.U(8.W),
@@ -269,9 +283,13 @@ class Fpu(implicit p: HamshotParameter) extends Module {
     ),
   )
 
+  // Outputs
+
   io.resp.valid       := respValidReg
   io.resp.bits.result := respDataReg
   io.resp.bits.fflags := respFlagsReg
+
+  // Sequential Control
 
   when(io.flush) {
     state        := sIdle

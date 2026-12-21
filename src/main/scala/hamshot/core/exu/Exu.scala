@@ -65,6 +65,8 @@ class ExuIO(implicit p: HamshotParameter) extends Bundle {
 class Exu(implicit p: HamshotParameter) extends Module {
   val io = IO(new ExuIO)
 
+  // Submodules & State
+
   val alu0          = Module(new Alu)
   val alu1          = Module(new Alu)
   val mdu           = Module(new Mdu)
@@ -134,6 +136,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
 
   val comp = WireDefault(0.U.asTypeOf(Vec(2, new Completion)))
 
+  // Execution Helpers
+
   def isFast(op: OpClass.Type): Bool =
     op === OpClass.alu || op === OpClass.lui || op === OpClass.auipc ||
       op === OpClass.jal || op === OpClass.jalr || op === OpClass.branch
@@ -199,6 +203,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val fpuRespTake =
     fpuState === sFpuBusy && fpuRespValid && !drain && !fpuKilled
   val asyncResp = mduRespTake || fpuRespTake
+
+  // Pipeline Control
+
   // Keep kill decisions off the stage-hold path; a killed load/mul can only
   // cause an unnecessary conservative stall when its resource is full.
   val stage0IsLoad     = activeValid(0) && tok0.load
@@ -256,6 +263,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val slot1Mem   = activeValid(1) && (tok1.load || tok1.store)
   val lsuOnSlot1 = !slot0Mem && slot1Mem
 
+  // Branch Mispredict
+
   def mispredict(e: ExecuteEntry, taken: Bool): Bool = {
     val isBr          = e.info.opClass === OpClass.branch
     val isJal         = e.info.opClass === OpClass.jal
@@ -280,6 +289,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val mispredict1 =
     fast1Valid && !io.trapValid && mispredict(e1, branchTaken1)
 
+  // Slow Units
+
   val mduReqFire = s0MduSlow && mduState === sMduIdle && mdu.io.req.ready
 
   val fpRmResolved = Mux(e0.info.rm === 7.U, io.csrFrm, e0.info.rm)
@@ -301,6 +312,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
     fpuRespFflags       := fp.io.resp.bits.fflags
   }
   val fpuReqFire = fpStart && fpuReqReady
+
+  // Memory Request
 
   val activeMem    = s0Load || s0Store || s1Load || s1Store
   val activeMemIdx = Mux(lsuOnSlot1, issIdx1, issIdx0)
@@ -324,6 +337,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.fastReq.valid      := activeMem && activeLsuReq.load
   io.fastReq.bits.idx   := activeMemIdx
   io.fastReq.bits.entry := activeLsuReq
+
+  // Completions & Bypass
 
   when(fast0Valid) {
     comp(0).valid      := true.B
@@ -376,6 +391,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.bypassComp.cause  := bypassCause
   io.bypassComp.tval   := Mux(bypassSync, bypassRaw, 0.U)
 
+  // Multiply Unit
+
   // Two-stage fixed-latency multiply: EX captures operands into the unit's S1
   // register; the following cycle forms the product and appends it to the
   // two-entry result queue. S1 records are woken early so consumers execute as
@@ -398,6 +415,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.mulWake           := mul.io.wake
   io.mulBypass         := mul.io.bypass
 
+  // MDU Unit
+
   mdu.io.req.valid   := s0MduSlow && mduState === sMduIdle
   mdu.io.req.bits.op := e0.info.funct3
   mdu.io.req.bits.a  := e0.src1Val
@@ -406,6 +425,9 @@ class Exu(implicit p: HamshotParameter) extends Module {
   mdu.io.flush       := io.trapValid || mduKilled
 
   io.hold := stageHold
+
+  // Branch Flush
+
   // Select redirect metadata from the control slot without waiting for the
   // compare/mispredict decision; flushNow only qualifies it at the core top.
   val flushSlot1 = issValid1 && isCtrlClass(e1.info.opClass)
@@ -424,6 +446,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   val flushRas    = Mux(flushSlot1, e1.predRasPtr, e0.predRasPtr)
   val branchFlush = mispredict0 || mispredict1
 
+  // Active Token Update
+
   when(io.trapValid) {
     activeValid := VecInit(false.B, false.B)
   }.otherwise {
@@ -435,6 +459,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
       killAge     := flushIdx - io.robHead
     }
   }
+
+  // Outputs
 
   io.comp                      := comp
   io.branchFlush.valid         := branchFlush
@@ -457,6 +483,8 @@ class Exu(implicit p: HamshotParameter) extends Module {
   io.stallStageLoad  := stageLoadBlocked
   io.stallStageAsync := asyncResp
   io.stallStageStore := io.lsuFeedback.storeRespHandshake
+
+  // Sequential Updates
 
   when(io.trapValid) {
     aguValid := false.B

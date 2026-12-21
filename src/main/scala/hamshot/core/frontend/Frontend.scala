@@ -65,6 +65,8 @@ class FrontendSlot(implicit p: HamshotParameter) extends Bundle {
 class Frontend(implicit p: HamshotParameter) extends Module {
   val io = IO(new FrontendIO)
 
+  // Submodules & Wiring
+
   val fetchUnit = Module(new FetchUnit)
   val bpu       = Module(new BranchPredictor)
   val decoder0  = Module(new Decoder)
@@ -83,6 +85,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val fetchIn0 = fetchUnit.io.out(0).bits
   val fetchIn1 = fetchUnit.io.out(1).bits
 
+  // Slot State & Decode
+
   val dispSlots = RegInit(
     VecInit(Seq.fill(2)(0.U.asTypeOf(new FrontendSlot))),
   )
@@ -97,6 +101,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
 
   def rawInst(f: FetchInst): UInt =
     Mux(f.len === 4.U, f.inst, Cat(0.U(16.W), f.raw))
+
+  // Decode & Legality
 
   val out0Valid = slot0.valid
   val out1Valid = slot1.valid
@@ -121,6 +127,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
     fpLegal1 && di1.opClass =/= OpClass.csr &&
     di1.opClass =/= OpClass.system && di1.opClass =/= OpClass.atomic
   val secondEligible = secondOk
+
+  // Dispatch Control
 
   val redirectValid = io.trapRedirect.valid || io.branchFlush.valid ||
     io.mretRedirect.valid || io.fenceRedirect.valid
@@ -151,6 +159,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   val fetchReady0 = takeFetch || shiftFetch
   val fetchReady1 = takeFetch
 
+  // Fetch Redirect & Handshake
+
   bpu.io.rasUpdate              := fetchUnit.io.bpuRasUpdate
   fetchUnit.io.bpuRasCheckpoint := bpu.io.rasCheckpoint
 
@@ -177,6 +187,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   fetchUnit.io.redirect.bits.pcPlus4 :=
     Mux(io.trapRedirect.valid, trapPcPlus4, nonTrapPcPlus4)
 
+  // Slot Update
+
   val nextSlot0 = WireDefault(0.U.asTypeOf(new FrontendSlot))
   val nextSlot1 = WireDefault(0.U.asTypeOf(new FrontendSlot))
   when(redirectValid) {
@@ -202,6 +214,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   }
   dispSlots(0) := nextSlot0
   dispSlots(1) := nextSlot1
+
+  // Dispatch Entry Formation
 
   val initialTval = Mux(
     f0.fault,
@@ -255,6 +269,8 @@ class Frontend(implicit p: HamshotParameter) extends Module {
   )
 
   val entry1 = dispatch(f1, di1)
+
+  // Outputs
 
   io.disp1           := disp1
   io.disp2           := disp2

@@ -6,6 +6,9 @@ import hamshot.isa.FpOp
 
 /** Pipelined correctly rounded FP32 add/sub, FMA and conversion helpers. */
 object FpAlu {
+
+  // Constants & Predicates
+
   val EW = 16
 
   def canonicalNaN: UInt = "h7fc00000".U(32.W)
@@ -22,6 +25,8 @@ object FpAlu {
 
   def isZero(bits: UInt): Bool =
     bits(30, 23) === 0.U && bits(22, 0) === 0.U
+
+  // Decode & Alignment
 
   def decode(bits: UInt): FpDecoded = {
     val d      = Wire(new FpDecoded)
@@ -90,6 +95,8 @@ object FpAlu {
     )
     (out, st)
   }
+
+  // Rounding Stages
 
   def roundStage1(in: FpRoundInput): FpRoundS1 = {
     val out    = Wire(new FpRoundS1)
@@ -229,9 +236,7 @@ object FpAlu {
     )
   }
 
-  // -------------------------------------------------------------------------
-  // Add/sub stages
-  // -------------------------------------------------------------------------
+  // Add/Sub Stages
 
   def addStage1(src1: UInt, src2: UInt, isSub: Bool, rm: UInt): FpAddA1 = {
     val out        = Wire(new FpAddA1)
@@ -368,9 +373,7 @@ object FpAlu {
     out
   }
 
-  // -------------------------------------------------------------------------
-  // FMA stages
-  // -------------------------------------------------------------------------
+  // FMA Stages
 
   def fmaStage1(
       aBits: UInt,
@@ -581,9 +584,7 @@ object FpAlu {
     out
   }
 
-  // -------------------------------------------------------------------------
-  // Conversion stages
-  // -------------------------------------------------------------------------
+  // Conversion Stages
 
   def miscStage1(
       op:   FpOp.Type,
@@ -801,6 +802,8 @@ object FpAlu {
     out
   }
 }
+
+// Stage Bundles
 
 class FpDecoded extends Bundle {
   val sign = Bool()
@@ -1045,6 +1048,8 @@ class FpMiscOut extends Bundle {
   val result = UInt(32.W)
   val flags  = UInt(5.W)
 }
+
+// Pipeline Wrappers
 
 class FpRoundPipeIO extends Bundle {
   val in     = Input(new FpRoundInput)

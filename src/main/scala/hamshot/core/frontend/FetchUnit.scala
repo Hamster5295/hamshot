@@ -88,6 +88,8 @@ class FetchUnitIO(implicit p: HamshotParameter) extends Bundle {
 class FetchUnit(implicit p: HamshotParameter) extends Module {
   val io = IO(new FetchUnitIO)
 
+  // Fetch State
+
   // Halfword ring buffer banked by index[1:0] so each cycle's four consecutive
   // reads and the up-to-four response writes touch each bank once.
   val hwBanks = Seq.fill(4)(
@@ -118,11 +120,15 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     inst(6, 0) === "b1100011".U || inst(6, 0) === "b1101111".U ||
       inst(6, 0) === "b1100111".U
 
+  // Request Pipeline
+
   // Fetch packet request pipeline. Each outstanding response can add up to
   // four halfwords; widen the arithmetic explicitly so the projected occupancy
   // cannot wrap in 5 bits.
   val projectedHalfwords =
     Cat(0.U(2.W), hwCount) + Cat(0.U(2.W), liveOutstanding, 0.U(2.W)) + 4.U
+
+  // Response Handshake
 
   // Response handshake and direct empty-buffer bypass. When the halfword
   // buffer is empty, extraction observes the incoming response in the same
@@ -145,6 +151,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     0.U(5.W),
   )
 
+  // Halfword Buffer Read
+
   // Read the four buffered halfwords starting at hwHead. A 4-entry bank only
   // needs a 4:1 row mux, shared by all four output slots.
   val headBank = hwHead(1, 0)
@@ -158,6 +166,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   for (i <- 0 until 4) {
     bufHalf(i) := bankData((headBank + i.U)(1, 0))
   }
+
+  // Effective Halfword Stream
 
   // Effective halfword stream: buffered halfwords followed immediately by the
   // appended response packet, so extraction does not wait a cycle for the
@@ -180,6 +190,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     )
     h
   }
+
+  // Instruction Extraction
 
   // Halfword stream extraction: up to two instructions per cycle. For h0,
   // an empty buffer consumes the incoming response whenever it is current,
@@ -246,6 +258,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val firstLen  = Mux(first32, 4.U(4.W), 2.U(4.W))
   val secondLen = Mux(second32, 4.U(4.W), 2.U(4.W))
 
+  // Branch Predictor Hints
+
   // Decode branch-predictor control fields directly from raw instruction bits
   // so the TAGE query does not wait for the full RVC expander.
   def bpCtrl(
@@ -281,6 +295,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     )
     (cond, jal, jalr, ret, call)
   }
+
+  // Output Formation
 
   val out0Full = Cat(h1.data, h0.data)
   val out1Full = Mux(first32, Cat(h3.data, h2.data), Cat(h2.data, h1.data))
@@ -321,6 +337,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   out1.fault := faultSecond
   out1.faultPage := Mux(faultSecond, pageFaultSecond, false.B)
 
+  // Prediction & RAS Updates
+
   // Enqueue extracted instructions independently of Frontend backpressure.
   val enqSpace0  = outputQueue.io.space(0)
   val enqSpace1  = outputQueue.io.space(1)
@@ -359,6 +377,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   io.bpuFetchUpdate(1).bits.isBranch := true.B
   io.bpuFetchUpdate(1).bits.taken    := pred1Taken
 
+  // Prediction Redirect
+
   // Speculative fetch redirect only needs to know which instructions will be
   // presented and whether they fit. Faulting instructions are still enqueued
   // with their fault and will trap in order; speculative fetches after the
@@ -376,6 +396,9 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     Mux(pred0Wins, pred0.targetPlus4, pred1.targetPlus4)
   val predRedirectAlignedNext =
     Mux(pred0Wins, pred0.targetAlignedNext, pred1.targetAlignedNext)
+
+  // Sequential PC
+
   // Sequential PC candidates can be computed without the TAGE result or the
   // redirect select: redirect paths override them when either is active.
   val pop0Seq      = enq0
@@ -398,6 +421,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val seqPc      = seqPcFor(0)
   val seqPcPlus2 = seqPcFor(2)
   val seqPcPlus4 = seqPcFor(4)
+
+  // Redirect & Request Control
 
   val flush   = io.redirect.valid || predRedirect
   val cacheOn = p.L1Cache.I.Enabled
@@ -427,6 +452,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val reqFire     = reqPossible && io.imem.req.ready
   val nextHwCount = (hwCount - popHalf + addCount)(4, 0)
 
+  // Halfword Buffer Write
+
   val respFault = io.imem.resp.bits.fault
   val tailBank  = hwTail(1, 0)
   val tailRow   = hwTail(3, 2)
@@ -445,12 +472,16 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Metadata FIFO
+
   // Metadata FIFO and halfword FIFO updates.
   metaQueue.io.flush        := io.redirect.valid
   metaQueue.io.flushGranted := flushGranted
   metaQueue.io.push         := reqFire
   metaQueue.io.pushSkip     := reqSkip
   metaQueue.io.pop          := respFire
+
+  // Stream State Update
 
   // In a redirect cycle reqPossible reduces to metaHasSpace, so reqFire is
   // the same as a flush-only fire decision.
@@ -506,6 +537,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   streamPc      := nextStreamPc
   streamPcPlus2 := nextStreamPcPlus2
   streamPcPlus4 := nextStreamPcPlus4
+
+  // Output Queue Wiring
 
   outputQueue.io.flush       := io.redirect.valid
   outputQueue.io.enqValid(0) := enq0
