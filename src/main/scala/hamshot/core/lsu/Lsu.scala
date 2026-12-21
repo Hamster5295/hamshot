@@ -123,21 +123,20 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val memFwdMask = RegInit(0.U(4.W))
   val fastDup    = RegInit(false.B)
 
-  val lqDepth   = 8
-  val lqPtrW    = log2Ceil(lqDepth)
-  val lqCountW  = log2Ceil(lqDepth + 1)
-  val lqEntries = Mem(lqDepth, new LoadQueueEntry)
-  val lqHead    = RegInit(0.U(lqPtrW.W))
-  val lqTail    = RegInit(0.U(lqPtrW.W))
-  val lqCount   = RegInit(0.U(lqCountW.W))
-  val lqEmpty   = lqCount === 0.U
-  val lqFull    = lqCount === lqDepth.U
-  val lqIdx     = Reg(Vec(lqDepth, UInt(RobConfig.IdxWidth.W)))
-  val lqKilled  = RegInit(VecInit(Seq.fill(lqDepth)(false.B)))
   val memKilled = RegInit(false.B)
   val branchAge = io.branchFlush.bits.idx - io.head
 
   val e0 = io.req.bits.entry
+
+  val lq = Module(new LoadQueue)
+  lq.io.head              := io.head
+  lq.io.branchFlush.valid := io.branchFlush.valid
+  lq.io.branchFlush.bits  := io.branchFlush.bits.idx
+  lq.io.trapValid         := io.trapValid
+
+  val lqEmpty = lq.io.empty
+  val lqFull  = lq.io.full
+  val qHead   = lq.io.qHead
 
   val sq = Module(new StoreQueue)
   LsuUtils.connectStoreQueue(sq, io)
@@ -209,15 +208,8 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
     !(io.req.valid && io.req.bits.entry.store && !aligned)
 
   val respDone    = io.dmem.resp.fire
-  val qHead       = lqEntries(lqHead)
-  val lqSkipValid = RegInit(false.B)
-  val lqSkipSlot  = RegInit(0.U(lqPtrW.W))
-  val lqSkipHead  = lqSkipValid && lqSkipSlot === lqHead
-  val qHeadKilled = !lqEmpty &&
-    (lqKilled(lqHead) || lqSkipHead ||
-      (io.branchFlush.valid &&
-        LsuUtils.youngerThan(qHead.idx, io.head, branchAge)))
-  val lqDropHead = !lqEmpty && !io.trapValid && qHeadKilled
+  val qHeadKilled = lq.io.headKilled
+  val lqDropHead  = lq.io.dropHead
 
   val idleQueuedLoadReq = memState === sIdle && !storeCommitStart &&
     !lqEmpty && !io.trapValid && !qHeadKilled
@@ -231,7 +223,6 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   // one cycle later, keeping the push enables off the forwarding path.
   val lqPush            = loadStart && !io.trapValid
   val lqPop             = idleQueuedLoadReq || lqDropHead
-  val lqWriteTail       = loadStart
   val captureActiveLoad = memState === sIdle && !storeCommitStart &&
     !io.trapValid && lqEmpty && loadStart
   val lqSkipPush = loadStart && (loadBypassStart || idleDirectLoadReq)
@@ -243,6 +234,11 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   lqPushEntry.fwdMask := fwdMask
   lqPushEntry.funct3  := e0.funct3
   lqPushEntry.pd      := e0.pd
+
+  lq.io.push      := lqPush
+  lq.io.pushEntry := lqPushEntry
+  lq.io.pop       := lqPop
+  lq.io.skipPush  := lqSkipPush
 
   val comp = WireDefault(0.U.asTypeOf(new Completion))
   val sync = WireDefault(0.U.asTypeOf(new LsuSync))
@@ -302,7 +298,7 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   io.storeFault         := storeFault
   io.storeFaultPage     := storeFault && io.dmem.resp.bits.pageFault
   io.loadFull           := lqFull
-  io.idle               := memState === sIdle && lqEmpty && !lqSkipValid
+  io.idle               := memState === sIdle && lqEmpty && !lq.io.skipActive
 
   // The SQ head remains stable through request backpressure and response.
   val storeReq = storeCommitStart || memState === sStoReq
@@ -409,46 +405,5 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
     memKilled := true.B
   }.elsewhen(memState === sIdle) {
     memKilled := false.B
-  }
-
-  val lqTailNext = (lqTail + 1.U)(lqPtrW - 1, 0)
-  val lqHeadNext = (lqHead + 1.U)(lqPtrW - 1, 0)
-  when(io.trapValid) {
-    lqHead      := 0.U
-    lqTail      := 0.U
-    lqCount     := 0.U
-    lqSkipValid := false.B
-  }.otherwise {
-    // The tail slot is free whenever the queue is not full; writing it
-    // unconditionally keeps the RAM enable off the forwarding/AGU path.
-    when(!lqFull && lqWriteTail) {
-      lqEntries.write(lqTail, lqPushEntry)
-    }
-    when(io.branchFlush.valid) {
-      for (i <- 0 until lqDepth) {
-        val offset = (i.U - lqHead)(lqPtrW - 1, 0)
-        val live   = offset < lqCount
-        when(live && LsuUtils.youngerThan(lqIdx(i), io.head, branchAge)) {
-          lqKilled(i) := true.B
-        }
-      }
-    }
-    when(lqSkipValid) {
-      lqKilled(lqSkipSlot) := true.B
-    }
-    when(lqWriteTail) {
-      lqIdx(lqTail)    := io.req.bits.idx
-      lqKilled(lqTail) := false.B
-    }
-    lqSkipValid := lqSkipPush
-    lqSkipSlot  := lqTail
-    when(lqPush) {
-      lqTail := lqTailNext
-    }
-    when(lqPop) {
-      lqKilled(lqHead) := false.B
-      lqHead           := lqHeadNext
-    }
-    lqCount := lqCount + lqPush.asUInt - lqPop.asUInt
   }
 }

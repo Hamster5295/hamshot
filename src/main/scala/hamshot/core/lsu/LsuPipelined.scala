@@ -33,20 +33,8 @@ class DMemMeta(implicit p: HamshotParameter) extends Bundle {
 class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   val io = IO(new LsuIO)
 
-  private val lqDepth    = 8
-  private val lqPtrW     = log2Ceil(lqDepth)
-  private val lqCountW   = log2Ceil(lqDepth + 1)
   private val metaDepth  = 4
   private val metaCountW = log2Ceil(metaDepth + 1)
-
-  private val lqEntries = Mem(lqDepth, new LoadQueueEntry)
-  private val lqHead    = RegInit(0.U(lqPtrW.W))
-  private val lqTail    = RegInit(0.U(lqPtrW.W))
-  private val lqCount   = RegInit(0.U(lqCountW.W))
-  private val lqEmpty   = lqCount === 0.U
-  private val lqFull    = lqCount === lqDepth.U
-  private val lqIdx     = Reg(Vec(lqDepth, UInt(RobConfig.IdxWidth.W)))
-  private val lqKilled  = RegInit(VecInit(Seq.fill(lqDepth)(false.B)))
 
   private val meta      = Reg(Vec(metaDepth, new DMemMeta))
   private val metaCount = RegInit(0.U(metaCountW.W))
@@ -60,6 +48,16 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   private val fastReplayPending = RegInit(false.B)
 
   private val branchAge = io.branchFlush.bits.idx - io.head
+
+  private val lq = Module(new LoadQueue)
+  lq.io.head              := io.head
+  lq.io.branchFlush.valid := io.branchFlush.valid
+  lq.io.branchFlush.bits  := io.branchFlush.bits.idx
+  lq.io.trapValid         := io.trapValid
+  lq.io.skipPush          := false.B
+
+  private val lqEmpty = lq.io.empty
+  private val lqFull  = lq.io.full
 
   private val sq = Module(new StoreQueue)
   LsuUtils.connectStoreQueue(sq, io)
@@ -107,12 +105,9 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   sq.io.write.bits.data := storeData
   sq.io.write.bits.strb := byteMask
 
-  private val qHead       = lqEntries(lqHead)
-  private val qHeadKilled = !lqEmpty &&
-    (lqKilled(lqHead) ||
-      (io.branchFlush.valid &&
-        LsuUtils.youngerThan(qHead.idx, io.head, branchAge)))
-  private val lqDropHead = !lqEmpty && !io.trapValid && qHeadKilled
+  private val qHead       = lq.io.qHead
+  private val qHeadKilled = lq.io.headKilled
+  private val lqDropHead  = lq.io.dropHead
 
   private val storeRetire      = WireDefault(false.B)
   private val storeCommitStart = io.headStore.ready && !storeInFlight &&
@@ -225,6 +220,10 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   lqPushEntry.funct3  := e0.funct3
   lqPushEntry.pd      := e0.pd
 
+  lq.io.push      := lqPush
+  lq.io.pushEntry := lqPushEntry
+  lq.io.pop       := lqPop
+
   // Response metadata and completion assembly.
   private val headMeta    = meta(0)
   private val metaLive    = !metaEmpty
@@ -309,40 +308,6 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   io.loadFull           := lqFull || draining
   io.idle               := metaEmpty && lqEmpty && !storeInFlight &&
     !draining && !fastReplayPending
-
-  // Load queue bookkeeping.
-  private val lqHeadNext = (lqHead + 1.U)(lqPtrW - 1, 0)
-  private val lqTailNext = (lqTail + 1.U)(lqPtrW - 1, 0)
-  when(io.trapValid) {
-    lqHead  := 0.U
-    lqTail  := 0.U
-    lqCount := 0.U
-  }.otherwise {
-    when(!lqFull && lqPush) {
-      lqEntries.write(lqTail, lqPushEntry)
-    }
-    when(io.branchFlush.valid) {
-      for (i <- 0 until lqDepth) {
-        val offset = (i.U - lqHead)(lqPtrW - 1, 0)
-        val live   = offset < lqCount
-        when(live && LsuUtils.youngerThan(lqIdx(i), io.head, branchAge)) {
-          lqKilled(i) := true.B
-        }
-      }
-    }
-    when(lqPush) {
-      lqIdx(lqTail)    := io.req.bits.idx
-      lqKilled(lqTail) := false.B
-    }
-    when(lqPop) {
-      lqKilled(lqHead) := false.B
-      lqHead           := lqHeadNext
-    }
-    when(lqPush) {
-      lqTail := lqTailNext
-    }
-    lqCount := lqCount + lqPush.asUInt - lqPop.asUInt
-  }
 
   fastReplayPending := (selFast && reqFire) && !io.trapValid
 
