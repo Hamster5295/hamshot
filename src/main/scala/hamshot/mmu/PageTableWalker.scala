@@ -29,196 +29,196 @@ class PageTableWalkerIO(implicit p: HamshotParameter) extends Bundle {
 class PageTableWalker(implicit p: HamshotParameter) extends Module {
   val io = IO(new PageTableWalkerIO)
 
-  private val sWalkIdle      = 0.U(3.W)
-  private val sWalkReqRoot   = 1.U(3.W)
-  private val sWalkWaitRoot  = 2.U(3.W)
-  private val sWalkReqLeaf   = 3.U(3.W)
-  private val sWalkWaitLeaf  = 4.U(3.W)
-  private val sWalkWriteReq  = 5.U(3.W)
-  private val sWalkWriteWait = 6.U(3.W)
+  private val sIdle      = 0.U(3.W)
+  private val sReqRoot   = 1.U(3.W)
+  private val sWaitRoot  = 2.U(3.W)
+  private val sReqLeaf   = 3.U(3.W)
+  private val sWaitLeaf  = 4.U(3.W)
+  private val sWriteReq  = 5.U(3.W)
+  private val sWriteWait = 6.U(3.W)
 
-  private val wState      = RegInit(sWalkIdle)
-  private val wOwnerFetch = RegInit(false.B)
-  private val wEpoch      = RegInit(0.U(4.W))
-  private val wAborted    = RegInit(false.B)
-  private val wVa         = RegInit(0.U(32.W))
-  private val wPriv       = RegInit(0.U(2.W))
-  private val wSum        = RegInit(false.B)
-  private val wMxr        = RegInit(false.B)
-  private val wIsWrite    = RegInit(false.B)
-  private val wIsFetch    = RegInit(false.B)
-  private val wAddr       = RegInit(0.U(32.W))
-  private val wAsid       = RegInit(0.U(9.W))
-  private val wSavedPte   = RegInit(0.U(32.W))
-  private val wSavedFlags = RegInit(0.U.asTypeOf(new TlbFlags))
-  private val wSavedPhys  = RegInit(0.U(32.W))
-  private val wSavedPpn   = RegInit(0.U(20.W))
-  private val wSavedSuper = RegInit(false.B)
+  private val state      = RegInit(sIdle)
+  private val ownerFetch = RegInit(false.B)
+  private val epoch      = RegInit(0.U(4.W))
+  private val aborted    = RegInit(false.B)
+  private val va         = RegInit(0.U(32.W))
+  private val priv       = RegInit(0.U(2.W))
+  private val sum        = RegInit(false.B)
+  private val mxr        = RegInit(false.B)
+  private val isWrite    = RegInit(false.B)
+  private val isFetch    = RegInit(false.B)
+  private val addr       = RegInit(0.U(32.W))
+  private val asid       = RegInit(0.U(9.W))
+  private val savedPte   = RegInit(0.U(32.W))
+  private val savedFlags = RegInit(0.U.asTypeOf(new TlbFlags))
+  private val savedPhys  = RegInit(0.U(32.W))
+  private val savedPpn   = RegInit(0.U(20.W))
+  private val savedSuper = RegInit(false.B)
 
-  io.start.ready := wState === sWalkIdle
+  io.start.ready := state === sIdle
 
-  val wIsRootResp = wState === sWalkWaitRoot
-  val wIsLeafResp = wState === sWalkWaitLeaf
-  val wReadResp   = (wIsRootResp || wIsLeafResp) && io.ptw.resp.valid
-  val wWriteResp  = wState === sWalkWriteWait && io.ptw.resp.valid
-  val wRespPte    = io.ptw.resp.bits.rdata
-  val wPteV       = wRespPte(0)
-  val wPteR       = wRespPte(1)
-  val wPteW       = wRespPte(2)
-  val wPteX       = wRespPte(3)
-  val wPteU       = wRespPte(4)
-  val wPteG       = wRespPte(5)
-  val wPteA       = wRespPte(6)
-  val wPteD       = wRespPte(7)
-  val wPteLeaf    = wPteR || wPteX
-  val wPteBadRW   = !wPteV || (!wPteR && wPteW)
-  val wPteInvalid = Mux(
-    wIsRootResp,
-    wPteBadRW || (wPteLeaf && wRespPte(19, 10) =/= 0.U) ||
-      (!wPteLeaf && (wPteD || wPteA || wPteU)),
-    wPteBadRW || !wPteLeaf,
+  val isRootResp = state === sWaitRoot
+  val isLeafResp = state === sWaitLeaf
+  val readResp   = (isRootResp || isLeafResp) && io.ptw.resp.valid
+  val writeResp  = state === sWriteWait && io.ptw.resp.valid
+  val respPte    = io.ptw.resp.bits.rdata
+  val pteV       = respPte(0)
+  val pteR       = respPte(1)
+  val pteW       = respPte(2)
+  val pteX       = respPte(3)
+  val pteU       = respPte(4)
+  val pteG       = respPte(5)
+  val pteA       = respPte(6)
+  val pteD       = respPte(7)
+  val pteLeaf    = pteR || pteX
+  val pteBadRW   = !pteV || (!pteR && pteW)
+  val pteInvalid = Mux(
+    isRootResp,
+    pteBadRW || (pteLeaf && respPte(19, 10) =/= 0.U) ||
+      (!pteLeaf && (pteD || pteA || pteU)),
+    pteBadRW || !pteLeaf,
   )
-  val wPteAccessFault = io.ptw.resp.bits.fault
-  val wPteFlags       = Wire(new TlbFlags)
-  wPteFlags.r := wPteR
-  wPteFlags.w := wPteW
-  wPteFlags.x := wPteX
-  wPteFlags.u := wPteU
-  wPteFlags.g := wPteG
-  wPteFlags.d := wPteD
-  val wPtePermOk = MmuUtils.checkPermBase(
-    wPteFlags,
-    wPriv,
-    wSum,
-    wMxr,
-    wIsFetch,
-    wIsWrite,
+  val pteAccessFault = io.ptw.resp.bits.fault
+  val pteFlags       = Wire(new TlbFlags)
+  pteFlags.r := pteR
+  pteFlags.w := pteW
+  pteFlags.x := pteX
+  pteFlags.u := pteU
+  pteFlags.g := pteG
+  pteFlags.d := pteD
+  val ptePermOk = MmuUtils.checkPermBase(
+    pteFlags,
+    priv,
+    sum,
+    mxr,
+    isFetch,
+    isWrite,
   )
-  val wPtePhys = Mux(
-    wIsRootResp,
-    Cat(wRespPte(29, 20), wVa(21, 0)),
-    Cat(wRespPte(29, 10), wVa(11, 0)),
+  val ptePhys = Mux(
+    isRootResp,
+    Cat(respPte(29, 20), va(21, 0)),
+    Cat(respPte(29, 10), va(11, 0)),
   )
-  val wPtePpn20 = Mux(
-    wIsRootResp,
-    Cat(wRespPte(29, 20), 0.U(10.W)),
-    wRespPte(29, 10),
+  val ptePpn20 = Mux(
+    isRootResp,
+    Cat(respPte(29, 20), 0.U(10.W)),
+    respPte(29, 10),
   )
-  val wPteNextAddr = Cat(wRespPte(29, 10), wVa(21, 12), 0.U(2.W))
-  val wPteUpdated  = wRespPte | "h00000040".U |
-    Mux(wIsWrite, "h00000080".U, 0.U)
-  val wUpdatedFlags = Wire(new TlbFlags)
-  wUpdatedFlags.r := wPteR
-  wUpdatedFlags.w := wPteW
-  wUpdatedFlags.x := wPteX
-  wUpdatedFlags.u := wPteU
-  wUpdatedFlags.g := wPteG
-  wUpdatedFlags.d := wPteD || wIsWrite
+  val pteNextAddr = Cat(respPte(29, 10), va(21, 12), 0.U(2.W))
+  val pteUpdated  = respPte | "h00000040".U |
+    Mux(isWrite, "h00000080".U, 0.U)
+  val updatedFlags = Wire(new TlbFlags)
+  updatedFlags.r := pteR
+  updatedFlags.w := pteW
+  updatedFlags.x := pteX
+  updatedFlags.u := pteU
+  updatedFlags.g := pteG
+  updatedFlags.d := pteD || isWrite
 
-  val wLiveBase  = !wAborted && !io.sfence.valid && !io.walkAbort
-  val wLiveData  = wLiveBase && !wOwnerFetch
-  val wLiveFetch = wLiveBase && wOwnerFetch
-  val wLive      = wLiveData || wLiveFetch
-  val wReadLive  = wReadResp && wLive
-  val wWriteLive = wWriteResp && wLive
+  val liveBase  = !aborted && !io.sfence.valid && !io.walkAbort
+  val liveData  = liveBase && !ownerFetch
+  val liveFetch = liveBase && ownerFetch
+  val live      = liveData || liveFetch
+  val readLive  = readResp && live
+  val writeLive = writeResp && live
 
-  val wReadFaultAccess =
-    wReadLive && wPteAccessFault
-  val wReadFaultPage = wReadLive && !wPteAccessFault &&
-    (wPteInvalid || (wPteLeaf && !wPtePermOk))
-  val wReadNonLeafCont = wReadLive && !wPteAccessFault &&
-    !wPteInvalid && !wPteLeaf
-  val wReadLeafOk = wReadLive && !wPteAccessFault && !wPteInvalid &&
-    wPteLeaf && wPtePermOk
-  val wNeedAd          = !wPteA || (wIsWrite && !wPteD)
-  val wReadStartWrite  = wReadLeafOk && wNeedAd
-  val wReadLeafSuccess = wReadLeafOk && !wNeedAd
+  val readFaultAccess =
+    readLive && pteAccessFault
+  val readFaultPage = readLive && !pteAccessFault &&
+    (pteInvalid || (pteLeaf && !ptePermOk))
+  val readNonLeafCont = readLive && !pteAccessFault &&
+    !pteInvalid && !pteLeaf
+  val readLeafOk = readLive && !pteAccessFault && !pteInvalid &&
+    pteLeaf && ptePermOk
+  val needAd          = !pteA || (isWrite && !pteD)
+  val readStartWrite  = readLeafOk && needAd
+  val readLeafSuccess = readLeafOk && !needAd
 
-  val wWriteFaultAccess = wWriteLive && io.ptw.resp.bits.fault
-  val wWriteSuccess     = wWriteLive && !io.ptw.resp.bits.fault
+  val writeFaultAccess = writeLive && io.ptw.resp.bits.fault
+  val writeSuccess     = writeLive && !io.ptw.resp.bits.fault
 
-  val wTerminal = wReadFaultAccess || wReadFaultPage ||
-    wReadLeafSuccess || wWriteFaultAccess || wWriteSuccess
-  val wSuccess   = wReadLeafSuccess || wWriteSuccess
-  val wFaultPage = wReadFaultPage
-  val wPhys      = Mux(wState === sWalkWriteWait, wSavedPhys, wPtePhys)
-  val wFillFlags = Mux(wState === sWalkWriteWait, wSavedFlags, wPteFlags)
-  val wFillPpn   = Mux(wState === sWalkWriteWait, wSavedPpn, wPtePpn20)
-  val wFillSuper = Mux(wState === sWalkWriteWait, wSavedSuper, wIsRootResp)
+  val terminal = readFaultAccess || readFaultPage ||
+    readLeafSuccess || writeFaultAccess || writeSuccess
+  val success   = readLeafSuccess || writeSuccess
+  val faultPage = readFaultPage
+  val phys      = Mux(state === sWriteWait, savedPhys, ptePhys)
+  val fillFlags = Mux(state === sWriteWait, savedFlags, pteFlags)
+  val fillPpn   = Mux(state === sWriteWait, savedPpn, ptePpn20)
+  val fillSuper = Mux(state === sWriteWait, savedSuper, isRootResp)
 
   io.ptw.req.valid :=
-    (wState === sWalkReqRoot) || (wState === sWalkReqLeaf) ||
-      (wState === sWalkWriteReq)
-  io.ptw.req.bits.write := wState === sWalkWriteReq
-  io.ptw.req.bits.addr  := wAddr
-  io.ptw.req.bits.wdata := wSavedPte
+    (state === sReqRoot) || (state === sReqLeaf) ||
+      (state === sWriteReq)
+  io.ptw.req.bits.write := state === sWriteReq
+  io.ptw.req.bits.addr  := addr
+  io.ptw.req.bits.wdata := savedPte
   io.ptw.req.bits.wstrb :=
-    Mux(wState === sWalkWriteReq, "b1111".U(4.W), 0.U(4.W))
+    Mux(state === sWriteReq, "b1111".U(4.W), 0.U(4.W))
   io.ptw.req.bits.atomic    := false.B
   io.ptw.req.bits.atomicOp  := 0.U
   io.ptw.req.bits.atomicSrc := 0.U
   io.ptw.resp.ready         :=
-    wIsRootResp || wIsLeafResp || wState === sWalkWriteWait
+    isRootResp || isLeafResp || state === sWriteWait
 
-  io.result.valid               := wTerminal
-  io.result.bits.success        := wSuccess
-  io.result.bits.pageFault      := wFaultPage
-  io.result.bits.phys           := wPhys
-  io.result.bits.fill.va        := wVa
-  io.result.bits.fill.ppn       := wFillPpn
-  io.result.bits.fill.flags     := wFillFlags
-  io.result.bits.fill.asid      := wAsid
-  io.result.bits.fill.superpage := wFillSuper
-  io.result.bits.isFetch        := wOwnerFetch
-  io.result.bits.tag            := wEpoch
+  io.result.valid               := terminal
+  io.result.bits.success        := success
+  io.result.bits.pageFault      := faultPage
+  io.result.bits.phys           := phys
+  io.result.bits.fill.va        := va
+  io.result.bits.fill.ppn       := fillPpn
+  io.result.bits.fill.flags     := fillFlags
+  io.result.bits.fill.asid      := asid
+  io.result.bits.fill.superpage := fillSuper
+  io.result.bits.isFetch        := ownerFetch
+  io.result.bits.tag            := epoch
 
-  when(wState === sWalkIdle) {
-    wAborted := false.B
+  when(state === sIdle) {
+    aborted := false.B
     when(io.start.fire) {
-      wOwnerFetch := io.start.bits.isFetch
-      wEpoch      := io.start.bits.tag
-      wVa         := io.start.bits.va
-      wPriv       := io.start.bits.priv
-      wSum        := io.start.bits.sum
-      wMxr        := io.start.bits.mxr
-      wIsWrite    := io.start.bits.isWrite
-      wIsFetch    := io.start.bits.isFetch
-      wAsid       := io.start.bits.asid
-      wAddr       := Cat(io.start.bits.rootPpn, 0.U(12.W)) +
+      ownerFetch := io.start.bits.isFetch
+      epoch      := io.start.bits.tag
+      va         := io.start.bits.va
+      priv       := io.start.bits.priv
+      sum        := io.start.bits.sum
+      mxr        := io.start.bits.mxr
+      isWrite    := io.start.bits.isWrite
+      isFetch    := io.start.bits.isFetch
+      asid       := io.start.bits.asid
+      addr       := Cat(io.start.bits.rootPpn, 0.U(12.W)) +
         Cat(0.U(20.W), io.start.bits.va(31, 22), 0.U(2.W))
-      wState := sWalkReqRoot
+      state := sReqRoot
     }
   }.otherwise {
-    when(io.sfence.valid || io.walkAbort || (wOwnerFetch && io.fetchFlush)) {
-      wAborted := true.B
+    when(io.sfence.valid || io.walkAbort || (ownerFetch && io.fetchFlush)) {
+      aborted := true.B
     }
   }
 
-  when(wState === sWalkReqRoot && io.ptw.req.ready) {
-    wState := sWalkWaitRoot
+  when(state === sReqRoot && io.ptw.req.ready) {
+    state := sWaitRoot
   }
-  when(wState === sWalkReqLeaf && io.ptw.req.ready) {
-    wState := sWalkWaitLeaf
+  when(state === sReqLeaf && io.ptw.req.ready) {
+    state := sWaitLeaf
   }
-  when(wState === sWalkWriteReq && io.ptw.req.ready) {
-    wState := sWalkWriteWait
+  when(state === sWriteReq && io.ptw.req.ready) {
+    state := sWriteWait
   }
-  when(wReadResp) {
-    when(wReadNonLeafCont) {
-      wAddr  := wPteNextAddr
-      wState := sWalkReqLeaf
-    }.elsewhen(wReadStartWrite) {
-      wSavedPte   := wPteUpdated
-      wSavedFlags := wUpdatedFlags
-      wSavedPhys  := wPtePhys
-      wSavedPpn   := wPtePpn20
-      wSavedSuper := wIsRootResp
-      wState      := sWalkWriteReq
+  when(readResp) {
+    when(readNonLeafCont) {
+      addr  := pteNextAddr
+      state := sReqLeaf
+    }.elsewhen(readStartWrite) {
+      savedPte   := pteUpdated
+      savedFlags := updatedFlags
+      savedPhys  := ptePhys
+      savedPpn   := ptePpn20
+      savedSuper := isRootResp
+      state      := sWriteReq
     }.otherwise {
-      wState := sWalkIdle
+      state := sIdle
     }
   }
-  when(wWriteResp) {
-    wState := sWalkIdle
+  when(writeResp) {
+    state := sIdle
   }
 }

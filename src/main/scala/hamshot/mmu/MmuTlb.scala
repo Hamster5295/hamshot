@@ -23,32 +23,32 @@ class MmuTlbIO extends Bundle {
 class MmuTlb extends Module {
   val io = IO(new MmuTlbIO)
 
-  private val tlbEntries = 8
-  private val tlbIdxW    = log2Ceil(tlbEntries)
-  private val tlbVpn     = Reg(Vec(tlbEntries, UInt(20.W)))
-  private val tlbPpn     = Reg(Vec(tlbEntries, UInt(20.W)))
-  private val tlbFlags   = Reg(Vec(tlbEntries, new TlbFlags))
-  private val tlbAsid    = Reg(Vec(tlbEntries, UInt(9.W)))
-  private val tlbSuper   = Reg(Vec(tlbEntries, Bool()))
-  private val tlbValid   = RegInit(0.U(tlbEntries.W))
-  private val tlbRepl    = RegInit(0.U(tlbIdxW.W))
+  private val entries   = 8
+  private val idxW      = log2Ceil(entries)
+  private val vpn       = Reg(Vec(entries, UInt(20.W)))
+  private val ppn       = Reg(Vec(entries, UInt(20.W)))
+  private val flags     = Reg(Vec(entries, new TlbFlags))
+  private val asid      = Reg(Vec(entries, UInt(9.W)))
+  private val superpage = Reg(Vec(entries, Bool()))
+  private val valid     = RegInit(0.U(entries.W))
+  private val repl      = RegInit(0.U(idxW.W))
 
   private def lookup(req: TlbLookupReq): TlbLookup = {
-    val res  = Wire(new TlbLookup)
-    val vpn  = req.va(31, 12)
-    val hits = VecInit((0 until tlbEntries).map { i =>
+    val res    = Wire(new TlbLookup)
+    val reqVpn = req.va(31, 12)
+    val hits   = VecInit((0 until entries).map { i =>
       val vpnHit = Mux(
-        tlbSuper(i),
-        tlbVpn(i)(19, 10) === vpn(19, 10),
-        tlbVpn(i) === vpn,
+        superpage(i),
+        vpn(i)(19, 10) === reqVpn(19, 10),
+        vpn(i) === reqVpn,
       )
-      tlbValid(i) && vpnHit && (tlbFlags(i).g || tlbAsid(i) === req.asid)
+      valid(i) && vpnHit && (flags(i).g || asid(i) === req.asid)
     })
     val idx = PriorityEncoder(hits.asUInt)
     res.hit       := hits.asUInt.orR
-    res.superpage := tlbSuper(idx)
-    res.flags     := tlbFlags(idx)
-    res.ppn       := tlbPpn(idx)
+    res.superpage := superpage(idx)
+    res.flags     := flags(idx)
+    res.ppn       := ppn(idx)
     res
   }
 
@@ -57,44 +57,44 @@ class MmuTlb extends Module {
 
   // Fill matching and replacement.
   val fill      = io.fill.bits
-  val fillMatch = VecInit((0 until tlbEntries).map { i =>
+  val fillMatch = VecInit((0 until entries).map { i =>
     val vpnMatch = Mux(
       fill.superpage,
-      tlbVpn(i)(19, 10) === fill.va(31, 22),
-      tlbVpn(i) === fill.va(31, 12),
+      vpn(i)(19, 10) === fill.va(31, 22),
+      vpn(i) === fill.va(31, 12),
     )
     val asidMatch = Mux(
-      tlbFlags(i).g || fill.flags.g,
-      tlbFlags(i).g && fill.flags.g,
-      tlbAsid(i) === fill.asid,
+      flags(i).g || fill.flags.g,
+      flags(i).g && fill.flags.g,
+      asid(i) === fill.asid,
     )
-    tlbValid(i) && tlbSuper(i) === fill.superpage && vpnMatch && asidMatch
+    valid(i) && superpage(i) === fill.superpage && vpnMatch && asidMatch
   })
   val fillExisting = fillMatch.asUInt.orR
-  val fillIdx = Mux(fillExisting, PriorityEncoder(fillMatch.asUInt), tlbRepl)
+  val fillIdx      = Mux(fillExisting, PriorityEncoder(fillMatch.asUInt), repl)
 
   // Selective SFENCE.VMA invalidation.
-  val sfenceClear = VecInit((0 until tlbEntries).map { i =>
+  val sfenceClear = VecInit((0 until entries).map { i =>
     val vaHit = io.sfence.bits.va === 0.U || Mux(
-      tlbSuper(i),
-      tlbVpn(i)(19, 10) === io.sfence.bits.va(31, 22),
-      tlbVpn(i) === io.sfence.bits.va(31, 12),
+      superpage(i),
+      vpn(i)(19, 10) === io.sfence.bits.va(31, 22),
+      vpn(i) === io.sfence.bits.va(31, 12),
     )
     val asidHit = io.sfence.bits.asid === 0.U ||
-      (!tlbFlags(i).g && tlbAsid(i) === io.sfence.bits.asid)
-    tlbValid(i) && vaHit && asidHit
+      (!flags(i).g && asid(i) === io.sfence.bits.asid)
+    valid(i) && vaHit && asidHit
   }).asUInt
 
   when(io.sfence.valid) {
-    tlbValid := tlbValid & ~sfenceClear
-    tlbRepl  := 0.U
+    valid := valid & ~sfenceClear
+    repl  := 0.U
   }.elsewhen(io.fill.valid) {
-    tlbVpn(fillIdx)   := fill.va(31, 12)
-    tlbPpn(fillIdx)   := fill.ppn
-    tlbFlags(fillIdx) := fill.flags
-    tlbAsid(fillIdx)  := fill.asid
-    tlbSuper(fillIdx) := fill.superpage
-    tlbValid          := tlbValid | (1.U(tlbEntries.W) << fillIdx)
-    tlbRepl           := Mux(fillExisting, tlbRepl, tlbRepl + 1.U)
+    vpn(fillIdx)       := fill.va(31, 12)
+    ppn(fillIdx)       := fill.ppn
+    flags(fillIdx)     := fill.flags
+    asid(fillIdx)      := fill.asid
+    superpage(fillIdx) := fill.superpage
+    valid              := valid | (1.U(entries.W) << fillIdx)
+    repl               := Mux(fillExisting, repl, repl + 1.U)
   }
 }

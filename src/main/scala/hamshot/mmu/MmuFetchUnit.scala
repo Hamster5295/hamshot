@@ -37,136 +37,136 @@ class MmuFetchUnit(implicit p: HamshotParameter) extends Module {
   private val curAsid = io.csr.satp(30, 22)
   private val rootPpn = io.csr.satp(19, 0)
 
-  private val fPendValid       = RegInit(false.B)
-  private val fPendWalkReq     = RegInit(false.B)
-  private val fPendForward     = RegInit(false.B)
-  private val fPendFault       = RegInit(false.B)
-  private val fPendPageFault   = RegInit(false.B)
-  private val fPendVa          = RegInit(0.U(32.W))
-  private val fPendPhys        = RegInit(0.U(32.W))
-  private val fPendPriv        = RegInit(0.U(2.W))
-  private val fEpoch           = RegInit(0.U(4.W))
-  private val fPendEpoch       = RegInit(0.U(4.W))
-  private val fOutstanding     = RegInit(0.U(5.W))
-  private val fOutstandingZero = RegInit(true.B)
+  private val pendValid       = RegInit(false.B)
+  private val pendWalkReq     = RegInit(false.B)
+  private val pendForward     = RegInit(false.B)
+  private val pendFault       = RegInit(false.B)
+  private val pendPageFault   = RegInit(false.B)
+  private val pendVa          = RegInit(0.U(32.W))
+  private val pendPhys        = RegInit(0.U(32.W))
+  private val pendPriv        = RegInit(0.U(2.W))
+  private val epoch           = RegInit(0.U(4.W))
+  private val pendEpoch       = RegInit(0.U(4.W))
+  private val outstanding     = RegInit(0.U(5.W))
+  private val outstandingZero = RegInit(true.B)
 
-  private val fLookupValid = RegInit(false.B)
-  private val fLookupVa    = RegInit(0.U(32.W))
-  private val fLookupPriv  = RegInit(0.U(2.W))
+  private val lookupValid = RegInit(false.B)
+  private val lookupVa    = RegInit(0.U(32.W))
+  private val lookupPriv  = RegInit(0.U(2.W))
 
-  private val fNeedTranslate  = !privM && io.csr.satp(31)
-  private val fBlock          = fPendValid || fLookupValid
-  private val fPendCanForward = fPendValid && fPendForward
-  private val fPendFaultReady = fPendValid && fPendFault && fOutstandingZero
+  private val needTranslate  = !privM && io.csr.satp(31)
+  private val block          = pendValid || lookupValid
+  private val pendCanForward = pendValid && pendForward
+  private val pendFaultReady = pendValid && pendFault && outstandingZero
 
-  io.tlbLookup.va   := fLookupVa
+  io.tlbLookup.va   := lookupVa
   io.tlbLookup.asid := curAsid
-  private val fLookupTlb   = io.tlbResult
-  private val fLookupTlbOk = fLookupTlb.hit &&
+  private val lookupTlb   = io.tlbResult
+  private val lookupTlbOk = lookupTlb.hit &&
     MmuUtils.checkPermBase(
-      fLookupTlb.flags,
-      fLookupPriv,
+      lookupTlb.flags,
+      lookupPriv,
       false.B,
       false.B,
       true.B,
       false.B,
     )
-  private val fLookupActive = fLookupValid && !io.fetchFlush
+  private val lookupActive = lookupValid && !io.fetchFlush
 
-  io.imem.req.ready := !fBlock &&
-    (fNeedTranslate || io.imemPhys.req.ready)
-  private val fLookupFire = io.imem.req.valid && !fBlock && fNeedTranslate
-  io.imemPhys.req.valid := (fPendCanForward && !io.fetchFlush) ||
-    (io.imem.req.valid && !fBlock && !fNeedTranslate)
+  io.imem.req.ready := !block &&
+    (needTranslate || io.imemPhys.req.ready)
+  private val lookupFire = io.imem.req.valid && !block && needTranslate
+  io.imemPhys.req.valid := (pendCanForward && !io.fetchFlush) ||
+    (io.imem.req.valid && !block && !needTranslate)
   io.imemPhys.req.bits.addr :=
-    Mux(fPendCanForward, fPendPhys, io.imem.req.bits.addr)
-  private val fPhysReqFire = io.imemPhys.req.valid && io.imemPhys.req.ready
+    Mux(pendCanForward, pendPhys, io.imem.req.bits.addr)
+  private val physReqFire = io.imemPhys.req.valid && io.imemPhys.req.ready
 
-  io.imem.resp.valid          := io.imemPhys.resp.valid || fPendFaultReady
+  io.imem.resp.valid          := io.imemPhys.resp.valid || pendFaultReady
   io.imem.resp.bits.inst      := io.imemPhys.resp.bits.inst
-  io.imem.resp.bits.fault     := io.imemPhys.resp.bits.fault || fPendFaultReady
+  io.imem.resp.bits.fault     := io.imemPhys.resp.bits.fault || pendFaultReady
   io.imem.resp.bits.pageFault :=
-    Mux(fPendFaultReady, fPendPageFault, io.imemPhys.resp.bits.pageFault)
-  io.imemPhys.resp.ready := !fPendFaultReady && io.imem.resp.ready
-  private val fPhysRespFire  = io.imemPhys.resp.valid && io.imemPhys.resp.ready
-  private val fFaultRespFire = fPendFaultReady && io.imem.resp.ready
+    Mux(pendFaultReady, pendPageFault, io.imemPhys.resp.bits.pageFault)
+  io.imemPhys.resp.ready := !pendFaultReady && io.imem.resp.ready
+  private val physRespFire  = io.imemPhys.resp.valid && io.imemPhys.resp.ready
+  private val faultRespFire = pendFaultReady && io.imem.resp.ready
 
-  private val fOutstandingNext = Mux(
+  private val outstandingNext = Mux(
     io.fetchFlush,
-    fPhysReqFire.asUInt,
-    fOutstanding + fPhysReqFire.asUInt - fPhysRespFire.asUInt,
+    physReqFire.asUInt,
+    outstanding + physReqFire.asUInt - physRespFire.asUInt,
   )(4, 0)
-  fOutstanding     := fOutstandingNext
-  fOutstandingZero := fOutstandingNext === 0.U
+  outstanding     := outstandingNext
+  outstandingZero := outstandingNext === 0.U
 
-  io.walkReq.valid        := fPendValid && fPendWalkReq && !io.fetchFlush
-  io.walkReq.bits.va      := fPendVa
-  io.walkReq.bits.priv    := fPendPriv
+  io.walkReq.valid        := pendValid && pendWalkReq && !io.fetchFlush
+  io.walkReq.bits.va      := pendVa
+  io.walkReq.bits.priv    := pendPriv
   io.walkReq.bits.sum     := false.B
   io.walkReq.bits.mxr     := false.B
   io.walkReq.bits.isWrite := false.B
   io.walkReq.bits.isFetch := true.B
   io.walkReq.bits.asid    := curAsid
   io.walkReq.bits.rootPpn := rootPpn
-  io.walkReq.bits.tag     := fPendEpoch
+  io.walkReq.bits.tag     := pendEpoch
 
   when(io.fetchFlush) {
-    fPendValid     := false.B
-    fPendWalkReq   := false.B
-    fPendForward   := false.B
-    fPendFault     := false.B
-    fPendPageFault := false.B
-    fLookupValid   := false.B
+    pendValid     := false.B
+    pendWalkReq   := false.B
+    pendForward   := false.B
+    pendFault     := false.B
+    pendPageFault := false.B
+    lookupValid   := false.B
   }.otherwise {
-    when(fPendCanForward && fPhysReqFire) {
-      fPendValid   := false.B
-      fPendForward := false.B
+    when(pendCanForward && physReqFire) {
+      pendValid   := false.B
+      pendForward := false.B
     }
-    when(fFaultRespFire) {
-      fPendValid     := false.B
-      fPendFault     := false.B
-      fPendPageFault := false.B
+    when(faultRespFire) {
+      pendValid     := false.B
+      pendFault     := false.B
+      pendPageFault := false.B
     }
   }
-  when(fLookupFire) {
-    fLookupValid := true.B
-    fLookupVa    := io.imem.req.bits.addr
-    fLookupPriv  := priv
+  when(lookupFire) {
+    lookupValid := true.B
+    lookupVa    := io.imem.req.bits.addr
+    lookupPriv  := priv
   }
-  when(fLookupActive) {
-    fLookupValid := false.B
-    fPendValid   := true.B
-    fPendVa      := fLookupVa
-    fPendPriv    := fLookupPriv
-    fPendEpoch   := fEpoch + 1.U
-    fEpoch       := fEpoch + 1.U
-    when(!fLookupTlb.hit) {
-      fPendWalkReq   := true.B
-      fPendForward   := false.B
-      fPendFault     := false.B
-      fPendPageFault := false.B
-    }.elsewhen(fLookupTlbOk) {
-      fPendWalkReq   := false.B
-      fPendForward   := true.B
-      fPendFault     := false.B
-      fPendPageFault := false.B
-      fPendPhys      := MmuUtils.tlbPhys(fLookupTlb, fLookupVa)
+  when(lookupActive) {
+    lookupValid := false.B
+    pendValid   := true.B
+    pendVa      := lookupVa
+    pendPriv    := lookupPriv
+    pendEpoch   := epoch + 1.U
+    epoch       := epoch + 1.U
+    when(!lookupTlb.hit) {
+      pendWalkReq   := true.B
+      pendForward   := false.B
+      pendFault     := false.B
+      pendPageFault := false.B
+    }.elsewhen(lookupTlbOk) {
+      pendWalkReq   := false.B
+      pendForward   := true.B
+      pendFault     := false.B
+      pendPageFault := false.B
+      pendPhys      := MmuUtils.tlbPhys(lookupTlb, lookupVa)
     }.otherwise {
-      fPendWalkReq   := false.B
-      fPendForward   := false.B
-      fPendFault     := true.B
-      fPendPageFault := true.B
+      pendWalkReq   := false.B
+      pendForward   := false.B
+      pendFault     := true.B
+      pendPageFault := true.B
     }
   }
-  when(io.walkDone.valid && fPendValid &&
-    fPendEpoch === io.walkDone.bits.tag && !io.fetchFlush) {
-    fPendWalkReq := false.B
+  when(io.walkDone.valid && pendValid &&
+    pendEpoch === io.walkDone.bits.tag && !io.fetchFlush) {
+    pendWalkReq := false.B
     when(io.walkDone.bits.success) {
-      fPendForward := true.B
-      fPendPhys    := io.walkDone.bits.phys
+      pendForward := true.B
+      pendPhys    := io.walkDone.bits.phys
     }.otherwise {
-      fPendFault     := true.B
-      fPendPageFault := io.walkDone.bits.pageFault
+      pendFault     := true.B
+      pendPageFault := io.walkDone.bits.pageFault
     }
   }
 }
