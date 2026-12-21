@@ -63,8 +63,12 @@ class SystemControlIO(implicit p: HamshotParameter) extends Bundle {
 class SystemControl(implicit p: HamshotParameter) extends Module {
   val io = IO(new SystemControlIO)
 
+  // CSR & Maintenance Modules
+
   private val csr            = Module(new CsrFile)
   private val cacheMaintCtrl = Module(new CacheMaintController)
+
+  // Serial Head Detection
 
   private val head = io.headEntry
 
@@ -73,6 +77,8 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
       head.info.opClass === OpClass.system ||
       head.info.opClass === OpClass.atomic)
   io.serialAtHead := serialAtHead
+
+  // CSR Decode
 
   // CSR instruction decode and pending delivery.
   private val csrPending       = RegInit(false.B)
@@ -113,6 +119,8 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
   )
   private val csrLegal = csr.io.readValid && (!csrDoWrite || csr.io.readWrite)
 
+  // Privilege & CSR Execute
+
   private val priv       = csr.io.state.priv
   private val mstatus    = csr.io.state.mstatus
   private val privU      = priv === Priv.U
@@ -133,6 +141,8 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
   private val csrExecNow    =
     csrBaseExecNow && (!csrNeedsMaint || cacheMaintCtrl.io.csrSatpMaintDone)
 
+  // System Decode
+
   private val sysExecNow = serialAtHead &&
     head.info.opClass === OpClass.system && !io.asyncWake.valid
   private val sysOp          = head.info.systemOp
@@ -152,6 +162,9 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
     !sysPrivIllegal
   private val sfenceWaiting = sfenceOpNow && !sfencePhase
   private val sfenceVmaNow  = sfenceOpNow && sfencePhase
+
+  // Cache Maintenance
+
   // Coherent write-through caches already order stores at the shared bus, so
   // only fence.i needs cache maintenance there.
   private val dFlushNeeded  = (!p.L1Cache.D.WriteThrough).B
@@ -178,6 +191,8 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
   io.cacheMaint.bits                 := cacheMaintCtrl.io.cacheMaint.bits
   cacheMaintCtrl.io.cacheMaint.ready := io.cacheMaint.ready
 
+  // SFENCE State
+
   when(io.trap.valid || sysIllegalNow) {
     sfencePhase := false.B
   }.otherwise {
@@ -188,6 +203,8 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
       sfencePhase := false.B
     }
   }
+
+  // CSR Delivery
 
   private val csrDeliver        = csrPending && !io.robDraining
   private val satpWriteComplete = csrDeliver && csrPendingWrite &&
@@ -224,6 +241,8 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
     csrPendingData   := csrNew
   }
 
+  // Serial Exception Completion
+
   private val sysExcComp = WireDefault(0.U.asTypeOf(new Completion))
   when(sysIllegalNow) {
     sysExcComp.valid  := true.B
@@ -234,6 +253,8 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
     sysExcComp.tval   := head.targetAddr
     sysExcComp.nextPc := head.pc + head.len
   }
+
+  // Serial Execution Completion
 
   private val serialExec0 = WireDefault(0.U.asTypeOf(new SerialExec0))
   serialExec0.valid  := xretNow || sysNopNow
@@ -249,6 +270,8 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
   csr.io.write.bits.addr := csrPendingAddr
   csr.io.write.bits.data := csrPendingData
 
+  // Pipeline Flush
+
   private val sfenceComplete = sysNopNow && sysOp === SystemOp.sfenceVma
   private val sysFlushNow    = sysNopNow &&
     (sysOp === SystemOp.fencei || sysOp === SystemOp.sfenceVma)
@@ -258,6 +281,8 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
     csrPendingNextPc,
     head.pc + head.len,
   )
+
+  // CSR Writeback Wiring
 
   csr.io.mret                          := mretNow && !io.trap.valid
   csr.io.sret                          := sretNow && !io.trap.valid
@@ -274,6 +299,8 @@ class SystemControl(implicit p: HamshotParameter) extends Module {
   csr.io.instRetire                    := io.effects.instRetire
   csr.io.fpDirty                       := io.effects.fpDirty
   csr.io.fpFlags                       := io.effects.fpFlags
+
+  // Outputs
 
   io.csrState              := csr.io.state
   io.frontendCsr.mstatusFS := csr.io.state.mstatus(14, 13)

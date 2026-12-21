@@ -36,6 +36,9 @@ class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
 class IssueQueue(implicit p: HamshotParameter) extends Module {
   val io = IO(new IssueQueueIO)
   val n  = p.IssueDepth
+
+  // Slot & Queue State
+
   class Slot extends Bundle {
     val token = new IssueToken
     val ctrl  = Bool()
@@ -57,12 +60,18 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     UIntToOH(io.wakeSerial.bits, p.PhysCount),
     0.U,
   )
+
+  // Busy & Wake Tracking
+
   busy := (busy & ~(lateMasks | serialMask | Mux(io.hold, 0.U, earlyMasks))) |
     newBusy
   def hitEarly(src: UInt) =
     io.wake.take(2).map(w => w.valid && w.bits === src).reduce(_ || _)
   def hitLate(src: UInt) =
     io.wake.drop(2).map(w => w.valid && w.bits === src).reduce(_ || _)
+
+  // Allocation
+
   val free   = ~valid
   val grants =
     Seq(PriorityEncoderOH(free), Reverse(PriorityEncoderOH(Reverse(free))))
@@ -84,6 +93,8 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     })
     (Mux(enqueue, grants(i), 0.U), s, waits)
   }
+
+  // Slot Masks & Eligibility
 
   def mask(f: Slot => Bool) = VecInit(slots.map(f)).asUInt
   val ctrl                  = mask(_.ctrl)
@@ -115,6 +126,9 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     eligible(i) := operandsReady(i) && (!s.token.load || !priorStore)
     killed(i)   := (s.token.idx - io.head) > (io.flush.bits - io.head)
   }
+
+  // Issue Selection
+
   def oldest(candidates: UInt) = VecInit((0 until n).map(i =>
     candidates(i) && !(older(i) & candidates).orR,
   )).asUInt
@@ -143,6 +157,9 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     sNoCtrl.orR,
     Mux(firstMem, sNoMem.orR, (sAny & ~first).orR),
   )
+
+  // Removal & Slot Update
+
   val advance =
     !io.hold && !io.flush.valid
   val remove =
@@ -160,6 +177,9 @@ class IssueQueue(implicit p: HamshotParameter) extends Module {
     }
   }
   valid := Mux(io.trap, 0.U, remaining | push.head._1 | push.last._1)
+
+  // Issue Outputs
+
   val tokens         = slots.map(_.token)
   val issue0Bits     = Mux1H(first, tokens)
   val issue1BitsCtrl = Mux1H(oNoCtrl, tokens)

@@ -55,6 +55,8 @@ class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
 class HamshotCore(implicit p: HamshotParameter) extends Module {
   val io = IO(new HamshotCoreIO)
 
+  // Module Instances
+
   val frontend   = Module(new Frontend)
   val robUnit    = Module(new Rob)
   val exu        = Module(new Exu)
@@ -64,6 +66,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val completion = Module(new CompletionUnit)
   val commit     = Module(new CommitUnit)
   val systemCtrl = Module(new SystemControl)
+
+  // Core Indices
 
   val head   = robUnit.io.head
   val tail   = robUnit.io.tail
@@ -75,7 +79,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   val headEntry = robUnit.io.retire(0)
   val eHead1    = robUnit.io.retire(1)
 
-  // --- completion and commit wiring ---
+  // Completion & Commit
   completion.io.exuComp       := exu.io.comp
   completion.io.exuBypassComp := exu.io.bypassComp
   completion.io.exuMulComp    := exu.io.mulComp
@@ -97,7 +101,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   commit.io.storeCommit := dataAccess.io.storeCommit
   commit.io.csrIrq      := systemCtrl.io.irq
 
-  // --- system control wiring ---
+  // System Control
   systemCtrl.io.hartId           := io.hartId
   systemCtrl.io.interrupts       := io.interrupts
   systemCtrl.io.headEntry        := headEntry
@@ -115,7 +119,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   systemCtrl.io.cacheMaint.ready := io.cacheMaint.ready
   robUnit.io.serialReadSel2      := systemCtrl.io.serialReadSel2
 
-  // --- redirect pipeline wiring ---
+  // Redirect Pipeline
   redirect.io.branchFlush     := exu.io.branchFlush
   redirect.io.trapRedirect    := systemCtrl.io.trapRedirect
   redirect.io.mretRedirect    := systemCtrl.io.mretRedirect
@@ -123,7 +127,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   redirect.io.fetchFlushReq   := frontend.io.l1Flush
   redirect.io.fetchFlushReady := io.ifetchFlushReady
 
-  // --- FRONTEND / MMU module wiring ---
+  // Frontend & MMU
   frontend.io.imem <> mmu.io.imem
   io.imem <> mmu.io.imemPhys
   io.ptw <> mmu.io.ptw
@@ -146,7 +150,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   frontend.io.bpuUpdate       := exu.io.bpuUpdate
   frontend.io.bhtUpdate       := commit.io.bhtUpdate
   frontend.io.bpuRecover      := redirect.io.bpuRecover
-  // --- EXU module wiring ---
+  // EXU
   exu.io.issue         := robUnit.io.issue
   exu.io.operands      := robUnit.io.operands
   exu.io.draining      := robUnit.io.draining
@@ -159,7 +163,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   exu.io.trapValid     := commit.io.trap.valid
   exu.io.robHead       := robUnit.io.head
   exu.io.lsuFeedback   := dataAccess.io.lsuFeedback
-  // --- ROB module wiring ---
+  // ROB
   robUnit.io.alloc(0).valid := frontend.io.disp1
   robUnit.io.alloc(1).valid := frontend.io.disp2
   robUnit.io.alloc(0).bits  := frontend.io.allocEntry0
@@ -173,7 +177,7 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   robUnit.io.branchFlush    := redirect.io.branchFlushQ
   robUnit.io.storeRetire    := dataAccess.io.storeCommit.retire
 
-  // --- data access unit wiring ---
+  // Data Access Unit
   dataAccess.io.dmem <> mmu.io.dmem
   dataAccess.io.alloc(0).valid := frontend.io.disp1
   dataAccess.io.alloc(0).bits  := frontend.io.allocEntry0
@@ -190,6 +194,8 @@ class HamshotCore(implicit p: HamshotParameter) extends Module {
   dataAccess.io.trapValid      := commit.io.trap.valid
   dataAccess.io.req            := exu.io.lsuReq
   dataAccess.io.fastReq        := exu.io.fastReq
+
+  // Simulation Monitor
 
   if (p.Sim) {
     val simMon = Module(new SimMonitor)

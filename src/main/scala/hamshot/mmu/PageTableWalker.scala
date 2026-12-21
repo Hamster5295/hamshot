@@ -29,6 +29,8 @@ class PageTableWalkerIO(implicit p: HamshotParameter) extends Bundle {
 class PageTableWalker(implicit p: HamshotParameter) extends Module {
   val io = IO(new PageTableWalkerIO)
 
+  // FSM & Request State
+
   private val sIdle      = 0.U(3.W)
   private val sReqRoot   = 1.U(3.W)
   private val sWaitRoot  = 2.U(3.W)
@@ -56,6 +58,8 @@ class PageTableWalker(implicit p: HamshotParameter) extends Module {
   private val savedSuper = RegInit(false.B)
 
   io.start.ready := state === sIdle
+
+  // Response & PTE Decode
 
   val isRootResp = state === sWaitRoot
   val isLeafResp = state === sWaitLeaf
@@ -115,6 +119,8 @@ class PageTableWalker(implicit p: HamshotParameter) extends Module {
   updatedFlags.g := pteG
   updatedFlags.d := pteD || isWrite
 
+  // Access & Fault Classification
+
   val liveBase  = !aborted && !io.sfence.valid && !io.walkAbort
   val liveData  = liveBase && !ownerFetch
   val liveFetch = liveBase && ownerFetch
@@ -146,6 +152,8 @@ class PageTableWalker(implicit p: HamshotParameter) extends Module {
   val fillPpn   = Mux(state === sWriteWait, savedPpn, ptePpn20)
   val fillSuper = Mux(state === sWriteWait, savedSuper, isRootResp)
 
+  // BIU & Result Wiring
+
   io.ptw.req.valid :=
     (state === sReqRoot) || (state === sReqLeaf) ||
       (state === sWriteReq)
@@ -172,6 +180,8 @@ class PageTableWalker(implicit p: HamshotParameter) extends Module {
   io.result.bits.isFetch        := ownerFetch
   io.result.bits.tag            := epoch
 
+  // Start & Abort
+
   when(state === sIdle) {
     aborted := false.B
     when(io.start.fire) {
@@ -193,6 +203,8 @@ class PageTableWalker(implicit p: HamshotParameter) extends Module {
       aborted := true.B
     }
   }
+
+  // FSM Transitions
 
   when(state === sReqRoot && io.ptw.req.ready) {
     state := sWaitRoot

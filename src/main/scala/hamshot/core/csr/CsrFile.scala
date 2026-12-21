@@ -6,6 +6,8 @@ import hamshot.HamshotParameter
 import hamshot.isa.Priv
 import hamshot.isa.TrapCause
 
+// CSR Addresses
+
 object CsrAddr {
   val Fflags        = "h001".U(12.W)
   val Frm           = "h002".U(12.W)
@@ -53,6 +55,8 @@ object CsrAddr {
   val Mimpid        = "hf13".U(12.W)
   val Mhartid       = "hf14".U(12.W)
 }
+
+// CSR Bundles
 
 class CsrWrite extends Bundle {
   val addr = UInt(12.W)
@@ -141,8 +145,12 @@ class CsrFileIO extends Bundle {
 class CsrFile(implicit p: HamshotParameter) extends Module {
   val io = IO(new CsrFileIO)
 
+  // Configuration
+
   val misaValue =
     if (p.ExtF) "h40141125".U(32.W) else "h40141105".U(32.W)
+
+  // Submodule Instances
 
   private val counter    = Module(new CsrCounterUnit)
   private val irqCtrl    = Module(new CsrInterruptController)
@@ -151,6 +159,8 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   val mcycle   = counter.io.mcycle
   val minstret = counter.io.minstret
   val timeReg  = counter.io.time
+
+  // Register State
 
   // Raw mstatus storage contains only writable state bits; SD is derived from
   // FS on read. Reset value matches RISC-V with U-mode implemented (MPP=U).
@@ -184,6 +194,8 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
 
   io.frm := frmReg
 
+  // Status Derivation
+
   val mstatusFS = mstatusReg(14, 13)
   val mstatusSD = mstatusFS === 3.U
   val mstatus   = mstatusReg |
@@ -191,6 +203,8 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   val sstatus = mstatus & "h800c6162".U
 
   val privS = privReg === Priv.S
+
+  // Submodule Wiring
 
   irqCtrl.io.interrupts := io.interrupts
   irqCtrl.io.ssip       := ssipReg
@@ -216,6 +230,8 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   io.mretPc             := trapRouter.io.mretPc
   io.sretPc             := trapRouter.io.sretPc
   val trapToS = trapRouter.io.trapToS
+
+  // CSR Read Decode
 
   val readData  = WireDefault(0.U(32.W))
   val readValid = WireDefault(false.B)
@@ -483,14 +499,20 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   io.readValid := readValid && addrPrivOk && !satpBlocked && counterAccessOk
   io.readWrite := readWrite && addrPrivOk && !satpBlocked && counterAccessOk
 
+  // Counter Writes
+
   counter.io.instRetire  := io.instRetire
   counter.io.writeAddr   := io.write.bits.addr
   counter.io.writeData   := io.write.bits.data
   counter.io.writeEnable :=
     io.write.valid && !io.trap.valid && !io.mret && !io.sret
 
+  // State Helpers
+
   def legalizeMpp(mpp: UInt): UInt =
     Mux(mpp === 3.U, 3.U, Mux(mpp === 1.U, 1.U, 0.U))
+
+  // Trap, Return & CSR Write
 
   when(io.trap.valid) {
     val old = mstatusReg
@@ -627,6 +649,8 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // FP Dirty & Flags
+
   when(!io.trap.valid && !io.mret && !io.sret && !io.write.valid &&
     io.fpDirty && mstatusFS =/= 0.U) {
     mstatusReg := (mstatusReg & "hffff9fff".U) | "h00006000".U
@@ -635,6 +659,8 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   when(io.fpFlags.valid) {
     fflagsReg := fflagsReg | io.fpFlags.bits
   }
+
+  // State Output
 
   io.state.mstatus  := mstatus
   io.state.misa     := misaValue

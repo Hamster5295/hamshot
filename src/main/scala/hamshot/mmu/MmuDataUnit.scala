@@ -32,6 +32,8 @@ class MmuDataUnitIO(implicit p: HamshotParameter) extends Bundle {
 class MmuDataUnit(implicit p: HamshotParameter) extends Module {
   val io = IO(new MmuDataUnitIO)
 
+  // CSR Context
+
   private val priv     = io.csr.priv
   private val sum      = io.csr.mstatus(18)
   private val mxr      = io.csr.mstatus(19)
@@ -40,6 +42,8 @@ class MmuDataUnit(implicit p: HamshotParameter) extends Module {
   private val dataPriv = Mux(mprv, mpp, priv)
   private val curAsid  = io.csr.satp(30, 22)
   private val rootPpn  = io.csr.satp(19, 0)
+
+  // State
 
   private val pendValid       = RegInit(false.B)
   private val pendWalkReq     = RegInit(false.B)
@@ -74,6 +78,8 @@ class MmuDataUnit(implicit p: HamshotParameter) extends Module {
   private val lookupSum       = RegInit(false.B)
   private val lookupMxr       = RegInit(false.B)
 
+  // Lookup & Permission
+
   private val needTranslate  = dataPriv =/= Priv.M && io.csr.satp(31)
   private val block          = pendValid || lookupValid
   private val pendCanForward = pendValid && pendForward
@@ -91,6 +97,8 @@ class MmuDataUnit(implicit p: HamshotParameter) extends Module {
     lookupWrite,
   )
   private val lookupNeedD = lookupWrite && !lookupTlb.flags.d
+
+  // Request Forwarding
 
   io.dmem.req.ready := !block &&
     (needTranslate || io.dmemPhys.req.ready)
@@ -118,6 +126,8 @@ class MmuDataUnit(implicit p: HamshotParameter) extends Module {
     Mux(pendCanForward, pendAtomicSrc, io.dmem.req.bits.atomicSrc)
   private val physReqFire = io.dmemPhys.req.valid && io.dmemPhys.req.ready
 
+  // Response & Outstanding Count
+
   io.dmem.resp.valid          := io.dmemPhys.resp.valid || pendFaultReady
   io.dmem.resp.bits.rdata     := io.dmemPhys.resp.bits.rdata
   io.dmem.resp.bits.fault     := io.dmemPhys.resp.bits.fault || pendFaultReady
@@ -132,6 +142,8 @@ class MmuDataUnit(implicit p: HamshotParameter) extends Module {
   outstanding     := outstandingNext
   outstandingZero := outstandingNext === 0.U
 
+  // Walker Interface
+
   io.walkReq.valid        := pendValid && pendWalkReq
   io.walkReq.bits.va      := pendVa
   io.walkReq.bits.priv    := pendPriv
@@ -142,6 +154,8 @@ class MmuDataUnit(implicit p: HamshotParameter) extends Module {
   io.walkReq.bits.asid    := curAsid
   io.walkReq.bits.rootPpn := rootPpn
   io.walkReq.bits.tag     := pendEpoch
+
+  // Sequential Updates
 
   when(pendCanForward && physReqFire) {
     pendValid   := false.B

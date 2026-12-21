@@ -46,6 +46,8 @@ class AtomicUnitIO(implicit p: HamshotParameter) extends Bundle {
 class AtomicUnit(implicit p: HamshotParameter) extends Module {
   val io = IO(new AtomicUnitIO)
 
+  // FSM & State
+
   private val sIdle = 0
   private val sReq  = 1
   private val sWait = 2
@@ -64,6 +66,8 @@ class AtomicUnit(implicit p: HamshotParameter) extends Module {
   private val resvAddr     = RegInit(0.U(30.W))
   private val storeRetireQ = RegNext(io.storeRetire, false.B)
   private val storeAddrQ   = RegNext(io.storeAddr(31, 2))
+
+  // Request Decode & Interface
 
   private val wordAddr  = Cat(addrReg(31, 2), 0.U(2.W))
   private val isAligned = io.req.bits.addr(1, 0) === 0.U
@@ -87,6 +91,8 @@ class AtomicUnit(implicit p: HamshotParameter) extends Module {
   io.resp.bits.exc    := excReg
   io.resp.bits.cause  := causeReg
   io.resp.bits.tval   := tvalReg
+
+  // FSM
 
   when(state(sIdle)) {
     when(io.req.valid && io.req.ready) {
@@ -162,6 +168,8 @@ class AtomicUnit(implicit p: HamshotParameter) extends Module {
   }.elsewhen(state(sResp)) {
     state := stateBit(sIdle)
   }
+
+  // Reservation Invalidation
 
   // Same-word stores that retire in program order invalidate the reservation.
   // Register the retire event so the LSU store-address path stays off the

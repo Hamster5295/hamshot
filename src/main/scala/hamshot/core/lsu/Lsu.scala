@@ -107,6 +107,8 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
 class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val io = IO(new LsuIO)
 
+  // State & Queues
+
   val sIdle      = 0.U(3.W)
   val sLoadReq   = 1.U(3.W)
   val sLoadRsp   = 2.U(3.W)
@@ -141,6 +143,8 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val sq = Module(new StoreQueue)
   LsuUtils.connectStoreQueue(sq, io)
 
+  // Address & Store Data
+
   val effAddr  = e0.effAddr
   val wordAddr = Cat(effAddr(31, 2), 0.U(2.W))
   // Loads and stores share lane selection; funct3(2) only controls extension.
@@ -156,6 +160,8 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   sq.io.wordAddr := wordAddr
   val fwdData = sq.io.fwdData
   val fwdMask = sq.io.fwdMask
+
+  // Request Classification
 
   // The EX-cycle fast load is replayed by the AGU stage only to provide its
   // store-forwarding snapshot to the response path, so suppress duplicate
@@ -192,6 +198,8 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
 
   sq.io.retire := storeRetire
 
+  // Store Commit
+
   // Register the match. This lets a queued load use the port on the first
   // cycle a store reaches the head and keeps ROB arbitration off the bus.
   val headStoreReady =
@@ -218,6 +226,8 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   val directLoadAddr =
     Mux(idleQueuedLoadReq, Cat(qHead.eff(31, 2), 0.U(2.W)), wordAddr)
 
+  // Load Queue
+
   // Every aligned load reserves a tail entry. Direct and store-forwarded
   // loads complete through the fast paths and mark the reserved entry skipped
   // one cycle later, keeping the push enables off the forwarding path.
@@ -239,6 +249,8 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   lq.io.pushEntry := lqPushEntry
   lq.io.pop       := lqPop
   lq.io.skipPush  := lqSkipPush
+
+  // Completion & Sync
 
   val comp = WireDefault(0.U.asTypeOf(new Completion))
   val sync = WireDefault(0.U.asTypeOf(new LsuSync))
@@ -282,6 +294,8 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
     }
   }
 
+  // Outputs
+
   io.comp       := comp
   io.sync       := sync
   io.bypassHit  := loadBypassStart
@@ -299,6 +313,8 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   io.storeFaultPage     := storeFault && io.dmem.resp.bits.pageFault
   io.loadFull           := lqFull
   io.idle               := memState === sIdle && lqEmpty && !lq.io.skipActive
+
+  // Data Port Request
 
   // The SQ head remains stable through request backpressure and response.
   val storeReq = storeCommitStart || memState === sStoReq
@@ -322,6 +338,8 @@ class Lsu(implicit p: HamshotParameter) extends LsuBase {
   io.dmem.req.bits.atomicSrc := 0.U
   io.dmem.resp.ready         := memState === sDrain ||
     memState === sLoadRsp || (memState === sStoRsp && !io.branchFlush.valid)
+
+  // Data Port FSM
 
   val nextMemState = WireDefault(memState)
   // Responses are untagged. A killed load, even one accepted on the trap

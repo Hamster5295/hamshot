@@ -84,6 +84,9 @@ class RobException extends Bundle {
 class Rob(implicit p: HamshotParameter) extends Module {
   val io = IO(new RobIO)
   import RobConfig._
+
+  // Submodules & State
+
   val rename = Module(new Rename)
   val iq     = Module(new IssueQueue)
   val prf    = Module(new PhysicalRegFile)
@@ -100,6 +103,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
   val undoTail   = Reg(UInt(IdxWidth.W))
   val undoCount  = RegInit(0.U(CountWidth.W))
   val recovering = undoCount.orR
+
+  // Exception Storage
+
   // Exception metadata is split by producer so each source owns one write
   // port and the cause/tval payload stays in distributed RAM. The tag table
   // records which source (if any) holds the exception for each ROB entry.
@@ -119,10 +125,15 @@ class Rob(implicit p: HamshotParameter) extends Module {
     new RobTable(new DispatchEntry, tail, io.alloc, io.alloc.map(_.bits))
   private val mapping =
     new RobTable(new RenameRecord, tail, io.alloc, rename.io.record.toSeq)
+
+  // Branch Flush Survivors
+
   val branchDist = io.branchFlush.bits.idx - head
   val survivors  = branchDist +& 1.U
   val branchTail = io.branchFlush.bits.idx + 1.U
   val allocCount = io.alloc(0).valid +& io.alloc(1).valid
+
+  // Submodule Wiring
 
   rename.io.alloc      := io.alloc
   rename.io.tail       := tail
@@ -148,6 +159,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
   io.count             := count
   io.archPc            := archPc
   io.serializeActive   := serial || recovering
+
+  // Operand Read
 
   // PRF addresses are registered in the execute tokens. CSR is serialized and
   // has a dedicated read port.
@@ -175,6 +188,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
       e.src3Val          := prf.io.readData(4)
     }
   }
+
+  // Completions & Wakeup
 
   // Fixed-latency instructions wake from the registered issue token; other
   // completions (CSR, DIV/FP, LSU and multiply results) wake from their
@@ -208,10 +223,16 @@ class Rob(implicit p: HamshotParameter) extends Module {
   iq.io.wake(5).valid := io.directWake.valid && io.directWake.bits.orR
   iq.io.wake(5).bits  := io.directWake.bits
   iq.io.wakeSerial    := io.wakeSerial
+
+  // Allocation
+
   val allocated = io.alloc.zipWithIndex.map { case (a, i) =>
     Mux(a.valid, UIntToOH(tail + i.U, Depth), 0.U)
   }.reduce(_ | _)
   done := (done | complete) & ~allocated
+
+  // Branch Targets
+
   // Predicted control completions carry the predicted next-PC in the payload
   // target, so they only update the direction bit. Direct completions (mret)
   // and mispredict patches write the target table and set the patched bit.
@@ -256,6 +277,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
   patched := (patched | directMask | flushOH) & ~allocated
   if (p.ExtF)
     when(io.comp(0).valid)(flags.get.write(io.comp(0).idx, io.comp(0).fflags))
+
+  // Exception Recording
 
   def exceptionInfo(cause: UInt, tval: UInt): RobException = {
     val info = Wire(new RobException)
@@ -304,6 +327,8 @@ class Rob(implicit p: HamshotParameter) extends Module {
     excTag(io.comp(3).idx) := excSrcComp3
   }
 
+  // Retirement & Undo
+
   for (i <- 0 until 2) {
     val idx          = head + i.U
     val data         = if (i == 0) first else payload.read(idx)
@@ -336,12 +361,17 @@ class Rob(implicit p: HamshotParameter) extends Module {
     rename.io.undo(i).bits  := mapping.read(undoTail - (i + 1).U)
   }
   val Seq(h, h1) = io.retire.toSeq
+
+  // Commit Control
+
   io.canCommit0 := h.valid && h.done && !h.exc && !io.trapRedirect.valid &&
     !io.branchFlush.valid && (!recovering || io.storeRetire) &&
     (h.info.opClass =/= OpClass.store || io.storeRetire)
   io.canCommit1 := io.canCommit0 && !recovering && h1.valid && h1.done &&
     !h1.exc && h1.info.opClass =/= OpClass.store
   io.commitCount := io.canCommit0 +& io.canCommit1
+
+  // Head/Tail Update
 
   def nextPc(e: RetireEntry, id: UInt) =
     Mux(
@@ -364,6 +394,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
     (io.canCommit1 && head + 1.U === serialId)) {
     serial := false.B
   }
+
+  // Rollback
+
   val undoStep = Mux(undoCount > 4.U, 4.U, undoCount)
   when(recovering) {
     undoCount := undoCount - undoStep
@@ -380,6 +413,9 @@ class Rob(implicit p: HamshotParameter) extends Module {
     when(io.trapRedirect.valid || (serialId - head) > branchDist)(serial :=
       false.B)
   }
+
+  // Simulation Shadow
+
   io.intRegs := 0.U.asTypeOf(io.intRegs)
   io.fpRegs  := 0.U.asTypeOf(io.fpRegs)
   if (p.Sim) {

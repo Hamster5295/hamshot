@@ -32,10 +32,14 @@ class MmuFetchUnitIO(implicit p: HamshotParameter) extends Bundle {
 class MmuFetchUnit(implicit p: HamshotParameter) extends Module {
   val io = IO(new MmuFetchUnitIO)
 
+  // CSR Context
+
   private val priv    = io.csr.priv
   private val privM   = priv === Priv.M
   private val curAsid = io.csr.satp(30, 22)
   private val rootPpn = io.csr.satp(19, 0)
+
+  // State
 
   private val pendValid       = RegInit(false.B)
   private val pendWalkReq     = RegInit(false.B)
@@ -53,6 +57,8 @@ class MmuFetchUnit(implicit p: HamshotParameter) extends Module {
   private val lookupValid = RegInit(false.B)
   private val lookupVa    = RegInit(0.U(32.W))
   private val lookupPriv  = RegInit(0.U(2.W))
+
+  // Lookup & Permission
 
   private val needTranslate  = !privM && io.csr.satp(31)
   private val block          = pendValid || lookupValid
@@ -73,6 +79,8 @@ class MmuFetchUnit(implicit p: HamshotParameter) extends Module {
     )
   private val lookupActive = lookupValid && !io.fetchFlush
 
+  // Request Forwarding
+
   io.imem.req.ready := !block &&
     (needTranslate || io.imemPhys.req.ready)
   private val lookupFire = io.imem.req.valid && !block && needTranslate
@@ -81,6 +89,8 @@ class MmuFetchUnit(implicit p: HamshotParameter) extends Module {
   io.imemPhys.req.bits.addr :=
     Mux(pendCanForward, pendPhys, io.imem.req.bits.addr)
   private val physReqFire = io.imemPhys.req.valid && io.imemPhys.req.ready
+
+  // Response & Outstanding Count
 
   io.imem.resp.valid          := io.imemPhys.resp.valid || pendFaultReady
   io.imem.resp.bits.inst      := io.imemPhys.resp.bits.inst
@@ -99,6 +109,8 @@ class MmuFetchUnit(implicit p: HamshotParameter) extends Module {
   outstanding     := outstandingNext
   outstandingZero := outstandingNext === 0.U
 
+  // Walker Interface
+
   io.walkReq.valid        := pendValid && pendWalkReq && !io.fetchFlush
   io.walkReq.bits.va      := pendVa
   io.walkReq.bits.priv    := pendPriv
@@ -109,6 +121,8 @@ class MmuFetchUnit(implicit p: HamshotParameter) extends Module {
   io.walkReq.bits.asid    := curAsid
   io.walkReq.bits.rootPpn := rootPpn
   io.walkReq.bits.tag     := pendEpoch
+
+  // Sequential Updates
 
   when(io.fetchFlush) {
     pendValid     := false.B

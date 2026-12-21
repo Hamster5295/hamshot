@@ -33,6 +33,8 @@ class DMemMeta(implicit p: HamshotParameter) extends Bundle {
 class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   val io = IO(new LsuIO)
 
+  // Metadata State
+
   private val metaDepth  = 4
   private val metaCountW = log2Ceil(metaDepth + 1)
 
@@ -44,10 +46,14 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   private val storeInFlight = RegInit(false.B)
   private val draining      = RegInit(false.B)
 
+  // Fast-Path Replay
+
   // Fast-path replay bookkeeping (EX-cycle request, AGU-cycle snapshot replay).
   private val fastReplayPending = RegInit(false.B)
 
   private val branchAge = io.branchFlush.bits.idx - io.head
+
+  // Queues & Request Decode
 
   private val lq = Module(new LoadQueue)
   lq.io.head              := io.head
@@ -124,6 +130,8 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   private val directLoadValid = loadNeedMemory && lqEmpty &&
     !draining
 
+  // Request Arbitration
+
   // Request arbitration: head-store write, oldest queued load, direct AGU
   // load, or EX-cycle fast load. Stores have priority to unblock retirement.
   private val selStore  = storeCommitStart
@@ -152,6 +160,8 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   io.dmem.req.bits.atomic    := false.B
   io.dmem.req.bits.atomicOp  := 0.U
   io.dmem.req.bits.atomicSrc := 0.U
+
+  // Metadata FIFO
 
   private val reqFire  = issueValid && io.dmem.req.fire
   private val metaPush = reqFire
@@ -208,6 +218,8 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   )
   pushMeta.killed := false.B
 
+  // Load Queue
+
   // Load queue push/pop.
   private val lqPush = loadNeedMemory && !(selDirect && reqFire) &&
     !io.trapValid
@@ -223,6 +235,8 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   lq.io.push      := lqPush
   lq.io.pushEntry := lqPushEntry
   lq.io.pop       := lqPop
+
+  // Response Assembly
 
   // Response metadata and completion assembly.
   private val headMeta    = meta(0)
@@ -247,6 +261,8 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
     )
   private val respLoaded =
     LsuUtils.extractLoad(respMerged, headMeta.eff, headMeta.funct3)
+
+  // Completion
 
   private val comp = WireDefault(0.U.asTypeOf(new Completion))
   private val sync = WireDefault(0.U.asTypeOf(new LsuSync))
@@ -311,6 +327,8 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
 
   fastReplayPending := (selFast && reqFire) && !io.trapValid
 
+  // Metadata FIFO Update
+
   // Shift-register metadata FIFO with the head entry at index 0. Keeping the
   // head fixed avoids an 8:1 mux on the completion-valid path into the ROB.
   private val metaNext  = Wire(Vec(metaDepth, new DMemMeta))
@@ -335,6 +353,8 @@ class LsuPipelined(implicit p: HamshotParameter) extends LsuBase {
   }
   meta      := metaNext
   metaCount := metaCount + metaPush.asUInt - metaPop.asUInt
+
+  // Sequential Updates
 
   when(selStore && reqFire) {
     storeInFlight := true.B
