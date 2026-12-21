@@ -138,7 +138,7 @@ object PmaRegion {
   )
 }
 
-case class HamshotParameter(
+case class HamshotParameters(
     val Sim:         Boolean = false,
     val Fpga:        Boolean = false,
     val HartId:      Int = 0,

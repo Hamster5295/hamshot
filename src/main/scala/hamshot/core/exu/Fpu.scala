@@ -2,7 +2,7 @@ package hamshot.core.exu
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.isa.FpOp
 import harith.fp._
 
@@ -36,7 +36,7 @@ class FpuIO extends Bundle {
   * ([[FpAlu]]) to avoid the rounding limitations of the generic harith add/FMA
   * wrappers. The response holds result and the five IEEE exception flags.
   */
-class Fpu(implicit p: HamshotParameter) extends Module {
+class Fpu(implicit p: HamshotParameters) extends Module {
   val io = IO(new FpuIO)
 
   // Submodules & Parameters

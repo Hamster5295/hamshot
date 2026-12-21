@@ -2,7 +2,7 @@ package hamshot.core.csr
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.isa.Priv
 import hamshot.isa.TrapCause
 
@@ -142,7 +142,7 @@ class CsrFileIO extends Bundle {
   * `mideleg`. Counter CSRs increment every cycle/retirement and are not
   * timing-comparable with an external reference model.
   */
-class CsrFile(implicit p: HamshotParameter) extends Module {
+class CsrFile(implicit p: HamshotParameters) extends Module {
   val io = IO(new CsrFileIO)
 
   // Configuration

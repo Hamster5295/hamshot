@@ -2,7 +2,7 @@ package hamshot.core.ctrl
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.core.CommitEffects
 import hamshot.core.frontend.branch.BpuBhtUpdate
 import hamshot.core.lsu.StoreCommitStatus
@@ -23,7 +23,7 @@ class TrapReport extends Bundle {
   val inst      = UInt(32.W)
 }
 
-class CommitUnitIO(implicit p: HamshotParameter) extends Bundle {
+class CommitUnitIO(implicit p: HamshotParameters) extends Bundle {
   val headEntry   = Input(new RetireEntry)
   val eHead1      = Input(new RetireEntry)
   val canCommit0  = Input(Bool())
@@ -40,7 +40,7 @@ class CommitUnitIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /** Trap arbitration and commit-time architectural side effects. */
-class CommitUnit(implicit p: HamshotParameter) extends Module {
+class CommitUnit(implicit p: HamshotParameters) extends Module {
   val io = IO(new CommitUnitIO)
 
   private val head           = io.headEntry

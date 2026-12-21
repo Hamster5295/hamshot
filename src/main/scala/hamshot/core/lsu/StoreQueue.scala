@@ -2,7 +2,7 @@ package hamshot.core.lsu
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.core.rob.HeadStoreView
 import hamshot.core.rob.RobConfig
 
@@ -39,7 +39,7 @@ class StoreQueueIO extends Bundle {
 /** Packed in dispatch order. Only a successful head response removes a store;
   * redirects truncate a suffix and traps discard all reservations.
   */
-class StoreQueue(implicit p: HamshotParameter) extends Module {
+class StoreQueue(implicit p: HamshotParameters) extends Module {
   val io = IO(new StoreQueueIO)
 
   val depth   = 4

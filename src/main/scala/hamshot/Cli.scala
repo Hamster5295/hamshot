@@ -46,9 +46,9 @@ object Cli extends App {
     val path = Path(cli.config.getOrElse(""), os.pwd)
     if (!os.exists(path)) {
       println(s"> Config '${path}' not found, using default Parameters")
-      HamshotParameter()
+      HamshotParameters()
     } else {
-      val result = toml.Toml.parseAs[HamshotParameter](os.read(path))
+      val result = toml.Toml.parseAs[HamshotParameters](os.read(path))
       result match {
         case Right(param) => param
         case Left(e)      => {
@@ -59,7 +59,7 @@ object Cli extends App {
     }
   } else {
     println("> Config not provided, using default Parameters")
-    HamshotParameter()
+    HamshotParameters()
   }
 
   println()

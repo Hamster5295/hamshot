@@ -3,7 +3,7 @@ package hamshot.core.ctrl
 import chisel3._
 import chisel3.util._
 import hamshot.CommitTrace
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.SimPort
 import hamshot.cache.CacheStats
 import hamshot.core.BranchFlushPayload
@@ -12,7 +12,7 @@ import hamshot.core.lsu.StoreCommitStatus
 import hamshot.core.rob.RetireEntry
 import hamshot.isa.OpClass
 
-class SimMonitorIO(implicit p: HamshotParameter) extends Bundle {
+class SimMonitorIO(implicit p: HamshotParameters) extends Bundle {
   val sim = Output(new SimPort)
 
   val trap = Input(new TrapReport)
@@ -54,7 +54,7 @@ class SimMonitorIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /** Simulation-only commit trace and performance-monitor output. */
-class SimMonitor(implicit p: HamshotParameter) extends Module {
+class SimMonitor(implicit p: HamshotParameters) extends Module {
   val io = IO(new SimMonitorIO)
 
   private val head = io.headEntry

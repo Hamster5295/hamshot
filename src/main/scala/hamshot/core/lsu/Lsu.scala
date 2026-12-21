@@ -3,7 +3,7 @@ package hamshot.core.lsu
 import chisel3._
 import chisel3.util._
 import hamshot.DataPort
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.core.BranchFlushPayload
 import hamshot.core.rob.Completion
 import hamshot.core.rob.HeadStoreView
@@ -19,7 +19,7 @@ class LsuSync extends Bundle {
 }
 
 /** Registered address-generation snapshot handed from EX to the LSU. */
-class LsuReq(implicit p: HamshotParameter) extends Bundle {
+class LsuReq(implicit p: HamshotParameters) extends Bundle {
   val effAddr      = UInt(32.W)
   val storeDataRaw = UInt(32.W)
   val funct3       = UInt(3.W)
@@ -28,7 +28,7 @@ class LsuReq(implicit p: HamshotParameter) extends Bundle {
   val pd           = UInt(p.PhysWidth.W)
 }
 
-class LsuIssueReq(implicit p: HamshotParameter) extends Bundle {
+class LsuIssueReq(implicit p: HamshotParameters) extends Bundle {
   val idx   = UInt(RobConfig.IdxWidth.W)
   val entry = new LsuReq
 }
@@ -56,7 +56,7 @@ class StoreCommitStatus extends Bundle {
   val headStore = new HeadStoreView
 }
 
-class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
+class LoadQueueEntry(implicit p: HamshotParameters) extends Bundle {
   val idx     = UInt(RobConfig.IdxWidth.W)
   val eff     = UInt(32.W)
   val fwdData = UInt(32.W)
@@ -65,7 +65,7 @@ class LoadQueueEntry(implicit p: HamshotParameter) extends Bundle {
   val pd      = UInt(p.PhysWidth.W)
 }
 
-class LsuIO(implicit p: HamshotParameter) extends Bundle {
+class LsuIO(implicit p: HamshotParameters) extends Bundle {
   val dmem = new DataPort
 
   // Accepted store lanes reserve ROB tags tail and tail+1 respectively.
@@ -104,7 +104,7 @@ class LsuIO(implicit p: HamshotParameter) extends Bundle {
   * store queue and forwarding, data-port state machine and load response
   * assembly. It returns a single slot completion for memory operations.
   */
-class Lsu(implicit p: HamshotParameter) extends LsuBase {
+class Lsu(implicit p: HamshotParameters) extends LsuBase {
   val io = IO(new LsuIO)
 
   // State & Queues

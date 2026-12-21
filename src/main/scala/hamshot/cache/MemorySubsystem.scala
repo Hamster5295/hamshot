@@ -8,12 +8,12 @@ import hamshot.DataResp
 import hamshot.FetchPort
 import hamshot.FetchReq
 import hamshot.FetchResp
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.biu.Biu
 import hamshot.biu.BiuClient
 import hamshot.biu.BiuUtils
 
-class MemorySubsystemIO(implicit p: HamshotParameter) extends Bundle {
+class MemorySubsystemIO(implicit p: HamshotParameters) extends Bundle {
   val imem             = Flipped(new FetchPort)
   val dmem             = Flipped(new DataPort)
   val ptw              = Flipped(new DataPort)
@@ -36,7 +36,7 @@ class MemorySubsystemIO(implicit p: HamshotParameter) extends Bundle {
   * constant-folded to the uncached path, keeping the cacheless build free of
   * cache storage, pipeline registers, statistics and maintenance work.
   */
-class MemorySubsystem(implicit p: HamshotParameter) extends Module {
+class MemorySubsystem(implicit p: HamshotParameters) extends Module {
   val io = IO(new MemorySubsystemIO)
 
   // Submodules & Parameters

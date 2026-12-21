@@ -138,7 +138,7 @@ class SimStats extends Bundle {
 }
 
 /**
-  * Simulation-only observation port. Present only when `HamshotParameter.Sim`
+  * Simulation-only observation port. Present only when `HamshotParameters.Sim`
   * is enabled. `trace` is combinational from the current-cycle commit decision,
   * `state` is registered architectural state, and `stats` are single-cycle
   * event pulses for the current cycle.

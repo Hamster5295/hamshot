@@ -2,7 +2,7 @@ package hamshot.biu
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 
 /** External port of the normalized internal Decoupled memory interface. */
 class SimpleBiuBusIO extends Bundle {
@@ -16,7 +16,7 @@ class SimpleBiuIO extends BiuBaseIO {
 }
 
 /** BIU that directly exposes the internal Decoupled transaction interface. */
-class SimpleBiu(implicit p: HamshotParameter) extends Biu {
+class SimpleBiu(implicit p: HamshotParameters) extends Biu {
   override protected def makeIo(): BiuBaseIO = new SimpleBiuIO
   private val sio = io.asInstanceOf[SimpleBiuIO]
 

@@ -3,10 +3,10 @@ package hamshot.mmu
 import chisel3._
 import chisel3.util._
 import hamshot.DataPort
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.core.SfenceEvent
 
-class PageTableWalkerIO(implicit p: HamshotParameter) extends Bundle {
+class PageTableWalkerIO(implicit p: HamshotParameters) extends Bundle {
   val start = Flipped(Decoupled(new PtwRequest))
   val ptw   = new DataPort
 
@@ -26,7 +26,7 @@ class PageTableWalkerIO(implicit p: HamshotParameter) extends Bundle {
   * suppress live results and fills while allowing the outstanding PTW response
   * to drain.
   */
-class PageTableWalker(implicit p: HamshotParameter) extends Module {
+class PageTableWalker(implicit p: HamshotParameters) extends Module {
   val io = IO(new PageTableWalkerIO)
 
   // FSM & Request State

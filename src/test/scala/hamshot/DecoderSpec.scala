@@ -7,7 +7,7 @@ import hamshot.isa._
 import org.scalatest.freespec.AnyFreeSpec
 import org.scalatest.matchers.must.Matchers
 
-class DecoderSpecHarness(implicit p: HamshotParameter) extends Module {
+class DecoderSpecHarness(implicit p: HamshotParameters) extends Module {
   val io = IO(new Bundle {
     val inst = Input(UInt(32.W))
     val info = Output(UInt(new DecodeInfo().getWidth.W))
@@ -63,7 +63,7 @@ class DecoderSpec extends AnyFreeSpec with Matchers with ChiselSim {
 
   private def decode(inst: BigInt, extF: Boolean = false): BigInt = {
     var result = BigInt(0)
-    simulate(new DecoderSpecHarness()(HamshotParameter(ExtF = extF))) { dut =>
+    simulate(new DecoderSpecHarness()(HamshotParameters(ExtF = extF))) { dut =>
       dut.io.inst.poke(inst.U(32.W))
       dut.clock.step(1)
       result = dut.io.info.peek().litValue
@@ -76,7 +76,7 @@ class DecoderSpec extends AnyFreeSpec with Matchers with ChiselSim {
       extF: Boolean = false,
   ): Seq[BigInt] = {
     var results = Seq.empty[BigInt]
-    simulate(new DecoderSpecHarness()(HamshotParameter(ExtF = extF))) { dut =>
+    simulate(new DecoderSpecHarness()(HamshotParameters(ExtF = extF))) { dut =>
       results = insts.map { inst =>
         dut.io.inst.poke(inst.U(32.W))
         dut.clock.step(1)

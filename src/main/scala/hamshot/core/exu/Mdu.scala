@@ -2,19 +2,19 @@ package hamshot.core.exu
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 
-class MduReq(implicit p: HamshotParameter) extends Bundle {
+class MduReq(implicit p: HamshotParameters) extends Bundle {
   val op = UInt(3.W)
   val a  = UInt(p.XLEN.W)
   val b  = UInt(p.XLEN.W)
 }
 
-class MduResp(implicit p: HamshotParameter) extends Bundle {
+class MduResp(implicit p: HamshotParameters) extends Bundle {
   val result = UInt(p.XLEN.W)
 }
 
-class MduIO(implicit p: HamshotParameter) extends Bundle {
+class MduIO(implicit p: HamshotParameters) extends Bundle {
   val flush = Input(Bool())
   val req   = Flipped(Decoupled(new MduReq))
   val resp  = Decoupled(new MduResp)
@@ -29,7 +29,7 @@ class MduIO(implicit p: HamshotParameter) extends Bundle {
   * until `resp.ready` is asserted, and no new request is accepted while a
   * response is pending.
   */
-class Mdu(implicit p: HamshotParameter) extends Module {
+class Mdu(implicit p: HamshotParameters) extends Module {
   val io = IO(new MduIO)
 
   private val xlen = p.XLEN

@@ -2,7 +2,7 @@ package hamshot.cache
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 
 class PmaIO extends Bundle {
   val iAddr      = Input(UInt(32.W))
@@ -21,10 +21,10 @@ class PmaIO extends Bundle {
 
 /**
   * Static physical-memory-attribute lookup. Regions come from
-  * HamshotParameter.Pma and are decoded combinationally; unmatched addresses
+  * HamshotParameters.Pma and are decoded combinationally; unmatched addresses
   * always fault.
   */
-class Pma(implicit p: HamshotParameter) extends Module {
+class Pma(implicit p: HamshotParameters) extends Module {
   val io = IO(new PmaIO)
 
   private def matches(addr: UInt): Vec[Bool] =

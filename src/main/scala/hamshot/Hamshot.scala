@@ -10,10 +10,10 @@ import hamshot.core.csr.InterruptInputs
   * Chip-level top: HamshotCore + PMA/L1 caches + selected BIU.
   *
   * The external memory interface is selected at elaboration time by
-  * HamshotParameter.BiuKind. The default "simple" variant exposes the
+  * HamshotParameters.BiuKind. The default "simple" variant exposes the
   * normalized Decoupled BIU interface; "axi" exposes an AXI4 master.
   */
-class HamshotIO(implicit p: HamshotParameter) extends Bundle {
+class HamshotIO(implicit p: HamshotParameters) extends Bundle {
   val interrupts = Input(new InterruptInputs)
   val sim        = if (p.Sim) Some(Output(new SimPort)) else None
   val biu        =
@@ -22,7 +22,7 @@ class HamshotIO(implicit p: HamshotParameter) extends Bundle {
     if (p.BiuKind == "axi") Some(new AxiMasterIO) else None
 }
 
-class Hamshot(implicit p: HamshotParameter) extends Module {
+class Hamshot(implicit p: HamshotParameters) extends Module {
   val io = IO(new HamshotIO)
 
   val core = Module(new HamshotCore)

@@ -3,7 +3,7 @@ package hamshot.core.frontend
 import chisel3._
 import chisel3.util._
 import hamshot.FetchPort
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.core.BranchFlushPayload
 import hamshot.core.FrontendCsrView
 import hamshot.core.PcRedirect
@@ -19,7 +19,7 @@ import hamshot.utils.CoreUtils.pcPlus2
 import hamshot.utils.CoreUtils.pcPlus4
 import hamshot.utils.CoreUtils.usesFpState
 
-class FrontendIO(implicit p: HamshotParameter) extends Bundle {
+class FrontendIO(implicit p: HamshotParameters) extends Bundle {
   val imem = new FetchPort
 
   val issueSpace      = Input(UInt(2.W))
@@ -50,7 +50,7 @@ class FrontendIO(implicit p: HamshotParameter) extends Bundle {
   val l1FlushReady    = Input(Bool())
 }
 
-class FrontendSlot(implicit p: HamshotParameter) extends Bundle {
+class FrontendSlot(implicit p: HamshotParameters) extends Bundle {
   val valid = Bool()
   val fetch = new FetchInst
 }
@@ -62,7 +62,7 @@ class FrontendSlot(implicit p: HamshotParameter) extends Bundle {
   * Two elastic slots feed rename. Credit checks use registered queue occupancy;
   * slot 1 can only dispatch with slot 0 and consumes the remaining credits.
   */
-class Frontend(implicit p: HamshotParameter) extends Module {
+class Frontend(implicit p: HamshotParameters) extends Module {
   val io = IO(new FrontendIO)
 
   // Submodules & Wiring

@@ -18,7 +18,7 @@ import hamshot.core.csr.InterruptInputs
   * CLINT/PLIC/UART live outside this module on the external bus, with their
   * accesses routed through the uncached paths.
   */
-class HamshotDualIO(implicit p: HamshotParameter) extends Bundle {
+class HamshotDualIO(implicit p: HamshotParameters) extends Bundle {
   val interrupts = Input(Vec(2, new InterruptInputs))
   val sim        = if (p.Sim) Some(Output(Vec(2, new SimPort))) else None
   val biu        =
@@ -27,7 +27,7 @@ class HamshotDualIO(implicit p: HamshotParameter) extends Bundle {
     if (p.BiuKind == "axi") Some(new AxiMasterIO) else None
 }
 
-class HamshotDual(implicit p: HamshotParameter) extends Module {
+class HamshotDual(implicit p: HamshotParameters) extends Module {
   val io = IO(new HamshotDualIO)
 
   require(

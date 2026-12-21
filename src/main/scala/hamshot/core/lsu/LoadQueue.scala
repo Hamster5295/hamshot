@@ -2,10 +2,10 @@ package hamshot.core.lsu
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.core.rob.RobConfig
 
-class LoadQueueIO(implicit p: HamshotParameter) extends Bundle {
+class LoadQueueIO(implicit p: HamshotParameters) extends Bundle {
   // ROB head index used to compute load age against a branch redirect.
   val head        = Input(UInt(RobConfig.IdxWidth.W))
   val branchFlush = Flipped(Valid(UInt(RobConfig.IdxWidth.W)))
@@ -32,7 +32,7 @@ class LoadQueueIO(implicit p: HamshotParameter) extends Bundle {
   * Branch flushes mark younger live entries killed without compacting; a trap
   * discards all reservations. Killed heads are dropped as they surface.
   */
-class LoadQueue(implicit p: HamshotParameter) extends Module {
+class LoadQueue(implicit p: HamshotParameters) extends Module {
   val io = IO(new LoadQueueIO)
 
   private val depth  = 8

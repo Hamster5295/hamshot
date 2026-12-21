@@ -2,7 +2,7 @@ package hamshot.core.ctrl
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.cache.CacheMaintenanceReq
 import hamshot.core.CommitEffects
 import hamshot.core.FrontendCsrView
@@ -21,7 +21,7 @@ import hamshot.isa.Priv
 import hamshot.isa.SystemOp
 import hamshot.isa.TrapCause
 
-class SystemControlIO(implicit p: HamshotParameter) extends Bundle {
+class SystemControlIO(implicit p: HamshotParameters) extends Bundle {
   val hartId     = Input(UInt(32.W))
   val interrupts = Input(new InterruptInputs)
 
@@ -60,7 +60,7 @@ class SystemControlIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /** CSR file, serialized SYSTEM/CSR execution and cache-maintenance control. */
-class SystemControl(implicit p: HamshotParameter) extends Module {
+class SystemControl(implicit p: HamshotParameters) extends Module {
   val io = IO(new SystemControlIO)
 
   // CSR & Maintenance Modules

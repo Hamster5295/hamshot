@@ -2,7 +2,7 @@ package hamshot.core.frontend
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.isa._
 import hamshot.isa.Insts._
 
@@ -26,13 +26,13 @@ case class InstInfo(
     writeFpRd: Boolean = false,
 )
 
-class DecoderIO(implicit p: HamshotParameter) extends Bundle {
+class DecoderIO(implicit p: HamshotParameters) extends Bundle {
   val inst = Input(UInt(32.W))
   val info = Output(new DecodeInfo)
 }
 
 /** Combinational instruction decoder; `info` is valid in the same cycle as `inst`. */
-class Decoder(implicit p: HamshotParameter) extends Module {
+class Decoder(implicit p: HamshotParameters) extends Module {
   val io = IO(new DecoderIO)
 
   // Instruction Fields

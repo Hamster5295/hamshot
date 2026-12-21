@@ -3,11 +3,11 @@ package hamshot.mmu
 import chisel3._
 import chisel3.util._
 import hamshot.FetchPort
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.core.MmuCsrContext
 import hamshot.isa.Priv
 
-class MmuFetchUnitIO(implicit p: HamshotParameter) extends Bundle {
+class MmuFetchUnitIO(implicit p: HamshotParameters) extends Bundle {
   val imem     = Flipped(new FetchPort)
   val imemPhys = new FetchPort
 
@@ -29,7 +29,7 @@ class MmuFetchUnitIO(implicit p: HamshotParameter) extends Bundle {
   * directly to the physical fetch port. Fault responses wait until all older
   * physical fetch responses have drained to preserve response ordering.
   */
-class MmuFetchUnit(implicit p: HamshotParameter) extends Module {
+class MmuFetchUnit(implicit p: HamshotParameters) extends Module {
   val io = IO(new MmuFetchUnitIO)
 
   // CSR Context

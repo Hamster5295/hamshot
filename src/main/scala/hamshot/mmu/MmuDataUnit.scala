@@ -3,12 +3,12 @@ package hamshot.mmu
 import chisel3._
 import chisel3.util._
 import hamshot.DataPort
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.core.MmuCsrContext
 import hamshot.isa.AtomicOp
 import hamshot.isa.Priv
 
-class MmuDataUnitIO(implicit p: HamshotParameter) extends Bundle {
+class MmuDataUnitIO(implicit p: HamshotParameters) extends Bundle {
   val dmem     = Flipped(new DataPort)
   val dmemPhys = new DataPort
 
@@ -29,7 +29,7 @@ class MmuDataUnitIO(implicit p: HamshotParameter) extends Bundle {
   * a hit with D clear requests a page-table walk to update the PTE. Fault
   * responses wait for all older physical data responses to drain.
   */
-class MmuDataUnit(implicit p: HamshotParameter) extends Module {
+class MmuDataUnit(implicit p: HamshotParameters) extends Module {
   val io = IO(new MmuDataUnitIO)
 
   // CSR Context

@@ -2,7 +2,7 @@ package hamshot.cache
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.biu.BiuClient
 import hamshot.biu.BiuRequest
 import hamshot.biu.BiuResponse
@@ -30,13 +30,13 @@ import hamshot.utils.CoreUtils.mergeBytes
   *   L1 line requests, forward the lower-level response stream directly to the
   *   requester instead of buffering and replaying the whole line.
   */
-class L2CacheIO(implicit p: HamshotParameter) extends Bundle {
+class L2CacheIO(implicit p: HamshotParameters) extends Bundle {
   val clients = Vec(6, Flipped(new BiuClient))
   val snoop   = Vec(4, Decoupled(new CacheSnoopReq))
   val biu     = new BiuClient
 }
 
-class L2Cache(implicit p: HamshotParameter) extends Module {
+class L2Cache(implicit p: HamshotParameters) extends Module {
   val io = IO(new L2CacheIO)
 
   private val arbiter   = Module(new L2ClientArbiter)

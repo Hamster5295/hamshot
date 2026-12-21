@@ -3,7 +3,7 @@ package hamshot.core.rob
 import chisel3._
 import chisel3.util._
 import chisel3.util.log2Ceil
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.isa.DecodeInfo
 
 object RobConfig {
@@ -14,7 +14,7 @@ object RobConfig {
 }
 
 /** Single-cycle completion. Only taken control transfers supply a next PC. */
-class Completion(implicit p: HamshotParameter) extends Bundle {
+class Completion(implicit p: HamshotParameters) extends Bundle {
   val valid      = Bool()
   val idx        = UInt(RobConfig.IdxWidth.W)
   val pd         = UInt(p.PhysWidth.W)
@@ -29,7 +29,7 @@ class Completion(implicit p: HamshotParameter) extends Bundle {
 }
 
 /** Decoded payload written once at dispatch. Data operands live only in the PRF. */
-class DispatchEntry(implicit p: HamshotParameter) extends Bundle {
+class DispatchEntry(implicit p: HamshotParameters) extends Bundle {
   val pc   = UInt(32.W)
   val inst = UInt(32.W)
   val len  = UInt(3.W)
@@ -46,14 +46,14 @@ class DispatchEntry(implicit p: HamshotParameter) extends Bundle {
   val predRasPtr   = UInt(p.Branch.RetAddrStack.PtrWidth.W)
 }
 
-class RenameRecord(implicit p: HamshotParameter) extends Bundle {
+class RenameRecord(implicit p: HamshotParameters) extends Bundle {
   val rd  = UInt(p.ArchWidth.W)
   val pd  = UInt(p.PhysWidth.W)
   val old = UInt(p.PhysWidth.W)
 }
 
 /** Physical source addresses follow the selected instruction into execute. */
-class IssueToken(implicit p: HamshotParameter) extends Bundle {
+class IssueToken(implicit p: HamshotParameters) extends Bundle {
   val idx   = UInt(RobConfig.IdxWidth.W)
   val pd    = UInt(p.PhysWidth.W)
   val src   = Vec(if (p.ExtF) 3 else 2, UInt(p.PhysWidth.W))
@@ -64,7 +64,7 @@ class IssueToken(implicit p: HamshotParameter) extends Bundle {
   val fp    = Bool()
 }
 
-class RetireEntry(implicit p: HamshotParameter) extends DispatchEntry {
+class RetireEntry(implicit p: HamshotParameters) extends DispatchEntry {
   val valid  = Bool()
   val done   = Bool()
   val result = UInt(32.W)
@@ -72,7 +72,7 @@ class RetireEntry(implicit p: HamshotParameter) extends DispatchEntry {
   val fflags = UInt(5.W)
 }
 
-class ExecuteEntry(implicit p: HamshotParameter) extends DispatchEntry {
+class ExecuteEntry(implicit p: HamshotParameters) extends DispatchEntry {
   val src1Val = UInt(32.W)
   val src2Val = UInt(32.W)
   val src3Val = UInt(32.W)

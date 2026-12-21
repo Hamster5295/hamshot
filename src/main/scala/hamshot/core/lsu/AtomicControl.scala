@@ -3,13 +3,13 @@ package hamshot.core.lsu
 import chisel3._
 import chisel3.util._
 import hamshot.DataPort
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.core.rob.Completion
 import hamshot.core.rob.RetireEntry
 import hamshot.core.rob.RobConfig
 import hamshot.isa.OpClass
 
-class AtomicControlIO(implicit p: HamshotParameter) extends Bundle {
+class AtomicControlIO(implicit p: HamshotParameters) extends Bundle {
   val headEntry    = Input(new RetireEntry)
   val serialAtHead = Input(Bool())
   val head         = Input(UInt(RobConfig.IdxWidth.W))
@@ -28,7 +28,7 @@ class AtomicControlIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /** Serializes ROB-head atomic instructions and wraps the AtomicUnit engine. */
-class AtomicControl(implicit p: HamshotParameter) extends Module {
+class AtomicControl(implicit p: HamshotParameters) extends Module {
   val io = IO(new AtomicControlIO)
 
   private val sIdle = 0.U(2.W)

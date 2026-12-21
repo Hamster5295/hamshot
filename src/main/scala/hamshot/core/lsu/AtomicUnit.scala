@@ -3,7 +3,7 @@ package hamshot.core.lsu
 import chisel3._
 import chisel3.util._
 import hamshot.DataPort
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.isa.AtomicOp
 import hamshot.isa.TrapCause
 
@@ -20,7 +20,7 @@ class AtomicResp extends Bundle {
   val tval   = UInt(32.W)
 }
 
-class AtomicUnitIO(implicit p: HamshotParameter) extends Bundle {
+class AtomicUnitIO(implicit p: HamshotParameters) extends Bundle {
   val req  = Flipped(Decoupled(new AtomicReq))
   val resp = Valid(new AtomicResp)
   val dmem = new DataPort
@@ -43,7 +43,7 @@ class AtomicUnitIO(implicit p: HamshotParameter) extends Bundle {
   * The reservation is word-addressed and lives here; it is invalidated by
   * LR overwrite, SC, AMO, same-word retiring stores, mispredicts and traps.
   */
-class AtomicUnit(implicit p: HamshotParameter) extends Module {
+class AtomicUnit(implicit p: HamshotParameters) extends Module {
   val io = IO(new AtomicUnitIO)
 
   // FSM & State

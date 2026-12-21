@@ -2,9 +2,9 @@ package hamshot.core.frontend.branch
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 
-class TargetBufferEntry(implicit p: HamshotParameter) extends Bundle {
+class TargetBufferEntry(implicit p: HamshotParameters) extends Bundle {
   val tag      = UInt(p.Branch.TargetBuf.TagWidth.W)
   val target   = UInt(32.W)
   val isCond   = Bool()
@@ -13,7 +13,7 @@ class TargetBufferEntry(implicit p: HamshotParameter) extends Bundle {
   val isReturn = Bool()
 }
 
-class TargetBufferIO(implicit p: HamshotParameter) extends Bundle {
+class TargetBufferIO(implicit p: HamshotParameters) extends Bundle {
   val query  = Input(Vec(3, new BpuQuery))
   val hit    = Output(Vec(3, Bool()))
   val entry  = Output(Vec(3, new TargetBufferEntry))
@@ -21,7 +21,7 @@ class TargetBufferIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /** Branch target buffer with combinational queries and delayed updates. */
-class TargetBuffer(implicit p: HamshotParameter) extends Module {
+class TargetBuffer(implicit p: HamshotParameters) extends Module {
   val io = IO(new TargetBufferIO)
 
   private val param   = p.Branch.TargetBuf

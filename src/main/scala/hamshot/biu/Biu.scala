@@ -2,7 +2,7 @@ package hamshot.biu
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 
 /**
   * One normalized BIU transaction.
@@ -73,7 +73,7 @@ private class BiuArbRequest extends Bundle {
   * define any external bus IO; SimpleBiu and AxiBiu extend it and add their
   * own bus-facing ports.
   */
-abstract class Biu(implicit p: HamshotParameter) extends Module {
+abstract class Biu(implicit p: HamshotParameters) extends Module {
   protected def makeIo(): BiuBaseIO = new BiuBaseIO
   val io = IO(makeIo())
 

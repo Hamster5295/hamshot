@@ -2,10 +2,10 @@ package hamshot.core.rob
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.isa.OpClass
 
-class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
+class IssueQueueIO(implicit p: HamshotParameters) extends Bundle {
   val alloc   = Input(Vec(2, Valid(new DispatchEntry)))
   val token   = Input(Vec(2, new IssueToken))
   val waitSrc =
@@ -33,7 +33,7 @@ class IssueQueueIO(implicit p: HamshotParameter) extends Bundle {
   * and performs a single token read per port after selection; wake visibility
   * is shared between the slot state update and the selection-ready path.
   */
-class IssueQueue(implicit p: HamshotParameter) extends Module {
+class IssueQueue(implicit p: HamshotParameters) extends Module {
   val io = IO(new IssueQueueIO)
   val n  = p.IssueDepth
 

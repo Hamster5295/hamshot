@@ -8,11 +8,11 @@ import hamshot.DataResp
 import hamshot.FetchPort
 import hamshot.FetchReq
 import hamshot.FetchResp
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.biu.BiuClient
 import hamshot.biu.BiuUtils
 
-class UncachedFetchIO(implicit p: HamshotParameter) extends Bundle {
+class UncachedFetchIO(implicit p: HamshotParameters) extends Bundle {
   val req      = Flipped(Decoupled(new FetchReq))
   val reqFault = Input(Bool())
   val resp     = Decoupled(new FetchResp)
@@ -21,7 +21,7 @@ class UncachedFetchIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /** Serialized uncached/PMA-fault instruction fetch path. */
-class UncachedFetch(implicit p: HamshotParameter) extends Module {
+class UncachedFetch(implicit p: HamshotParameters) extends Module {
   val io = IO(new UncachedFetchIO)
 
   // State & BIU Interface
@@ -90,7 +90,7 @@ class UncachedFetch(implicit p: HamshotParameter) extends Module {
   }
 }
 
-class UncachedDataIO(implicit p: HamshotParameter) extends Bundle {
+class UncachedDataIO(implicit p: HamshotParameters) extends Bundle {
   val req      = Flipped(Decoupled(new DataReq))
   val reqFault = Input(Bool())
   val resp     = Decoupled(new DataResp)
@@ -99,7 +99,7 @@ class UncachedDataIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /** Serialized uncached/PMA-fault data access path. */
-class UncachedData(implicit p: HamshotParameter) extends Module {
+class UncachedData(implicit p: HamshotParameters) extends Module {
   val io = IO(new UncachedDataIO)
 
   // State & BIU Interface

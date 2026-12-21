@@ -5,13 +5,13 @@ import chisel3.util._
 import hamshot.DataPort
 import hamshot.DataReq
 import hamshot.DataResp
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.biu.BiuClient
 import hamshot.biu.BiuUtils
 import hamshot.biu.BiuWriteData
 import hamshot.utils.CoreUtils.mergeBytes
 
-class L1DCacheIO(implicit p: HamshotParameter) extends Bundle {
+class L1DCacheIO(implicit p: HamshotParameters) extends Bundle {
   val dmem       = Flipped(new DataPort)
   val biu        = new BiuClient
   val prefetch   = Flipped(Decoupled(new CachePrefetchReq))
@@ -37,7 +37,7 @@ class L1DCacheIO(implicit p: HamshotParameter) extends Bundle {
   * `flushDone` pulse. The prefetch port shares lookup/refill and is reserved
   * for a future prefetcher.
   */
-class L1DCache(implicit p: HamshotParameter) extends Module {
+class L1DCache(implicit p: HamshotParameters) extends Module {
   val io = IO(new L1DCacheIO)
 
   // Parameters & Geometry

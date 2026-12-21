@@ -2,7 +2,7 @@ package hamshot.isa
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 
 object AluOp extends ChiselEnum {
   val add, sub, sll, slt, sltu, xor, srl, sra, or, and = Value
@@ -58,7 +58,7 @@ object TrapCause {
   val StorePageFault               = 15
 }
 
-class DecodeInfo(implicit p: HamshotParameter) extends Bundle {
+class DecodeInfo(implicit p: HamshotParameters) extends Bundle {
   val legal    = Bool()
   val opClass  = OpClass()
   val aluOp    = AluOp()

@@ -17,7 +17,7 @@ import hamshot.core.rob.Rob
 import hamshot.mmu.Mmu
 
 /** Core top-level interface. All memory and interrupt inputs are sampled in the cycle they are high. */
-class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
+class HamshotCoreIO(implicit p: HamshotParameters) extends Bundle {
   val imem       = new FetchPort
   val dmem       = new DataPort
   val hartId     = Input(UInt(32.W))
@@ -43,7 +43,7 @@ class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
   *   with response valid independent of ready.
   * - `io.interrupts` are level-sensitive pending bits, sampled only at an
   *   instruction boundary when the ROB is empty.
-  * - When `HamshotParameter.Sim` is true, `io.sim` exposes a single [[SimPort]].
+  * - When `HamshotParameters.Sim` is true, `io.sim` exposes a single [[SimPort]].
   *   `io.sim.get.trace` is combinational from the current-cycle commit decision
   *   and sampled before the active clock edge. `valid`/`valid1` are single-cycle
   *   pulses; slot 1 never carries a trap.
@@ -52,7 +52,7 @@ class HamshotCoreIO(implicit p: HamshotParameter) extends Bundle {
   *   pulses aligned with control instruction resolution. When `Sim` is false,
   *   no observation port is generated.
   */
-class HamshotCore(implicit p: HamshotParameter) extends Module {
+class HamshotCore(implicit p: HamshotParameters) extends Module {
   val io = IO(new HamshotCoreIO)
 
   // Module Instances

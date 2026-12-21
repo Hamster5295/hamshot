@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.DataPort
 import hamshot.FetchPort
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.core.MmuCsrContext
 import hamshot.core.SfenceEvent
 
@@ -20,7 +20,7 @@ import hamshot.core.SfenceEvent
   * separate physical PTW port; software is expected to execute sfence.vma
   * (or the core's satp write maintenance flush) after modifying page tables.
   */
-class MmuIO(implicit p: HamshotParameter) extends Bundle {
+class MmuIO(implicit p: HamshotParameters) extends Bundle {
   val imem     = Flipped(new FetchPort)
   val imemPhys = new FetchPort
   val dmem     = Flipped(new DataPort)
@@ -33,7 +33,7 @@ class MmuIO(implicit p: HamshotParameter) extends Bundle {
   val fetchFlush = Input(Bool())
 }
 
-class Mmu(implicit p: HamshotParameter) extends Module {
+class Mmu(implicit p: HamshotParameters) extends Module {
   val io = IO(new MmuIO)
 
   private val tlb       = Module(new MmuTlb)

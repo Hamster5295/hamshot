@@ -2,7 +2,7 @@ package hamshot.core.frontend.branch
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.utils.CoreUtils.alignedNext
 import hamshot.utils.CoreUtils.pcPlus2
 import hamshot.utils.CoreUtils.pcPlus4
@@ -11,7 +11,7 @@ class BpuQuery extends Bundle {
   val pc = UInt(32.W)
 }
 
-class BpuPrediction(implicit p: HamshotParameter) extends Bundle {
+class BpuPrediction(implicit p: HamshotParameters) extends Bundle {
   val taken             = Bool()
   val target            = UInt(32.W)
   val targetPlus2       = UInt(32.W)
@@ -20,7 +20,7 @@ class BpuPrediction(implicit p: HamshotParameter) extends Bundle {
   val bhtIndex          = UInt(p.Branch.Gshare.GhrWidth.W)
 }
 
-class BpuUpdate(implicit p: HamshotParameter) extends Bundle {
+class BpuUpdate(implicit p: HamshotParameters) extends Bundle {
   val pc         = UInt(32.W)
   val target     = UInt(32.W)
   val taken      = Bool()
@@ -32,13 +32,13 @@ class BpuUpdate(implicit p: HamshotParameter) extends Bundle {
   val bhtIndex   = UInt(p.Branch.Gshare.GhrWidth.W)
 }
 
-class BpuRasUpdate(implicit p: HamshotParameter) extends Bundle {
+class BpuRasUpdate(implicit p: HamshotParameters) extends Bundle {
   val isCall   = Bool()
   val isReturn = Bool()
   val retAddr  = UInt(32.W)
 }
 
-class BpuBhtUpdate(implicit p: HamshotParameter) extends Bundle {
+class BpuBhtUpdate(implicit p: HamshotParameters) extends Bundle {
   val isBranch = Bool()
   val taken    = Bool()
   val bhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
@@ -50,7 +50,7 @@ class BpuFetchUpdate extends Bundle {
   val taken    = Bool()
 }
 
-class BpuRecover(implicit p: HamshotParameter) extends Bundle {
+class BpuRecover(implicit p: HamshotParameters) extends Bundle {
   val pc       = UInt(32.W)
   val bhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
   val taken    = Bool()
@@ -76,7 +76,7 @@ class BpuRecover(implicit p: HamshotParameter) extends Bundle {
   *   leave the fetch unit, and `rasCheckpoint` exports the post-instruction RAS
   *   pointer carried with each instruction for recovery on branch flushes.
   */
-class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
+class BranchPredictorIO(implicit p: HamshotParameters) extends Bundle {
   val query         = Input(Vec(3, new BpuQuery))
   val prediction    = Output(Vec(3, new BpuPrediction))
   val update        = Input(Valid(new BpuUpdate))
@@ -97,7 +97,7 @@ class BranchPredictorIO(implicit p: HamshotParameter) extends Bundle {
   * tables and update state; this top level combines their combinational query
   * results into the branch prediction bundle and exports the RAS checkpoints.
   */
-class BranchPredictor(implicit p: HamshotParameter) extends Module {
+class BranchPredictor(implicit p: HamshotParameters) extends Module {
   val io = IO(new BranchPredictorIO)
 
   if (p.Branch.Enabled) {

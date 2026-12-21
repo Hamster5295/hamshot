@@ -2,10 +2,10 @@ package hamshot.core.ctrl
 
 import chisel3._
 import chisel3.util._
-import hamshot.HamshotParameter
+import hamshot.HamshotParameters
 import hamshot.cache.CacheMaintenanceReq
 
-class CacheMaintControllerIO(implicit p: HamshotParameter) extends Bundle {
+class CacheMaintControllerIO(implicit p: HamshotParameters) extends Bundle {
   val sysExecNow     = Input(Bool())
   val sysNeedsMaint  = Input(Bool())
   val fenceiNow      = Input(Bool())
@@ -21,7 +21,7 @@ class CacheMaintControllerIO(implicit p: HamshotParameter) extends Bundle {
 }
 
 /** Cache-maintenance request handshake for system instructions and satp writes. */
-class CacheMaintController(implicit p: HamshotParameter) extends Module {
+class CacheMaintController(implicit p: HamshotParameters) extends Module {
   val io = IO(new CacheMaintControllerIO)
 
   private val cacheEnabled        = p.L1Cache.I.Enabled || p.L1Cache.D.Enabled
