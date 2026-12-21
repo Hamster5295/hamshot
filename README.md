@@ -1,10 +1,11 @@
 # Hamshot
 
-Hamshot is a 2-issue out-of-order RISC-V processor for edge calculations.
+Hamster's Shotgun: a 2-issue out-of-order RISC-V processor.
 
-The core implements RV32IMAC, Zicsr and Zifencei, with support for M/S/U
-privilege modes, traps and interrupts, an Sv32 MMU and configurable L1 caches.
-The F extension is optional and can be enabled through the build configuration.
+- RV32IMAC[F]_Zicsr_Zifencei_Zicntr
+- M/S/U privilege modes
+- Sv32 MMU
+- L1/L2 Cache
 
 
 ## Architecture
@@ -15,12 +16,12 @@ main flow is:
 1. 2-wide fetch and decode
 2. 2-wide rename and dispatch
 3. Out-of-order issue from a 9-entry issue queue
-4. Dual execution
+4. Dual core execution
 5. In-order commit of up to two instructions per cycle from a 32-entry ROB
 
-The top-level `HamshotCore` is wiring-only and instantiates the functional
-submodules: `Frontend`, `Rob`, `Exu`, `DataAccessUnit`, `Mmu`, `SystemControl`,
-`CompletionUnit`, `CommitUnit`, `RedirectUnit` and `SimMonitor`.
+- `HamshotCore`: The execution core of Hamshot
+- `Hamshot`: `HamshotCore` + `L1Cache` + `Mmu` + `Biu`(Bus Interface)
+- `HamshotDual`: 2 x `Hamshot` + `L2Cache`
 
 
 ### Frontend
@@ -29,7 +30,7 @@ submodules: `Frontend`, `Rob`, `Exu`, `DataAccessUnit`, `Mmu`, `SystemControl`,
   and a halfword ring buffer. Two variable-length instructions can be expanded
   and dispatched per cycle.
 - Branch prediction uses a two-level TAGE predictor with a bimodal base table,
-  two tagged tables with 24/32-bit histories, a 256-entry indirect target BTB,
+  two tagged tables with 24/32-bit histories, a 256-entry branch target buffer,
   and a 32-entry return-address stack with per-instruction checkpoints.
 - The instruction cache is a 16 KB, 2-way, 32-byte-line L1I with a small L0
   fetch buffer in front of it. It supports combinational tag lookup and
@@ -135,12 +136,12 @@ Characteristics were estimated using Xilinx Artix-7 `xc7a200t` with
 
 **Default**
 
-- Power = 359 mW
-- Clock Freq = 100 MHz (timing met, WNS = +0.151 ns, WHS = +0.057 ns)
+- Power = 305 mW
+- Clock Freq = 100 MHz (timing met, WNS = +0.005 ns, WHS = +0.069 ns)
 - Utilization
-  - LUT as Logic = 20,728
+  - LUT as Logic = 20,074
   - LUT as Memory = 4,606
-  - FF  = 9,130
+  - FF  = 9,164
   - BRAM = 8
   - DSP = 4
 
