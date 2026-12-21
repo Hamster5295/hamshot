@@ -68,7 +68,7 @@ object `hamshot` extends SbtModule with ScalafmtModule
       )),
       developerConnection = Some(VersionControlConnection.gitSsh(
         "codeberg.org",
-        "<user>/<repo>.git",
+        "hamster5295/hamshot.git",
         username = Some("git"),
       )),
       tag = None,
