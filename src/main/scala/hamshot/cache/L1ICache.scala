@@ -39,6 +39,8 @@ class L1ICacheIO(implicit p: HamshotParameter) extends Bundle {
 class L1ICache(implicit p: HamshotParameter) extends Module {
   val io = IO(new L1ICacheIO)
 
+  // Parameters & Geometry
+
   private val c          = p.L1Cache.I
   private val sets       = c.Sets
   private val ways       = c.Ways
@@ -50,6 +52,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val wayW       = c.WayWidth
   private val pairW      = math.max(1, log2Ceil(lineQwords))
   private val beatW      = log2Ceil(lineWords)
+
+  // Storage & Initialization
 
   // Tags are small asynchronous read NORAMs (distributed RAM) so the incoming
   // address can be compared before the synchronous BRAM data read is issued.
@@ -65,6 +69,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val rr       = RegInit(
     VecInit(Seq.fill(sets)(0.U(wayW.W))),
   )
+
+  // L0 Word Buffer
 
   // Small direct-mapped register L0 word buffer. It is filled from normal
   // cache responses and can answer hits one cycle after request acceptance,
@@ -83,6 +89,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     addr(3 + l0IdxW - 1, 3)
   private def l0TagOf(addr: UInt): UInt =
     addr(31, 3 + l0IdxW)
+
+  // Response Queue
 
   // Fall-through response FIFO with synchronous flush. A hit response can be
   // consumed in the same cycle it is produced, and redirects discard all
@@ -125,6 +133,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     respStored := respStored - 1.U
   }
 
+  // Pipeline State
+
   // Input request register stage and lookup result stage.
   private val s0Valid     = RegInit(false.B)
   private val s0Prefetch  = RegInit(false.B)
@@ -142,6 +152,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val s1Tag      = RegInit(0.U(tagBits.W))
   private val s1Word     = RegInit(0.U(pairW.W))
   private val s1Victim   = RegInit(0.U(wayW.W))
+
+  // Miss/Refill State
 
   // Miss/refill state.
   private val sMissReq     = 0.U(1.W)
@@ -161,6 +173,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val missData     = RegInit(0.U(64.W))
 
   private val geo = new CacheGeometry(offW, idxW, pairW, ways, lineQwords)
+
+  // Geometry & Tag Lookup
 
   // Combinational lookup for the registered input request.
   private val candidateAddr = s0Addr
@@ -188,6 +202,9 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   )
 
   io.flushReady := initDone && !io.invalidate && !invSweep
+
+  // L0 Fast Path
+
   private val l0ReqTag   = l0TagOf(s0Addr)
   private val l0TagRead  = l0Tag(s0L0TagIdx)
   private val l0TagMatch = l0WordValid(l0TagRead) &&
@@ -226,6 +243,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val acceptEnabled = initDone && !invSweep
   private val canAccept     = acceptEnabled && !missActive &&
     (io.flush || canAcceptNoFlush)
+
+  // Request Acceptance
 
   // Elastic one-entry input skid. The external ready depends only on the
   // buffer occupancy (or a flush), not on the L0/tag lookup result or target
@@ -278,6 +297,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Data Array Read Port
+
   // Hold the synchronous data read while a stalled hit waits for queue space.
   private val readEn     = s0Advance || stageHold
   private val dataRdAddr = Mux(
@@ -292,6 +313,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   dataStorage.io.wrEn   := false.B
   dataStorage.io.wrAddr := 0.U
   dataStorage.io.wrData := 0.U
+
+  // Response Enqueue & L0 Fill
 
   // Response FIFO enqueue from either a hit or the final refill beat.
   private val missFinalData = Wire(UInt(64.W))
@@ -340,6 +363,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     l0FastFire
   io.stats.miss := s1Valid && s1Fresh && !s1Prefetch && !s1Hit
 
+  // BIU Interface
+
   // Bus request/response wiring for the refill state machine.
   BiuUtils.tieIdle(io.biu)
   io.biu.req.valid     := missActive && missState === sMissReq
@@ -350,6 +375,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   private val fillCanFinish =
     !fillLast || missPrefetch || missDiscard || respEnq.ready
   io.biu.resp.ready := missActive && missState === sMissFill && fillCanFinish
+
+  // Input Stage
 
   // Input register stage.
   when(io.flush) {
@@ -371,6 +398,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
       s0Valid := false.B
     }
   }
+
+  // Lookup & Miss Start
 
   // Lookup-result stage and miss state updates.
   when(io.flush) {
@@ -418,6 +447,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     missDiscard  := false.B
   }
 
+  // Refill & Flush
+
   when(missActive && missState === sMissReq && io.biu.req.fire) {
     missState := sMissFill
     beatIdx   := 0.U
@@ -458,6 +489,8 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
         fillLast)
   }
 
+  // Invalidate Sweep
+
   when(io.invalidate) {
     s0Valid     := false.B
     s1Valid     := false.B
@@ -482,8 +515,12 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Idle & Stats
+
   io.idle := initDone && !invSweep && !s0Valid && !s1Valid && !missActive &&
     respStored === 0.U
+
+  // Tag Metadata Update
 
   // Tag-word metadata write port: reset clear, invalidation sweep, victim
   // clear, fill install and snoop invalidate are serialized onto one write
@@ -522,6 +559,9 @@ class L1ICache(implicit p: HamshotParameter) extends Module {
   tagStorage.io.tagWrSet  := missSet
   tagStorage.io.tagWrWay  := missVictim
   tagStorage.io.tagWrData := missTag
+
+  // L0 Tag Update
+
   // L0 tag/valid array clear sweep on init, global invalidate and snoop.
   private val initL0Clear = initActive && initSet < l0Entries.U
   private val invL0Clear  = invSweep && invSet < l0Entries.U

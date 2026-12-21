@@ -42,6 +42,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
   private val arbiter   = Module(new L2ClientArbiter)
   private val snoopUnit = Module(new L2SnoopUnit)
 
+  // Parameters & Storage
+
   private val c         = p.L2Cache
   private val sets      = c.Sets
   private val ways      = c.Ways
@@ -71,6 +73,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
   )
 
   private val geo = new CacheGeometry(offW, idxW, wordW, 1, lineWords)
+
+  // Operation State
 
   private val lineBuf       = Reg(Vec(lineWords, UInt(32.W)))
   private val activeClient  = RegInit(0.U(3.W))
@@ -102,6 +106,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
   private val rdOutLast     = RegInit(false.B)
   private val rdOutIdx      = RegInit(0.U(wordW.W))
 
+  // FSM States
+
   private val sIdle             = 0.U(5.W)
   private val sReqWdata         = 1.U(5.W)
   private val sLookup           = 2.U(5.W)
@@ -126,6 +132,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
   private val sAtomicResp       = 21.U(5.W)
 
   private val state = RegInit(sIdle)
+
+  // Client Arbitration
 
   // Default idle client/BIU/snoop interfaces.
   for (i <- 0 until 6) {
@@ -173,6 +181,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
       state     := sLookup
     }
   }
+
+  // Directory Lookup
 
   // Combinational directory lookup for the captured request.
   private val lkTagLookup = VecInit((0 until ways).map(w => tagMem(w)(opSet)))
@@ -268,6 +278,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Snoop & Eviction
+
   when(state === sRdMissEvict && !snoopUnit.io.pending) {
     // All previous L1 sharers have acknowledged invalidation.
     for (w <- 0 until ways) {
@@ -317,9 +329,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  // ---------------------------------------------------------------------------
+  // Data Array Read Port
   // Shared synchronous data array read port and read-stream response path.
-  // ---------------------------------------------------------------------------
   private val streamRespReady = io.clients(activeClient).resp.ready
   private val streamRespFire  =
     state === sReadStream && rdOutValid && streamRespReady
@@ -353,6 +364,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     rdData(w) := dataMem(w).read(rdAddr, lineRdEn && opWay === w.U)
   }
 
+  // Read Stream
+
   // Stream a cached line (or a single PTW word) directly from the data array.
   when(state === sReadStream) {
     io.clients(activeClient).resp.valid      := rdOutValid
@@ -378,6 +391,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Victim Handling
+
   // Victim line preload into lineBuf for writeback.
   when(state === sVictimLoad) {
     when(rdIssue > 0.U) {
@@ -390,6 +405,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
       rdIssue := rdIssue + 1.U
     }
   }
+
+  // Write Hit
 
   // Write-hit commit: full-word stores bypass the read/merge step.
   when(state === sWrHitCommit) {
@@ -460,6 +477,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
       state := Mux(opAtomic, sAtomicReq, sFillReq)
     }
   }
+
+  // Line Fill
 
   // Line fill from lower memory. Write beats directly into the data array.
   // L1 line requests receive the lower response stream directly; PTW word
@@ -532,6 +551,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Bypass Write
+
   // Single-word write that missed in L2: no-allocate coherent write through
   // the lower memory interface.
   when(state === sBypassWrReq) {
@@ -561,6 +582,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Atomic Path
+
   // Atomic transaction routed to the lower memory interface after making
   // any cached L2 copy and remote L1 sharers coherent.
   when(state === sAtomicReq) {
@@ -583,6 +606,8 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
       state     := sRespWrite
     }
   }
+
+  // Write Completion
 
   // Single-beat write completion.
   when(state === sRespWrite) {

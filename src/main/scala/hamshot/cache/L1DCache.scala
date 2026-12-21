@@ -40,6 +40,8 @@ class L1DCacheIO(implicit p: HamshotParameter) extends Bundle {
 class L1DCache(implicit p: HamshotParameter) extends Module {
   val io = IO(new L1DCacheIO)
 
+  // Parameters & Geometry
+
   private val c              = p.L1Cache.D
   private val sets           = c.Sets
   private val ways           = c.Ways
@@ -54,6 +56,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val writeThroughB  = writeThrough.B
   private val writeAllocateB = writeAllocate.B
 
+  // Storage & Initialization
+
   // Tags and per-line flags live in distributed async-read RAMs instead of
   // wide register arrays. Valid and dirty are split into separate one-bit
   // arrays so store-hit dirty updates and coherence invalidations use
@@ -67,6 +71,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val rr       = RegInit(
     VecInit(Seq.fill(sets)(0.U(wayW.W))),
   )
+
+  // Response Queue
 
   // Small fall-through response queue. Keeping the head data/valid logic
   // explicit avoids the generic Queue pointer-compare chain on the load
@@ -95,6 +101,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     respCount := respCount - 1.U
   }
 
+  // Pipeline Registers
+
   private val s0Valid    = RegInit(false.B)
   private val s0Prefetch = RegInit(false.B)
   private val s0Req      = RegInit(0.U.asTypeOf(new DataReq))
@@ -118,6 +126,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val lastWriteValid = RegInit(false.B)
   private val lastWriteAddr  = RegInit(0.U(32.W))
   private val lastWriteData  = RegInit(0.U(32.W))
+
+  // Operation State
 
   // Unified operation FSM.
   private val sIdle        = 0.U(4.W)
@@ -166,6 +176,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val opAfterWb   = RegInit(false.B)
   private val wbDataReady = RegInit(false.B)
 
+  // Write-Through Queue State
+
   // Small write-through store queue. Coherent write-through hits update the
   // L1 data array and respond immediately while the queued write drains to the
   // shared L2; misses, atomics and flushes wait until the queue is empty.
@@ -188,11 +200,15 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val dStrb      = RegInit(0.U(4.W))
   private val wtEmpty    = wtCount === 0.U && dState === sDrainIdle
 
+  // Flush State
+
   private val flushServed  = RegInit(false.B)
   private val flushDoneReg = RegInit(false.B)
   private val flushWay     = RegInit(0.U(wayW.W))
   private val flushSet     = RegInit(0.U(idxW.W))
   flushDoneReg := false.B
+
+  // Request Input & Lookup
 
   // Incoming request selected for capture into the input register stage.
   private val inputReq = Wire(new DataReq)
@@ -251,6 +267,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val candDataAddr = geo.dataAddr(candSet, candWay, candWord)
   private val s1DataAddr   = geo.dataAddr(s1Set, s1Way, s1Word)
 
+  // Atomic Request
+
   // Atomic requests use the same registered s0 lookup as normal requests;
   // only the decision to start the bypass/writeback FSM waits for registered
   // tag state. This keeps the incoming dmem address off the cache FSM.
@@ -299,6 +317,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   private val s0Load             = acceptDemand || acceptPrefetch
   private val acceptPrefetchFlag = !acceptDemand && acceptPrefetch
 
+  // Data Array Read Port
+
   // Data RAM read port: candidate lookup, held stage, or writeback data.
   private val wbLast       = opWbIdx === (lineWords - 1).U
   private val wbIssueFirst = opState === sWbReq && io.biu.req.fire
@@ -325,6 +345,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   dataStorage.io.rdEn   := dataRdEn
   dataRead              := dataStorage.io.rdData
   private val wbData = dataRead
+
+  // Response Routing
 
   // Response sources.
   private val hitRespValid   = simpleHit && !s1Prefetch
@@ -355,6 +377,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
 
   io.stats.hit  := s1Valid && s1Fresh && !s1Prefetch && s1Hit
   io.stats.miss := s1Valid && s1Fresh && !s1Prefetch && !s1Hit
+
+  // BIU Request
 
   // BIU request mux.
   BiuUtils.tieIdle(io.biu)
@@ -388,6 +412,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     io.biu.req.bits.len   := 0.U
   }
 
+  // BIU Write Data
+
   // BIU write-data mux.
   when(opState === sWbSend && wbDataReady) {
     io.biu.wdata.valid     := true.B
@@ -406,6 +432,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     io.biu.wdata.bits.last := true.B
   }
 
+  // BIU Response
+
   // BIU response ready.
   when(opState === sWbResp) {
     io.biu.resp.ready := true.B
@@ -418,6 +446,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   }.elsewhen(dState === sDrainResp) {
     io.biu.resp.ready := true.B
   }
+
+  // Atomic Request Start
 
   // Atomic bypass request: make older copies coherent, then issue directly to
   // the BIU without cache allocation. All tag state comes from the registered
@@ -445,6 +475,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
       opState  := Mux(atomHit, sAtomicClean, sAtomicReq)
     }
   }
+
+  // Input & Lookup Stages
 
   // Input register stage.
   when(s0Load) {
@@ -479,11 +511,15 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Hit Side Effects & Replacement
+
   // Hit side effects and replacement state.
   private val storeHitFire = simpleHit && s1Req.write &&
     !s1Prefetch && respEnq.ready
   private val wtPush      = (storeHitFire && writeThroughB) || wtMissDone
   private val storeMerged = mergeBytes(hitData, s1Req.wdata, s1Req.wstrb)
+
+  // Data Array Write Port
 
   // Single data-RAM write port shared by store hits, refill beats and
   // write-through hit updates.
@@ -523,6 +559,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     lastWriteData := storeMerged
   }
 
+  // Write-Through Queue Update
+
   // Write-through store queue push/pop and drain state machine.
   when(wtPush) {
     wtAddrQ(wtTail) := s1Req.addr
@@ -553,6 +591,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
   when(dState === sDrainResp && io.biu.resp.fire) {
     dState := sDrainIdle
   }
+
+  // Operation Start
 
   // Start a miss or write-through operation when the stage is not a simple hit.
   private val bypassStore = s1Req.write &&
@@ -597,6 +637,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Writeback
+
   // Writeback data issue/advance.
   when(wbReadEn) {
     wbDataReady := true.B
@@ -607,6 +649,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     opWbIdx := 0.U
     opState := sWbSend
   }
+
+  // Main Operation FSM
 
   // Main operation FSM.
   when(opState === sWbSend && io.biu.wdata.fire) {
@@ -707,6 +751,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     opState              := sIdle
   }
 
+  // Coherence & Invalidation
+
   // Physical page-table A/D write invalidation and remote coherence
   // invalidation update the tag/valid/dirty word through the arbitrated
   // metadata write port below. Keep the forwarding snapshot coherent too.
@@ -720,6 +766,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     lastWriteAddr(31, offW) === io.snoop.bits.addr(31, offW)) {
     lastWriteValid := false.B
   }
+
+  // Flush Scan
 
   // Cache flush scan.
   when(!io.flushReq) {
@@ -771,6 +819,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     }
   }
 
+  // Tag Initialization
+
   // Clear the tag valid/dirty RAM once after reset before accepting requests.
   when(!initDone) {
     when(initSet === (sets - 1).U) {
@@ -780,6 +830,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
       initSet := initSet + 1.U
     }
   }
+
+  // Tag Metadata Update
 
   // Per-array metadata updates. Tag installs happen only on refill completion;
   // valid clears are arbitrated between operations and coherence; dirty updates
@@ -793,6 +845,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     fillLast && !fillFinalFault
   private val validOpWrite =
     startMissClear || atomCleanClear || wbClear || fillInstall
+
+  // Pending Invalidate Queue
 
   // Pending physical page-table / atomic invalidations while a valid write is
   // using the port. Two slots are ample because page-table updates are
@@ -873,6 +927,8 @@ class L1DCache(implicit p: HamshotParameter) extends Module {
     tagStorage.io.dirtyWrAddr(w) := Mux(fillDirty, opSet, s1Set)
     tagStorage.io.dirtyWrData(w) := Mux(fillDirty, opIsStore, true.B)
   }
+
+  // Status Outputs
 
   io.flushDone := flushDoneReg
   io.idle := initDone && !s0Valid && !s1Valid && !opActive && !opRespValid &&

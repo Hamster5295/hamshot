@@ -24,6 +24,8 @@ class UncachedFetchIO(implicit p: HamshotParameter) extends Bundle {
 class UncachedFetch(implicit p: HamshotParameter) extends Module {
   val io = IO(new UncachedFetchIO)
 
+  // State & BIU Interface
+
   private val sIdle     = 0.U(2.W)
   private val sReq      = 1.U(2.W)
   private val sWait     = 2.U(2.W)
@@ -49,6 +51,8 @@ class UncachedFetch(implicit p: HamshotParameter) extends Module {
   io.resp.bits.inst      := respData
   io.resp.bits.fault     := respFault
   io.resp.bits.pageFault := false.B
+
+  // FSM
 
   when(io.req.fire) {
     when(io.reqFault) {
@@ -98,6 +102,8 @@ class UncachedDataIO(implicit p: HamshotParameter) extends Bundle {
 class UncachedData(implicit p: HamshotParameter) extends Module {
   val io = IO(new UncachedDataIO)
 
+  // State & BIU Interface
+
   private val sIdle = 0.U(3.W)
   private val sReq  = 1.U(3.W)
   private val sData = 2.U(3.W)
@@ -130,6 +136,8 @@ class UncachedData(implicit p: HamshotParameter) extends Module {
   io.resp.bits.rdata     := respData
   io.resp.bits.fault     := respFault
   io.resp.bits.pageFault := false.B
+
+  // FSM
 
   when(io.req.fire) {
     reqReg := io.req.bits

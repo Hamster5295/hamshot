@@ -39,6 +39,8 @@ class MemorySubsystemIO(implicit p: HamshotParameter) extends Bundle {
 class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   val io = IO(new MemorySubsystemIO)
 
+  // Submodules & Parameters
+
   private val maintCtrl = Module(new MemoryMaintenanceController)
   private val pma       = Module(new Pma)
   private val ufetch    = Module(new UncachedFetch)
@@ -69,6 +71,8 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   BiuUtils.attach(io.biu(Biu.DUncachedClient), udata.io.biu)
   BiuUtils.attach(io.biu(Biu.PtwClient), ptwData.io.biu)
 
+  // PMA Decode
+
   // PMA decode on the incoming demand requests.
   pma.io.iAddr  := io.imem.req.bits.addr
   pma.io.dAddr  := io.dmem.req.bits.addr
@@ -80,6 +84,8 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   private val iCacheable = pma.io.iCacheable && iCacheOn.B
   private val dAllowed   = pma.io.dAllowed
   private val dCacheable = dAllowed && pma.io.dCacheable && dCacheOn.B
+
+  // Maintenance Interface
 
   // Maintenance controller.
   maintCtrl.io.reqValid := io.maint.valid
@@ -117,6 +123,8 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
     c.io.prefetch.bits.addr := 0.U
   }
 
+  // Cache Interface Defaults
+
   // Cache-facing wires default to an idle, permanently-empty endpoint when the
   // corresponding cache is absent.
   private val icReqReady  = WireDefault(false.B)
@@ -127,6 +135,8 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   private val dcRespValid = WireDefault(false.B)
   private val dcRespBits  = WireDefault(0.U.asTypeOf(new DataResp))
   private val dcRespReady = WireDefault(false.B)
+
+  // Instruction Path Routing
 
   // Instruction path routing.
   private val iSlowActive = WireDefault(ufetch.io.busy)
@@ -184,6 +194,8 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   icRespReady          := !ufetch.io.busy && io.imem.resp.ready
   ufetch.io.resp.ready := ufetch.io.busy && io.imem.resp.ready
 
+  // Data Path Routing
+
   // Data path routing. Uncached requests are registered before PMA routing so
   // the core-facing ready does not depend on the incoming address.
   private val dSlowActive = udata.io.busy
@@ -234,6 +246,8 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   dcRespReady         := !dSlowActive && io.dmem.resp.ready
   udata.io.resp.ready := dSlowActive && io.dmem.resp.ready
 
+  // Page-Table Walker Port
+
   // Page-table walker physical read port (uncached, separate BIU client).
   ptwData.io.req.valid  := io.ptw.req.valid
   ptwData.io.req.bits   := io.ptw.req.bits
@@ -242,6 +256,8 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
   io.ptw.resp.valid     := ptwData.io.resp.valid
   io.ptw.resp.bits      := ptwData.io.resp.bits
   ptwData.io.resp.ready := io.ptw.resp.ready
+
+  // Cache Stats
 
   if (iCacheOn) {
     io.iStats := icache.get.io.stats
@@ -255,6 +271,8 @@ class MemorySubsystem(implicit p: HamshotParameter) extends Module {
     io.dStats.hit  := false.B
     io.dStats.miss := false.B
   }
+
+  // Maintenance Inputs
 
   // Maintenance sequencing inputs.
   maintCtrl.io.dcacheIdle      := dcacheIdle
