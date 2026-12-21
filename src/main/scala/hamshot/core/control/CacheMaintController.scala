@@ -30,34 +30,34 @@ class CacheMaintController(implicit p: HamshotParameter) extends Module {
   private val sysMaintDone        = WireDefault(false.B)
 
   if (cacheEnabled) {
-    val maintBusy      = RegInit(false.B)
-    val maintSent      = RegInit(false.B)
-    val maintIsFencei  = RegInit(false.B)
-    val maintForCsr    = RegInit(false.B)
-    val maintDonePulse = maintBusy && maintSent && io.cacheMaintDone
-    sysMaintDone := maintDonePulse && !maintForCsr
-    val maintTriggerSys =
-      io.sysExecNow && io.sysNeedsMaint && !maintBusy
-    val maintTriggerCsr =
-      io.csrSatpWrite && !csrSatpMaintDoneReg && !maintBusy
+    val busy      = RegInit(false.B)
+    val sent      = RegInit(false.B)
+    val isFencei  = RegInit(false.B)
+    val forCsr    = RegInit(false.B)
+    val donePulse = busy && sent && io.cacheMaintDone
+    sysMaintDone := donePulse && !forCsr
+    val triggerSys =
+      io.sysExecNow && io.sysNeedsMaint && !busy
+    val triggerCsr =
+      io.csrSatpWrite && !csrSatpMaintDoneReg && !busy
 
-    io.cacheMaint.valid            := maintBusy && !maintSent
+    io.cacheMaint.valid            := busy && !sent
     io.cacheMaint.bits.flushD      := dFlushNeeded
     io.cacheMaint.bits.waitIdle    := true.B
-    io.cacheMaint.bits.invalidateI := maintIsFencei
+    io.cacheMaint.bits.invalidateI := isFencei
     when(io.cacheMaint.fire) {
-      maintSent := true.B
+      sent := true.B
     }
-    when(maintTriggerSys || maintTriggerCsr) {
-      maintBusy     := true.B
-      maintSent     := false.B
-      maintIsFencei := maintTriggerSys && io.fenceiNow
-      maintForCsr   := maintTriggerCsr
+    when(triggerSys || triggerCsr) {
+      busy     := true.B
+      sent     := false.B
+      isFencei := triggerSys && io.fenceiNow
+      forCsr   := triggerCsr
     }
-    when(maintDonePulse) {
-      maintBusy := false.B
-      maintSent := false.B
-      when(maintForCsr) {
+    when(donePulse) {
+      busy := false.B
+      sent := false.B
+      when(forCsr) {
         csrSatpMaintDoneReg := true.B
       }
     }

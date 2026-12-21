@@ -19,23 +19,23 @@ class L2SnoopUnitIO extends Bundle {
 class L2SnoopUnit extends Module {
   val io = IO(new L2SnoopUnitIO)
 
-  private val snoopMask = RegInit(0.U(4.W))
-  private val snIdx     = PriorityEncoder(snoopMask)
+  private val mask = RegInit(0.U(4.W))
+  private val idx  = PriorityEncoder(mask)
 
   for (i <- 0 until 4) {
     io.snoop(i).valid     := false.B
     io.snoop(i).bits.addr := 0.U
   }
-  io.pending := snoopMask.orR
+  io.pending := mask.orR
 
   when(io.load) {
-    snoopMask := io.loadMask
+    mask := io.loadMask
   }
-  when(io.active && snoopMask.orR) {
-    io.snoop(snIdx).valid     := true.B
-    io.snoop(snIdx).bits.addr := Mux(io.evict, io.victimLine, io.lineAddr)
-    when(io.snoop(snIdx).fire) {
-      snoopMask := snoopMask & ~(1.U(4.W) << snIdx)
+  when(io.active && mask.orR) {
+    io.snoop(idx).valid     := true.B
+    io.snoop(idx).bits.addr := Mux(io.evict, io.victimLine, io.lineAddr)
+    when(io.snoop(idx).fire) {
+      mask := mask & ~(1.U(4.W) << idx)
     }
   }
 }

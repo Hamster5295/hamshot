@@ -32,61 +32,61 @@ class MemoryMaintenanceController(implicit p: HamshotParameter) extends Module {
   private val iCacheOn = p.L1Cache.I.Enabled
   private val dCacheOn = p.L1Cache.D.Enabled
 
-  private val sMaintIdle        = 0.U(3.W)
-  private val sMaintWaitD       = 1.U(3.W)
-  private val sMaintFlushD      = 2.U(3.W)
-  private val sMaintWaitI       = 3.U(3.W)
-  private val sMaintInvalidateI = 4.U(3.W)
-  private val sMaintDone        = 5.U(3.W)
+  private val sIdle        = 0.U(3.W)
+  private val sWaitD       = 1.U(3.W)
+  private val sFlushD      = 2.U(3.W)
+  private val sWaitI       = 3.U(3.W)
+  private val sInvalidateI = 4.U(3.W)
+  private val sDone        = 5.U(3.W)
 
-  private val mState     = RegInit(sMaintIdle)
-  private val mFlushFlag = RegInit(false.B)
-  private val mInvFlag   = RegInit(false.B)
+  private val state     = RegInit(sIdle)
+  private val flushFlag = RegInit(false.B)
+  private val invFlag   = RegInit(false.B)
 
-  io.maintBlock       := mState =/= sMaintIdle || io.reqValid
-  io.reqReady         := mState === sMaintIdle
-  io.maintDone        := mState === sMaintDone
-  io.dcacheFlushReq   := mState === sMaintFlushD
-  io.icacheInvalidate := mState === sMaintInvalidateI
+  io.maintBlock       := state =/= sIdle || io.reqValid
+  io.reqReady         := state === sIdle
+  io.maintDone        := state === sDone
+  io.dcacheFlushReq   := state === sFlushD
+  io.icacheInvalidate := state === sInvalidateI
 
   when(io.reqValid && io.reqReady) {
-    mFlushFlag := io.reqBits.flushD && dCacheOn.B
-    mInvFlag   := io.reqBits.invalidateI && iCacheOn.B
+    flushFlag := io.reqBits.flushD && dCacheOn.B
+    invFlag   := io.reqBits.invalidateI && iCacheOn.B
     val waitD = dCacheOn.B &&
       (io.reqBits.flushD || io.reqBits.waitIdle)
-    mState := Mux(
+    state := Mux(
       waitD,
-      sMaintWaitD,
-      Mux(iCacheOn.B && io.reqBits.invalidateI, sMaintWaitI, sMaintDone),
+      sWaitD,
+      Mux(iCacheOn.B && io.reqBits.invalidateI, sWaitI, sDone),
     )
   }
 
-  switch(mState) {
-    is(sMaintIdle) {}
-    is(sMaintWaitD) {
+  switch(state) {
+    is(sIdle) {}
+    is(sWaitD) {
       when(io.dcacheIdle && !io.dSlowBusy && !io.dPending) {
-        mState := Mux(
-          mFlushFlag,
-          sMaintFlushD,
-          Mux(mInvFlag, sMaintWaitI, sMaintDone),
+        state := Mux(
+          flushFlag,
+          sFlushD,
+          Mux(invFlag, sWaitI, sDone),
         )
       }
     }
-    is(sMaintFlushD) {
+    is(sFlushD) {
       when(io.dcacheFlushDone) {
-        mState := Mux(mInvFlag, sMaintWaitI, sMaintDone)
+        state := Mux(invFlag, sWaitI, sDone)
       }
     }
-    is(sMaintWaitI) {
+    is(sWaitI) {
       when(io.icacheIdle && !io.iSlowBusy && !io.iPending) {
-        mState := sMaintInvalidateI
+        state := sInvalidateI
       }
     }
-    is(sMaintInvalidateI) {
-      mState := sMaintDone
+    is(sInvalidateI) {
+      state := sDone
     }
-    is(sMaintDone) {
-      mState := sMaintIdle
+    is(sDone) {
+      state := sIdle
     }
   }
 }
