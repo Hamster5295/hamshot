@@ -20,7 +20,7 @@ import hamshot.isa.OpClass
 import hamshot.utils.CoreUtils.branchTaken
 import hamshot.utils.CoreUtils.isCtrlClass
 
-class ExuIO(implicit p: HamshotParameters) extends Bundle {
+class ExuIO(implicit p: HamshotParameters[_]) extends Bundle {
   val issue     = Input(Vec(2, Valid(new IssueToken)))
   val executing = Output(Vec(2, new IssueToken))
   val active    = Output(Vec(2, Bool()))
@@ -62,7 +62,7 @@ class ExuIO(implicit p: HamshotParameters) extends Bundle {
   * result borrows port zero. A redirect cancels the next pair, not the
   * current pair: a younger same-pair operation can only be a speculative ALU.
   */
-class Exu(implicit p: HamshotParameters) extends Module {
+class Exu(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new ExuIO)
 
   // Submodules & State

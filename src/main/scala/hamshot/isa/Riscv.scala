@@ -58,7 +58,7 @@ object TrapCause {
   val StorePageFault               = 15
 }
 
-class DecodeInfo(implicit p: HamshotParameters) extends Bundle {
+class DecodeInfo(implicit p: HamshotParameters[_]) extends Bundle {
   val legal    = Bool()
   val opClass  = OpClass()
   val aluOp    = AluOp()

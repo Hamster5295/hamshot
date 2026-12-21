@@ -17,7 +17,7 @@ import hamshot.core.rob.Rob
 import hamshot.mmu.Mmu
 
 /** Core top-level interface. All memory and interrupt inputs are sampled in the cycle they are high. */
-class HamshotCoreIO(implicit p: HamshotParameters) extends Bundle {
+class HamshotCoreIO(implicit p: HamshotParameters[_]) extends Bundle {
   val imem       = new FetchPort
   val dmem       = new DataPort
   val hartId     = Input(UInt(32.W))
@@ -52,7 +52,7 @@ class HamshotCoreIO(implicit p: HamshotParameters) extends Bundle {
   *   pulses aligned with control instruction resolution. When `Sim` is false,
   *   no observation port is generated.
   */
-class HamshotCore(implicit p: HamshotParameters) extends Module {
+class HamshotCore(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new HamshotCoreIO)
 
   // Module Instances

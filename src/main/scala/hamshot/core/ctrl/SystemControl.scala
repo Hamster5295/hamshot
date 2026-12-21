@@ -21,7 +21,7 @@ import hamshot.isa.Priv
 import hamshot.isa.SystemOp
 import hamshot.isa.TrapCause
 
-class SystemControlIO(implicit p: HamshotParameters) extends Bundle {
+class SystemControlIO(implicit p: HamshotParameters[_]) extends Bundle {
   val hartId     = Input(UInt(32.W))
   val interrupts = Input(new InterruptInputs)
 
@@ -60,7 +60,7 @@ class SystemControlIO(implicit p: HamshotParameters) extends Bundle {
 }
 
 /** CSR file, serialized SYSTEM/CSR execution and cache-maintenance control. */
-class SystemControl(implicit p: HamshotParameters) extends Module {
+class SystemControl(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new SystemControlIO)
 
   // CSR & Maintenance Modules

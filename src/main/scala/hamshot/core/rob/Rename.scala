@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameters
 
-class RenameIO(implicit p: HamshotParameters) extends Bundle {
+class RenameIO(implicit p: HamshotParameters[_]) extends Bundle {
   val alloc   = Input(Vec(2, Valid(new DispatchEntry)))
   val tail    = Input(UInt(RobConfig.IdxWidth.W))
   val token   = Output(Vec(2, new IssueToken))
@@ -22,7 +22,7 @@ class RenameIO(implicit p: HamshotParameters) extends Bundle {
   * copy or ROB-wide associative recovery. p0 is never allocated or released.
   * All names initially read zero, including f0 (architectural index 32).
   */
-class Rename(implicit p: HamshotParameters) extends Module {
+class Rename(implicit p: HamshotParameters[_]) extends Module {
   val io    = IO(new RenameIO)
   val rat   = RegInit(VecInit(Seq.fill(1 << p.ArchWidth)(0.U(p.PhysWidth.W))))
   val free  = RegInit(((BigInt(1) << p.PhysCount) - 2).U(p.PhysCount.W))

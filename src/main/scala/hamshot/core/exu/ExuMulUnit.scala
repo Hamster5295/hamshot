@@ -8,13 +8,13 @@ import hamshot.core.rob.Completion
 import hamshot.core.rob.RegWrite
 import hamshot.core.rob.RobConfig
 
-class MulResult(implicit p: HamshotParameters) extends Bundle {
+class MulResult(implicit p: HamshotParameters[_]) extends Bundle {
   val idx    = UInt(RobConfig.IdxWidth.W)
   val pd     = UInt(p.PhysWidth.W)
   val result = UInt(32.W)
 }
 
-class ExuMulReq(implicit p: HamshotParameters) extends Bundle {
+class ExuMulReq(implicit p: HamshotParameters[_]) extends Bundle {
   val idx = UInt(RobConfig.IdxWidth.W)
   val pd  = UInt(p.PhysWidth.W)
   val a   = UInt(32.W)
@@ -22,7 +22,7 @@ class ExuMulReq(implicit p: HamshotParameters) extends Bundle {
   val op  = UInt(3.W)
 }
 
-class ExuMulUnitIO(implicit p: HamshotParameters) extends Bundle {
+class ExuMulUnitIO(implicit p: HamshotParameters[_]) extends Bundle {
   val flush      = Input(Bool())
   val req        = Input(Valid(new ExuMulReq))
   val reqPending = Input(Bool())
@@ -50,7 +50,7 @@ class ExuMulUnitIO(implicit p: HamshotParameters) extends Bundle {
   * all queue valid bits. A mispredict redirect removes queue entries younger
   * than the redirecting instruction.
   */
-class ExuMulUnit(implicit p: HamshotParameters) extends Module {
+class ExuMulUnit(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new ExuMulUnitIO)
 
   val pending = RegInit(

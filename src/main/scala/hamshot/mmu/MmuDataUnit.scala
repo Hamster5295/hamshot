@@ -8,7 +8,7 @@ import hamshot.core.MmuCsrContext
 import hamshot.isa.AtomicOp
 import hamshot.isa.Priv
 
-class MmuDataUnitIO(implicit p: HamshotParameters) extends Bundle {
+class MmuDataUnitIO(implicit p: HamshotParameters[_]) extends Bundle {
   val dmem     = Flipped(new DataPort)
   val dmemPhys = new DataPort
 
@@ -29,7 +29,7 @@ class MmuDataUnitIO(implicit p: HamshotParameters) extends Bundle {
   * a hit with D clear requests a page-table walk to update the PTE. Fault
   * responses wait for all older physical data responses to drain.
   */
-class MmuDataUnit(implicit p: HamshotParameters) extends Module {
+class MmuDataUnit(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new MmuDataUnitIO)
 
   // CSR Context

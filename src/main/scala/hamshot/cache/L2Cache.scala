@@ -30,13 +30,13 @@ import hamshot.utils.CoreUtils.mergeBytes
   *   L1 line requests, forward the lower-level response stream directly to the
   *   requester instead of buffering and replaying the whole line.
   */
-class L2CacheIO(implicit p: HamshotParameters) extends Bundle {
+class L2CacheIO(implicit p: HamshotParameters[_]) extends Bundle {
   val clients = Vec(6, Flipped(new BiuClient))
   val snoop   = Vec(4, Decoupled(new CacheSnoopReq))
   val biu     = new BiuClient
 }
 
-class L2Cache(implicit p: HamshotParameters) extends Module {
+class L2Cache(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new L2CacheIO)
 
   private val arbiter   = Module(new L2ClientArbiter)

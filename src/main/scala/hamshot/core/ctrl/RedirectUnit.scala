@@ -8,7 +8,7 @@ import hamshot.core.PcRedirect
 import hamshot.core.frontend.branch.BpuRecover
 import hamshot.core.rob.RobConfig
 
-class RedirectUnitIO(implicit p: HamshotParameters) extends Bundle {
+class RedirectUnitIO(implicit p: HamshotParameters[_]) extends Bundle {
   val branchFlush = Input(Valid(new BranchFlushPayload))
 
   val trapRedirect  = Input(Valid(new PcRedirect))
@@ -28,7 +28,7 @@ class RedirectUnitIO(implicit p: HamshotParameters) extends Bundle {
 }
 
 /** Registers pipeline redirects and assembles BPU recovery metadata. */
-class RedirectUnit(implicit p: HamshotParameters) extends Module {
+class RedirectUnit(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new RedirectUnitIO)
 
   private val branchFlushValidQ    = RegNext(io.branchFlush.valid, false.B)

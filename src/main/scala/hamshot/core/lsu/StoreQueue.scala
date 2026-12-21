@@ -39,7 +39,7 @@ class StoreQueueIO extends Bundle {
 /** Packed in dispatch order. Only a successful head response removes a store;
   * redirects truncate a suffix and traps discard all reservations.
   */
-class StoreQueue(implicit p: HamshotParameters) extends Module {
+class StoreQueue(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new StoreQueueIO)
 
   val depth   = 4

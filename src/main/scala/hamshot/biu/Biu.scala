@@ -2,6 +2,7 @@ package hamshot.biu
 
 import chisel3._
 import chisel3.util._
+import hamshot.BiuParameters
 import hamshot.HamshotParameters
 
 /**
@@ -73,9 +74,14 @@ private class BiuArbRequest extends Bundle {
   * define any external bus IO; SimpleBiu and AxiBiu extend it and add their
   * own bus-facing ports.
   */
-abstract class Biu(implicit p: HamshotParameters) extends Module {
-  protected def makeIo(): BiuBaseIO = new BiuBaseIO
-  val io = IO(makeIo())
+abstract class Biu[P <: BiuParameters](
+    val p: HamshotParameters[P],
+) extends Module {
+  type BusIO <: BiuBaseIO
+  type ExternalIO = P#ExternalIO
+  protected def makeIo(): BusIO
+  val io:                 BusIO = IO(makeIo())
+  def externalIo:         ExternalIO
 
   private val reqArb = Module(
     new RRArbiter(new BiuArbRequest, Biu.ClientCount),

@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameters
 
-class FetchMetaQueueIO(implicit p: HamshotParameters) extends Bundle {
+class FetchMetaQueueIO(implicit p: HamshotParameters[_]) extends Bundle {
   val flush        = Input(Bool())
   val flushGranted = Input(Bool())
   val push         = Input(Bool())
@@ -16,7 +16,7 @@ class FetchMetaQueueIO(implicit p: HamshotParameters) extends Bundle {
 }
 
 /** Four-entry FIFO tracking skipping and stale state of in-flight fetch packets. */
-class FetchMetaQueue(implicit p: HamshotParameters) extends Module {
+class FetchMetaQueue(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new FetchMetaQueueIO)
 
   private val cacheOn = p.L1Cache.I.Enabled

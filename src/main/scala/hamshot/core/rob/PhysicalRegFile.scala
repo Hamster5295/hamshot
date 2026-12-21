@@ -4,12 +4,12 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameters
 
-class RegWrite(implicit p: HamshotParameters) extends Bundle {
+class RegWrite(implicit p: HamshotParameters[_]) extends Bundle {
   val addr = UInt(p.PhysWidth.W)
   val data = UInt(32.W)
 }
 
-class PhysicalRegFileIO(implicit p: HamshotParameters) extends Bundle {
+class PhysicalRegFileIO(implicit p: HamshotParameters[_]) extends Bundle {
   val readAddr = Input(Vec(if (p.ExtF) 6 else 5, UInt(p.PhysWidth.W)))
   val readData = Output(Vec(readAddr.size, UInt(32.W)))
   val write    = Input(Vec(4, Valid(new RegWrite)))
@@ -19,7 +19,7 @@ class PhysicalRegFileIO(implicit p: HamshotParameters) extends Bundle {
 
 /** Four-write-port physical register file. All completions commit in the
   * cycle they arrive, so reads never stall on a pending writeback queue. */
-class PhysicalRegFile(implicit p: HamshotParameters) extends Module {
+class PhysicalRegFile(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new PhysicalRegFileIO)
   io.draining := false.B
 

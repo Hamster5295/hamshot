@@ -11,12 +11,12 @@ class TageEntry(val tagW: Int, val ctrW: Int) extends Bundle {
   val use   = UInt(2.W)
 }
 
-class TagePrediction(implicit p: HamshotParameters) extends Bundle {
+class TagePrediction(implicit p: HamshotParameters[_]) extends Bundle {
   val taken    = Bool()
   val bhtIndex = UInt(p.Branch.Gshare.GhrWidth.W)
 }
 
-class TagePredictorIO(implicit p: HamshotParameters) extends Bundle {
+class TagePredictorIO(implicit p: HamshotParameters[_]) extends Bundle {
   val query       = Input(Vec(3, new BpuQuery))
   val prediction  = Output(Vec(3, new TagePrediction))
   val bhtUpdate   = Input(Vec(2, Valid(new BpuBhtUpdate)))
@@ -32,7 +32,7 @@ class TagePredictorIO(implicit p: HamshotParameters) extends Bundle {
   * pending queue so two conditional branches can retire in one cycle without
   * adding a second table write port.
   */
-class TagePredictor(implicit p: HamshotParameters) extends Module {
+class TagePredictor(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new TagePredictorIO)
 
   private val gshareParam = p.Branch.Gshare

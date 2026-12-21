@@ -9,24 +9,25 @@ import hamshot.core.csr.InterruptInputs
 /**
   * Chip-level top: HamshotCore + PMA/L1 caches + selected BIU.
   *
-  * The external memory interface is selected at elaboration time by
-  * HamshotParameters.BiuKind. The default "simple" variant exposes the
-  * normalized Decoupled BIU interface; "axi" exposes an AXI4 master.
+  * The concrete BIU type is determined by the generic parameter `T` and its
+  * bus parameter type `P`. The external memory interface is exposed directly
+  * through `HamshotIO`.
   */
-class HamshotIO(implicit p: HamshotParameters) extends Bundle {
+class HamshotIO[P <: BiuParameters](implicit p: HamshotParameters[P])
+    extends Bundle {
   val interrupts = Input(new InterruptInputs)
   val sim        = if (p.Sim) Some(Output(new SimPort)) else None
-  val biu        =
-    if (p.BiuKind == "simple") Some(new SimpleBiuBusIO) else None
-  val axi =
-    if (p.BiuKind == "axi") Some(new AxiMasterIO) else None
+  val biu: P#ExternalIO = p.Biu.makeExternalIO()
 }
 
-class Hamshot(implicit p: HamshotParameters) extends Module {
-  val io = IO(new HamshotIO)
+class Hamshot[T <: Biu[P], P <: BiuParameters](
+    biuGen: HamshotParameters[P] => T,
+)(implicit p: HamshotParameters[P])
+    extends Module {
+  val io = IO(new HamshotIO[P])
 
-  val core = Module(new HamshotCore)
-  val mem  = Module(new MemorySubsystem)
+  val core = Module(new HamshotCore()(p))
+  val mem  = Module(new MemorySubsystem()(p))
 
   core.io.imem <> mem.io.imem
   core.io.dmem <> mem.io.dmem
@@ -44,21 +45,11 @@ class Hamshot(implicit p: HamshotParameters) extends Module {
   core.io.dcacheStats    := mem.io.dStats
   core.io.interrupts <> io.interrupts
 
-  val biu: Biu = p.BiuKind match {
-    case "axi" => Module(new AxiBiu)
-    case _     => Module(new SimpleBiu)
-  }
+  val biu = Module(biuGen(p))
   for (i <- 0 until Biu.ClientCount) {
     mem.io.biu(i) <> biu.io.clients(i)
   }
-
-  if (p.BiuKind == "simple") {
-    val sio = biu.asInstanceOf[SimpleBiu].io.asInstanceOf[SimpleBiuIO]
-    sio.bus <> io.biu.get
-  } else {
-    val aio = biu.asInstanceOf[AxiBiu].io.asInstanceOf[AxiBiuIO]
-    aio.axi <> io.axi.get
-  }
+  biu.externalIo <> io.biu
 
   if (p.Sim) {
     io.sim.get := core.io.sim.get

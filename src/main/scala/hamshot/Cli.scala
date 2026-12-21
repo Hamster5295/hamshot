@@ -2,6 +2,7 @@ package hamshot
 
 import com.gu.spy._
 import hammer._
+import hamshot.biu._
 import hamshot.soc.HamshotDual
 import org.rogach.scallop._
 import os.Path
@@ -46,9 +47,9 @@ object Cli extends App {
     val path = Path(cli.config.getOrElse(""), os.pwd)
     if (!os.exists(path)) {
       println(s"> Config '${path}' not found, using default Parameters")
-      HamshotParameters()
+      HamshotConfig()
     } else {
-      val result = toml.Toml.parseAs[HamshotParameters](os.read(path))
+      val result = toml.Toml.parseAs[HamshotConfig](os.read(path))
       result match {
         case Right(param) => param
         case Left(e)      => {
@@ -59,7 +60,7 @@ object Cli extends App {
     }
   } else {
     println("> Config not provided, using default Parameters")
-    HamshotParameters()
+    HamshotConfig()
   }
 
   println()
@@ -73,9 +74,46 @@ object Cli extends App {
   println()
 
   println(s"> Generating SystemVerilog (${cli.core()})...")
-  cli.core() match {
-    case "dual" => Export(new HamshotDual()(conf), wrappedArgs, firOpts)
-    case _      => Export(new Hamshot()(conf), wrappedArgs, firOpts)
+  if (conf.BiuKind == "axi") {
+    val params = conf.toAxi
+    cli.core() match {
+      case "dual" =>
+        Export(
+          new HamshotDual((p: HamshotParameters[AxiBiuParameters]) =>
+            new AxiBiu(p),
+          )(params),
+          wrappedArgs,
+          firOpts,
+        )
+      case _ =>
+        Export(
+          new Hamshot((p: HamshotParameters[AxiBiuParameters]) =>
+            new AxiBiu(p),
+          )(params),
+          wrappedArgs,
+          firOpts,
+        )
+    }
+  } else {
+    val params = conf.toSimple
+    cli.core() match {
+      case "dual" =>
+        Export(
+          new HamshotDual((p: HamshotParameters[SimpleBiuParameters]) =>
+            new SimpleBiu(p),
+          )(params),
+          wrappedArgs,
+          firOpts,
+        )
+      case _ =>
+        Export(
+          new Hamshot((p: HamshotParameters[SimpleBiuParameters]) =>
+            new SimpleBiu(p),
+          )(params),
+          wrappedArgs,
+          firOpts,
+        )
+    }
   }
   println(s"> Generated SystemVerilog in ${Path(out, os.pwd).toString()}")
 }

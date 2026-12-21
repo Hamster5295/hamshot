@@ -1,6 +1,9 @@
 package hamshot
 
+import chisel3._
 import chisel3.util.log2Ceil
+import hamshot.biu.AxiMasterIO
+import hamshot.biu.SimpleBiuBusIO
 
 case class FpuParameters(
     val MulStages: Int = 2,
@@ -138,7 +141,82 @@ object PmaRegion {
   )
 }
 
-case class HamshotParameters(
+abstract class BiuParameters {
+  type ExternalIO <: Data
+  def makeExternalIO(): ExternalIO
+}
+
+case class SimpleBiuParameters() extends BiuParameters {
+  type ExternalIO = SimpleBiuBusIO
+  def makeExternalIO(): SimpleBiuBusIO = new SimpleBiuBusIO
+}
+
+case class AxiBiuParameters() extends BiuParameters {
+  type ExternalIO = AxiMasterIO
+  def makeExternalIO(): AxiMasterIO = new AxiMasterIO
+}
+
+case class HamshotParameters[P <: BiuParameters](
+    val Sim:         Boolean = false,
+    val Fpga:        Boolean = false,
+    val HartId:      Int = 0,
+    val IssueDepth:  Int = 9,
+    val XLEN:        Int = 32,
+    val AddrWidth:   Int = 32,
+    val ResetVector: String = "x80000000",
+
+    // ISA extensions
+    val ExtF: Boolean = false,
+
+    // Branch predictor
+    val Branch: BranchParameters = BranchParameters(),
+
+    // Floating-point unit
+    val Fpu: FpuParameters = FpuParameters(),
+
+    // L1 caches, shared L2 cache and static PMA map
+    val L1Cache: L1CacheParameters = L1CacheParameters(),
+    val L2Cache: L2CacheParameters = L2CacheParameters(),
+    val Pma:     List[PmaRegion] = PmaRegion.Defaults,
+
+    // Firtool options
+    val FirOpts: List[String] = List(),
+
+    // Bus interface unit parameters
+    val Biu: P,
+) {
+  require(XLEN == 32, "XLEN is limited to 32")
+  require(AddrWidth == 32, "AddrWidth is limited to 32")
+  require(IssueDepth >= 4 && IssueDepth <= 16)
+  require(HartId >= 0 && HartId < 1024, "HartId out of range")
+
+  // Unified rename namespace. p0 is immutable, including for the initial
+  // mappings of all architectural registers. f0 may acquire a nonzero mapping.
+  val ArchWidth = if (ExtF) 6 else 5
+  val PhysCount = if (ExtF) 96 else 64
+  val PhysWidth = log2Ceil(PhysCount)
+
+  val ResetValue: BigInt =
+    BigInt(ResetVector.stripPrefix("0x").stripPrefix("x"), 16)
+
+  val XRegAddrWidth: Int = log2Ceil(XLEN)
+
+  require(
+    ResetValue >= 0 && ResetValue < (BigInt(1) << XLEN),
+    "ResetVector out of range",
+  )
+  require((ResetValue & 1) == 0, "ResetVector must be 2-byte aligned")
+  for (i <- Pma.indices; j <- 0 until i) {
+    val a       = Pma(i)
+    val b       = Pma(j)
+    val overlap =
+      a.BaseValue < b.BaseValue + b.SizeValue &&
+        b.BaseValue < a.BaseValue + a.SizeValue
+    require(!overlap, "PMA regions must not overlap")
+  }
+}
+
+case class HamshotConfig(
     val Sim:         Boolean = false,
     val Fpga:        Boolean = false,
     val HartId:      Int = 0,
@@ -168,39 +246,35 @@ case class HamshotParameters(
     // Firtool options
     val FirOpts: List[String] = List(),
 ) {
-  require(XLEN == 32, "XLEN is limited to 32")
-  require(AddrWidth == 32, "AddrWidth is limited to 32")
-  require(IssueDepth >= 4 && IssueDepth <= 16)
-  require(HartId >= 0 && HartId < 1024, "HartId out of range")
-
-  // Unified rename namespace. p0 is immutable, including for the initial
-  // mappings of all architectural registers. f0 may acquire a nonzero mapping.
-  val ArchWidth = if (ExtF) 6 else 5
-  val PhysCount = if (ExtF) 96 else 64
-  val PhysWidth = log2Ceil(PhysCount)
-
-  val ResetValue: BigInt =
-    BigInt(ResetVector.stripPrefix("0x").stripPrefix("x"), 16)
-
-  val XRegAddrWidth: Int = log2Ceil(XLEN)
-
-  require(
-    ResetValue >= 0 && ResetValue < (BigInt(1) << XLEN),
-    "ResetVector out of range",
-  )
-  require((ResetValue & 1) == 0, "ResetVector must be 2-byte aligned")
   require(
     BiuKind == "simple" || BiuKind == "axi",
     "BiuKind must be \"simple\" or \"axi\"",
   )
-  for (i <- Pma.indices; j <- 0 until i) {
-    val a       = Pma(i)
-    val b       = Pma(j)
-    val overlap =
-      a.BaseValue < b.BaseValue + b.SizeValue &&
-        b.BaseValue < a.BaseValue + a.SizeValue
-    require(!overlap, "PMA regions must not overlap")
-  }
+
+  def toParameters[P <: BiuParameters](biu: P): HamshotParameters[P] =
+    HamshotParameters(
+      Sim = Sim,
+      Fpga = Fpga,
+      HartId = HartId,
+      IssueDepth = IssueDepth,
+      XLEN = XLEN,
+      AddrWidth = AddrWidth,
+      ResetVector = ResetVector,
+      ExtF = ExtF,
+      Branch = Branch,
+      Fpu = Fpu,
+      L1Cache = L1Cache,
+      L2Cache = L2Cache,
+      Pma = Pma,
+      FirOpts = FirOpts,
+      Biu = biu,
+    )
+
+  def toSimple: HamshotParameters[SimpleBiuParameters] =
+    toParameters(SimpleBiuParameters())
+
+  def toAxi: HamshotParameters[AxiBiuParameters] =
+    toParameters(AxiBiuParameters())
 }
 
 case class TargetBufferParameters(

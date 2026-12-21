@@ -14,7 +14,7 @@ class SerialExec0 extends Bundle {
   val nextPc = UInt(32.W)
 }
 
-class CompletionUnitIO(implicit p: HamshotParameters) extends Bundle {
+class CompletionUnitIO(implicit p: HamshotParameters[_]) extends Bundle {
   val exuComp       = Input(Vec(2, new Completion))
   val exuBypassComp = Input(new Completion)
   val exuMulComp    = Input(Valid(new Completion))
@@ -34,7 +34,7 @@ class CompletionUnitIO(implicit p: HamshotParameters) extends Bundle {
 }
 
 /** Aggregates ROB completion ports and produces issue/wake vectors. */
-class CompletionUnit(implicit p: HamshotParameters) extends Module {
+class CompletionUnit(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new CompletionUnitIO)
 
   private val comp = Wire(Vec(4, new Completion))

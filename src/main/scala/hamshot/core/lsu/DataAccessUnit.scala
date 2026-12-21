@@ -12,7 +12,7 @@ import hamshot.core.rob.RetireEntry
 import hamshot.core.rob.RobConfig
 import hamshot.isa.OpClass
 
-class DataAccessUnitIO(implicit p: HamshotParameters) extends Bundle {
+class DataAccessUnitIO(implicit p: HamshotParameters[_]) extends Bundle {
   val dmem = new DataPort
 
   val alloc = Input(Vec(2, Valid(new DispatchEntry)))
@@ -40,7 +40,7 @@ class DataAccessUnitIO(implicit p: HamshotParameters) extends Bundle {
 }
 
 /** LSU, serialized atomic engine and ordered data-port router. */
-class DataAccessUnit(implicit p: HamshotParameters) extends Module {
+class DataAccessUnit(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new DataAccessUnitIO)
 
   private val lsu: LsuBase = if (p.L1Cache.D.Enabled) {

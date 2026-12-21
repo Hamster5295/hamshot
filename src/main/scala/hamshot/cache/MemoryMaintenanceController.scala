@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameters
 
-class MemoryMaintenanceControllerIO(implicit p: HamshotParameters)
+class MemoryMaintenanceControllerIO(implicit p: HamshotParameters[_])
     extends Bundle {
   val reqValid  = Input(Bool())
   val reqBits   = Input(new CacheMaintenanceReq)
@@ -26,7 +26,7 @@ class MemoryMaintenanceControllerIO(implicit p: HamshotParameters)
 }
 
 /** Memory-side cache flush/invalidate maintenance sequencer. */
-class MemoryMaintenanceController(implicit p: HamshotParameters)
+class MemoryMaintenanceController(implicit p: HamshotParameters[_])
     extends Module {
   val io = IO(new MemoryMaintenanceControllerIO)
 

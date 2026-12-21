@@ -20,7 +20,7 @@ class AtomicResp extends Bundle {
   val tval   = UInt(32.W)
 }
 
-class AtomicUnitIO(implicit p: HamshotParameters) extends Bundle {
+class AtomicUnitIO(implicit p: HamshotParameters[_]) extends Bundle {
   val req  = Flipped(Decoupled(new AtomicReq))
   val resp = Valid(new AtomicResp)
   val dmem = new DataPort
@@ -43,7 +43,7 @@ class AtomicUnitIO(implicit p: HamshotParameters) extends Bundle {
   * The reservation is word-addressed and lives here; it is invalidated by
   * LR overwrite, SC, AMO, same-word retiring stores, mispredicts and traps.
   */
-class AtomicUnit(implicit p: HamshotParameters) extends Module {
+class AtomicUnit(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new AtomicUnitIO)
 
   // FSM & State

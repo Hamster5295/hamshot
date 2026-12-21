@@ -20,7 +20,7 @@ import hamshot.core.SfenceEvent
   * separate physical PTW port; software is expected to execute sfence.vma
   * (or the core's satp write maintenance flush) after modifying page tables.
   */
-class MmuIO(implicit p: HamshotParameters) extends Bundle {
+class MmuIO(implicit p: HamshotParameters[_]) extends Bundle {
   val imem     = Flipped(new FetchPort)
   val imemPhys = new FetchPort
   val dmem     = Flipped(new DataPort)
@@ -33,7 +33,7 @@ class MmuIO(implicit p: HamshotParameters) extends Bundle {
   val fetchFlush = Input(Bool())
 }
 
-class Mmu(implicit p: HamshotParameters) extends Module {
+class Mmu(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new MmuIO)
 
   private val tlb       = Module(new MmuTlb)

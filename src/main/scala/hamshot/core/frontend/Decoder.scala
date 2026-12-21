@@ -26,13 +26,13 @@ case class InstInfo(
     writeFpRd: Boolean = false,
 )
 
-class DecoderIO(implicit p: HamshotParameters) extends Bundle {
+class DecoderIO(implicit p: HamshotParameters[_]) extends Bundle {
   val inst = Input(UInt(32.W))
   val info = Output(new DecodeInfo)
 }
 
 /** Combinational instruction decoder; `info` is valid in the same cycle as `inst`. */
-class Decoder(implicit p: HamshotParameters) extends Module {
+class Decoder(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new DecoderIO)
 
   // Instruction Fields

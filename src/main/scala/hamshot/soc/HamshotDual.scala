@@ -18,17 +18,18 @@ import hamshot.core.csr.InterruptInputs
   * CLINT/PLIC/UART live outside this module on the external bus, with their
   * accesses routed through the uncached paths.
   */
-class HamshotDualIO(implicit p: HamshotParameters) extends Bundle {
+class HamshotDualIO[P <: BiuParameters](implicit p: HamshotParameters[P])
+    extends Bundle {
   val interrupts = Input(Vec(2, new InterruptInputs))
   val sim        = if (p.Sim) Some(Output(Vec(2, new SimPort))) else None
-  val biu        =
-    if (p.BiuKind == "simple") Some(new SimpleBiuBusIO) else None
-  val axi =
-    if (p.BiuKind == "axi") Some(new AxiMasterIO) else None
+  val biu: P#ExternalIO = p.Biu.makeExternalIO()
 }
 
-class HamshotDual(implicit p: HamshotParameters) extends Module {
-  val io = IO(new HamshotDualIO)
+class HamshotDual[T <: Biu[P], P <: BiuParameters](
+    biuGen: HamshotParameters[P] => T,
+)(implicit p: HamshotParameters[P])
+    extends Module {
+  val io = IO(new HamshotDualIO[P])
 
   require(
     p.L1Cache.I.LineBytes == p.L2Cache.LineBytes &&
@@ -83,20 +84,10 @@ class HamshotDual(implicit p: HamshotParameters) extends Module {
   busArb.io.in(3) <> mems(1).io.biu(Biu.IUncachedClient)
   busArb.io.in(4) <> mems(1).io.biu(Biu.DUncachedClient)
 
-  private val biu: Biu = p.BiuKind match {
-    case "axi" => Module(new AxiBiu)
-    case _     => Module(new SimpleBiu)
-  }
+  private val biu = Module(biuGen(p))
   biu.io.clients(0) <> busArb.io.out
   for (i <- 1 until Biu.ClientCount) {
     BiuUtils.tieIdle(biu.io.clients(i))
   }
-
-  if (p.BiuKind == "simple") {
-    val sio = biu.asInstanceOf[SimpleBiu].io.asInstanceOf[SimpleBiuIO]
-    sio.bus <> io.biu.get
-  } else {
-    val aio = biu.asInstanceOf[AxiBiu].io.asInstanceOf[AxiBiuIO]
-    aio.axi <> io.axi.get
-  }
+  biu.externalIo <> io.biu
 }

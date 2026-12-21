@@ -24,7 +24,7 @@ class PmaIO extends Bundle {
   * HamshotParameters.Pma and are decoded combinationally; unmatched addresses
   * always fault.
   */
-class Pma(implicit p: HamshotParameters) extends Module {
+class Pma(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new PmaIO)
 
   private def matches(addr: UInt): Vec[Bool] =

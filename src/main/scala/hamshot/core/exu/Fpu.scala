@@ -36,7 +36,7 @@ class FpuIO extends Bundle {
   * ([[FpAlu]]) to avoid the rounding limitations of the generic harith add/FMA
   * wrappers. The response holds result and the five IEEE exception flags.
   */
-class Fpu(implicit p: HamshotParameters) extends Module {
+class Fpu(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new FpuIO)
 
   // Submodules & Parameters

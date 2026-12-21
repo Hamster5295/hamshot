@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameters
 
-class FetchOutputQueueIO(implicit p: HamshotParameters) extends Bundle {
+class FetchOutputQueueIO(implicit p: HamshotParameters[_]) extends Bundle {
   val flush    = Input(Bool())
   val enqValid = Input(Vec(2, Bool()))
   val enqBits  = Input(Vec(2, new FetchInst))
@@ -13,7 +13,7 @@ class FetchOutputQueueIO(implicit p: HamshotParameters) extends Bundle {
 }
 
 /** Four-entry fetch output queue feeding the frontend dispatch slots. */
-class FetchOutputQueue(implicit p: HamshotParameters) extends Module {
+class FetchOutputQueue(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new FetchOutputQueueIO)
 
   private val queue = Reg(Vec(4, new FetchInst))

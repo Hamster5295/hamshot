@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import hamshot.HamshotParameters
 
-class RetAddrStackIO(implicit p: HamshotParameters) extends Bundle {
+class RetAddrStackIO(implicit p: HamshotParameters[_]) extends Bundle {
   val top        = Output(UInt(32.W))
   val empty      = Output(Bool())
   val update     = Input(Vec(2, Valid(new BpuRasUpdate)))
@@ -20,7 +20,7 @@ class RetAddrStackIO(implicit p: HamshotParameters) extends Bundle {
   * Two consecutive pushes target opposite banks, and the exported checkpoints
   * let redirect recovery restore the post-instruction stack pointer.
   */
-class RetAddrStack(implicit p: HamshotParameters) extends Module {
+class RetAddrStack(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new RetAddrStackIO)
 
   private val param   = p.Branch.RetAddrStack

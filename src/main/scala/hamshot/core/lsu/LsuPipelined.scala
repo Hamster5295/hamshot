@@ -10,7 +10,7 @@ import hamshot.core.rob.RobConfig
 import hamshot.isa.TrapCause
 
 /** Metadata for an issued uncached-memory/cache transaction. */
-class DMemMeta(implicit p: HamshotParameters) extends Bundle {
+class DMemMeta(implicit p: HamshotParameters[_]) extends Bundle {
   val isStore = Bool()
   val idx     = UInt(RobConfig.IdxWidth.W)
   val pd      = UInt(p.PhysWidth.W)
@@ -30,7 +30,7 @@ class DMemMeta(implicit p: HamshotParameters) extends Bundle {
   * forwarding remains a single-cycle bypass in the AGU stage. The legacy
   * serialized LSU is kept unchanged for Cache.Enabled=false builds.
   */
-class LsuPipelined(implicit p: HamshotParameters) extends LsuBase {
+class LsuPipelined(implicit p: HamshotParameters[_]) extends LsuBase {
   val io = IO(new LsuIO)
 
   // Metadata State

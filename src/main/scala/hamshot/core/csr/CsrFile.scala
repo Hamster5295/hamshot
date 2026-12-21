@@ -142,7 +142,7 @@ class CsrFileIO extends Bundle {
   * `mideleg`. Counter CSRs increment every cycle/retirement and are not
   * timing-comparable with an external reference model.
   */
-class CsrFile(implicit p: HamshotParameters) extends Module {
+class CsrFile(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new CsrFileIO)
 
   // Configuration

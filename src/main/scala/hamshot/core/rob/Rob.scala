@@ -7,7 +7,7 @@ import hamshot.core.BranchFlushPayload
 import hamshot.core.PcRedirect
 import hamshot.isa.OpClass
 
-class RobIO(implicit p: HamshotParameters) extends Bundle {
+class RobIO(implicit p: HamshotParameters[_]) extends Bundle {
   val alloc           = Input(Vec(2, Valid(new DispatchEntry)))
   val firstSerial     = Input(Bool())
   val comp            = Input(Vec(4, new Completion))
@@ -81,7 +81,7 @@ class RobException extends Bundle {
   * execution of survivors and outstanding responses can continue. Undo walks
   * at most two records per cycle from the old tail down to the new tail.
   */
-class Rob(implicit p: HamshotParameters) extends Module {
+class Rob(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new RobIO)
   import RobConfig._
 

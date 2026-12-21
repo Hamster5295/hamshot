@@ -5,7 +5,7 @@ import chisel3.util._
 import hamshot.HamshotParameters
 import hamshot.isa.AluOp
 
-class AluIO(implicit p: HamshotParameters) extends Bundle {
+class AluIO(implicit p: HamshotParameters[_]) extends Bundle {
   val op     = Input(AluOp())
   val a      = Input(UInt(p.XLEN.W))
   val b      = Input(UInt(p.XLEN.W))
@@ -16,7 +16,7 @@ class AluIO(implicit p: HamshotParameters) extends Bundle {
 }
 
 /** Combinational ALU: result and comparison flags are valid in the same cycle. */
-class Alu(implicit p: HamshotParameters) extends Module {
+class Alu(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new AluIO)
 
   // Keep the carry-propagating add/sub path separate from the early logical,

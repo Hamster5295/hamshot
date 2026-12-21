@@ -6,7 +6,7 @@ import hamshot.DataPort
 import hamshot.HamshotParameters
 import hamshot.core.SfenceEvent
 
-class PageTableWalkerIO(implicit p: HamshotParameters) extends Bundle {
+class PageTableWalkerIO(implicit p: HamshotParameters[_]) extends Bundle {
   val start = Flipped(Decoupled(new PtwRequest))
   val ptw   = new DataPort
 
@@ -26,7 +26,7 @@ class PageTableWalkerIO(implicit p: HamshotParameters) extends Bundle {
   * suppress live results and fills while allowing the outstanding PTW response
   * to drain.
   */
-class PageTableWalker(implicit p: HamshotParameters) extends Module {
+class PageTableWalker(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new PageTableWalkerIO)
 
   // FSM & Request State

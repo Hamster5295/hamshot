@@ -6,7 +6,7 @@ import hamshot.HamshotParameters
 import hamshot.core.rob.RobConfig
 
 /** Complete branch-mispredict redirect payload. */
-class BranchFlushPayload(implicit p: HamshotParameters) extends Bundle {
+class BranchFlushPayload(implicit p: HamshotParameters[_]) extends Bundle {
   val idx      = UInt(RobConfig.IdxWidth.W)
   val target   = UInt(32.W)
   val pc       = UInt(32.W)

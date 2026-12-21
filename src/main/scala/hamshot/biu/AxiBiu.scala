@@ -2,6 +2,7 @@ package hamshot.biu
 
 import chisel3._
 import chisel3.util._
+import hamshot.AxiBiuParameters
 import hamshot.HamshotParameters
 
 class AxiAw extends Bundle {
@@ -55,9 +56,12 @@ class AxiBiuIO extends BiuBaseIO {
   * outstanding transaction. Read bursts produce one response beat per R beat;
   * write transactions produce one completion response after the B handshake.
   */
-class AxiBiu(implicit p: HamshotParameters) extends Biu {
-  override protected def makeIo(): BiuBaseIO = new AxiBiuIO
-  private val aio = io.asInstanceOf[AxiBiuIO]
+class AxiBiu(p: HamshotParameters[AxiBiuParameters])
+    extends Biu[AxiBiuParameters](p) {
+  type BusIO = AxiBiuIO
+  override protected def makeIo(): AxiBiuIO = new AxiBiuIO
+  private val aio = io
+  override val externalIo: AxiMasterIO = aio.axi
 
   private val sIdle      = 0.U(3.W)
   private val sAr        = 1.U(3.W)

@@ -9,7 +9,7 @@ import hamshot.biu.BiuClient
 import hamshot.biu.BiuUtils
 import hamshot.biu.BiuWriteData
 
-class L1ICacheIO(implicit p: HamshotParameters) extends Bundle {
+class L1ICacheIO(implicit p: HamshotParameters[_]) extends Bundle {
   val imem       = Flipped(new FetchPort)
   val biu        = new BiuClient
   val prefetch   = Flipped(Decoupled(new CachePrefetchReq))
@@ -36,7 +36,7 @@ class L1ICacheIO(implicit p: HamshotParameters) extends Bundle {
   * a core response or affecting hit/miss statistics. It is reserved for a
   * future prefetcher.
   */
-class L1ICache(implicit p: HamshotParameters) extends Module {
+class L1ICache(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new L1ICacheIO)
 
   // Parameters & Geometry

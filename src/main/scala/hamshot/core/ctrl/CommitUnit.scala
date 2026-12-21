@@ -23,7 +23,7 @@ class TrapReport extends Bundle {
   val inst      = UInt(32.W)
 }
 
-class CommitUnitIO(implicit p: HamshotParameters) extends Bundle {
+class CommitUnitIO(implicit p: HamshotParameters[_]) extends Bundle {
   val headEntry   = Input(new RetireEntry)
   val eHead1      = Input(new RetireEntry)
   val canCommit0  = Input(Bool())
@@ -40,7 +40,7 @@ class CommitUnitIO(implicit p: HamshotParameters) extends Bundle {
 }
 
 /** Trap arbitration and commit-time architectural side effects. */
-class CommitUnit(implicit p: HamshotParameters) extends Module {
+class CommitUnit(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new CommitUnitIO)
 
   private val head           = io.headEntry

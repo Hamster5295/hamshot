@@ -9,7 +9,7 @@ import hamshot.core.rob.RetireEntry
 import hamshot.core.rob.RobConfig
 import hamshot.isa.OpClass
 
-class AtomicControlIO(implicit p: HamshotParameters) extends Bundle {
+class AtomicControlIO(implicit p: HamshotParameters[_]) extends Bundle {
   val headEntry    = Input(new RetireEntry)
   val serialAtHead = Input(Bool())
   val head         = Input(UInt(RobConfig.IdxWidth.W))
@@ -28,7 +28,7 @@ class AtomicControlIO(implicit p: HamshotParameters) extends Bundle {
 }
 
 /** Serializes ROB-head atomic instructions and wraps the AtomicUnit engine. */
-class AtomicControl(implicit p: HamshotParameters) extends Module {
+class AtomicControl(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new AtomicControlIO)
 
   private val sIdle = 0.U(2.W)

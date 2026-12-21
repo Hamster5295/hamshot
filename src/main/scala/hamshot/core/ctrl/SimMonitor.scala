@@ -12,7 +12,7 @@ import hamshot.core.lsu.StoreCommitStatus
 import hamshot.core.rob.RetireEntry
 import hamshot.isa.OpClass
 
-class SimMonitorIO(implicit p: HamshotParameters) extends Bundle {
+class SimMonitorIO(implicit p: HamshotParameters[_]) extends Bundle {
   val sim = Output(new SimPort)
 
   val trap = Input(new TrapReport)
@@ -54,7 +54,7 @@ class SimMonitorIO(implicit p: HamshotParameters) extends Bundle {
 }
 
 /** Simulation-only commit trace and performance-monitor output. */
-class SimMonitor(implicit p: HamshotParameters) extends Module {
+class SimMonitor(implicit p: HamshotParameters[_]) extends Module {
   val io = IO(new SimMonitorIO)
 
   private val head = io.headEntry
