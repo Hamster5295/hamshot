@@ -4,12 +4,12 @@ import chisel3._
 import chisel3.util._
 import hamshot.cache.CacheMaintenanceReq
 import hamshot.cache.CacheStats
-import hamshot.core.control.CommitUnit
-import hamshot.core.control.CompletionUnit
-import hamshot.core.control.RedirectUnit
-import hamshot.core.control.SimMonitor
-import hamshot.core.control.SystemControl
 import hamshot.core.csr.InterruptInputs
+import hamshot.core.ctrl.CommitUnit
+import hamshot.core.ctrl.CompletionUnit
+import hamshot.core.ctrl.RedirectUnit
+import hamshot.core.ctrl.SimMonitor
+import hamshot.core.ctrl.SystemControl
 import hamshot.core.exu.Exu
 import hamshot.core.frontend.Frontend
 import hamshot.core.lsu.DataAccessUnit

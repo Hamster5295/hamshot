@@ -1,4 +1,4 @@
-package hamshot.core.control
+package hamshot.core.ctrl
 
 import chisel3._
 import chisel3.util._
