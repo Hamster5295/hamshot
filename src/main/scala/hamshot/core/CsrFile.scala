@@ -144,6 +144,14 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   val misaValue =
     if (p.ExtF) "h40141125".U(32.W) else "h40141105".U(32.W)
 
+  private val counter    = Module(new CsrCounterUnit)
+  private val irqCtrl    = Module(new CsrInterruptController)
+  private val trapRouter = Module(new CsrTrapRouter)
+
+  val mcycle   = counter.io.mcycle
+  val minstret = counter.io.minstret
+  val timeReg  = counter.io.time
+
   // Raw mstatus storage contains only writable state bits; SD is derived from
   // FS on read. Reset value matches RISC-V with U-mode implemented (MPP=U).
   val mstatusReg    = RegInit(0.U(32.W))
@@ -167,13 +175,10 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   val menvcfghReg   = RegInit(0.U(32.W))
   val senvcfgReg    = RegInit(0.U(32.W))
   val senvcfghReg   = RegInit(0.U(32.W))
-  val timeReg       = RegInit(0.U(64.W))
   val satpReg       = RegInit(0.U(32.W))
   val ssipReg       = RegInit(false.B)
   val stipReg       = RegInit(false.B)
   val seipSoftReg   = RegInit(false.B)
-  val mcycle        = RegInit(0.U(64.W))
-  val minstret      = RegInit(0.U(64.W))
   val fflagsReg     = RegInit(0.U(5.W))
   val frmReg        = RegInit(0.U(3.W))
 
@@ -185,82 +190,32 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
     Mux(mstatusSD, "h80000000".U, 0.U)
   val sstatus = mstatus & "h800c6162".U
 
-  val seip = io.interrupts.supervisorExternal || seipSoftReg
-  val mip  = Cat(
-    0.U(20.W),
-    io.interrupts.external,
-    0.U(1.W),
-    seip,
-    0.U(1.W),
-    io.interrupts.timer,
-    0.U(1.W),
-    stipReg,
-    0.U(1.W),
-    io.interrupts.software,
-    0.U(1.W),
-    ssipReg,
-    0.U(1.W),
-  )
-  val pending = mip & mieReg & "h00000aaa".U
+  val privS = privReg === Priv.S
 
-  val privM            = privReg === Priv.M
-  val privS            = privReg === Priv.S
-  val globalM          = privM && mstatus(3)
-  val mInterruptEnable = !privM || mstatus(3)
-  val sInterruptEnable = !privS || mstatus(1)
+  irqCtrl.io.interrupts := io.interrupts
+  irqCtrl.io.ssip       := ssipReg
+  irqCtrl.io.stip       := stipReg
+  irqCtrl.io.seipSoft   := seipSoftReg
+  irqCtrl.io.mie        := mieReg
+  irqCtrl.io.mideleg    := midelegReg
+  irqCtrl.io.priv       := privReg
+  irqCtrl.io.mstatus    := mstatus
+  irqCtrl.io.trapValid  := io.trap.valid
+  val mip = irqCtrl.io.mip
+  io.irq := irqCtrl.io.irq
 
-  def supervisorIrqPending(bit: Int): Bool = {
-    val delegated = midelegReg(bit)
-    val enabled   = Mux(delegated, !privM && sInterruptEnable, mInterruptEnable)
-    pending(bit) && enabled
-  }
-
-  val irqMei   = pending(11) && mInterruptEnable
-  val irqMsi   = pending(3) && mInterruptEnable
-  val irqMti   = pending(7) && mInterruptEnable
-  val irqSei   = supervisorIrqPending(9)
-  val irqSsi   = supervisorIrqPending(1)
-  val irqSti   = supervisorIrqPending(5)
-  val irqValid = irqMei || irqMsi || irqMti || irqSei || irqSsi || irqSti
-  val irqBits  = Mux(
-    irqMei,
-    11.U,
-    Mux(
-      irqMsi,
-      3.U,
-      Mux(
-        irqMti,
-        7.U,
-        Mux(irqSei, 9.U, Mux(irqSsi, 1.U, Mux(irqSti, 5.U, 0.U))),
-      ),
-    ),
-  )
-  // Register the arbitrated interrupt request. This removes privilege/delegation
-  // decode from the same-cycle trap/issue cone; interrupt recognition latency
-  // increases by one cycle, which is architectural margin between instructions.
-  val irqValidReg = RegInit(false.B)
-  val irqBitsReg  = RegInit(0.U(6.W))
-  // Drop the registered request on the trap edge so a stale interrupt cannot
-  // be accepted again in the first handler cycle before MIE is re-evaluated.
-  irqValidReg  := irqValid && !io.trap.valid
-  irqBitsReg   := irqBits
-  io.irq.valid := irqValidReg
-  io.irq.bits  := irqBitsReg
-
-  def tvecPc(reg: UInt): UInt = {
-    val base = Cat(reg(31, 2), "b00".U(2.W))
-    val vec  = base + Cat(io.trap.bits.cause, "b00".U(2.W))
-    Mux(io.trap.bits.interrupt && reg(1, 0) === 1.U, vec, base)
-  }
-  val trapDelegBit = Mux(
-    io.trap.bits.interrupt,
-    (midelegReg >> io.trap.bits.cause)(0),
-    (medelegReg >> io.trap.bits.cause)(0),
-  )
-  val trapToS = privReg =/= Priv.M && trapDelegBit
-  io.trapPc := Mux(trapToS, tvecPc(stvecReg), tvecPc(mtvecReg))
-  io.mretPc := mepcReg
-  io.sretPc := sepcReg
+  trapRouter.io.trap    := io.trap
+  trapRouter.io.medeleg := medelegReg
+  trapRouter.io.mideleg := midelegReg
+  trapRouter.io.priv    := privReg
+  trapRouter.io.mtvec   := mtvecReg
+  trapRouter.io.stvec   := stvecReg
+  trapRouter.io.mepc    := mepcReg
+  trapRouter.io.sepc    := sepcReg
+  io.trapPc             := trapRouter.io.trapPc
+  io.mretPc             := trapRouter.io.mretPc
+  io.sretPc             := trapRouter.io.sretPc
+  val trapToS = trapRouter.io.trapToS
 
   val readData  = WireDefault(0.U(32.W))
   val readValid = WireDefault(false.B)
@@ -528,15 +483,11 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   io.readValid := readValid && addrPrivOk && !satpBlocked && counterAccessOk
   io.readWrite := readWrite && addrPrivOk && !satpBlocked && counterAccessOk
 
-  val nextMcycle     = WireDefault(mcycle + 1.U)
-  val minstretPlus1  = minstret + 1.U
-  val minstretPlus2  = minstret + 2.U
-  val minstretRetire = Mux(
-    io.instRetire(1),
-    minstretPlus2,
-    Mux(io.instRetire(0), minstretPlus1, minstret),
-  )
-  val nextMinstret = WireDefault(minstretRetire)
+  counter.io.instRetire  := io.instRetire
+  counter.io.writeAddr   := io.write.bits.addr
+  counter.io.writeData   := io.write.bits.data
+  counter.io.writeEnable :=
+    io.write.valid && !io.trap.valid && !io.mret && !io.sret
 
   def legalizeMpp(mpp: UInt): UInt =
     Mux(mpp === 3.U, 3.U, Mux(mpp === 1.U, 1.U, 0.U))
@@ -673,18 +624,6 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
         stipReg     := wdata(5)
         seipSoftReg := wdata(9)
       }
-      is(CsrAddr.Mcycle) {
-        nextMcycle := Cat(mcycle(63, 32), wdata)
-      }
-      is(CsrAddr.Mcycleh) {
-        nextMcycle := Cat(wdata, mcycle(31, 0))
-      }
-      is(CsrAddr.Minstret) {
-        nextMinstret := Cat(minstret(63, 32), wdata)
-      }
-      is(CsrAddr.Minstreth) {
-        nextMinstret := Cat(wdata, minstret(31, 0))
-      }
     }
   }
 
@@ -696,10 +635,6 @@ class CsrFile(implicit p: HamshotParameter) extends Module {
   when(io.fpFlags.valid) {
     fflagsReg := fflagsReg | io.fpFlags.bits
   }
-
-  mcycle   := nextMcycle
-  minstret := nextMinstret
-  timeReg  := timeReg + 1.U
 
   io.state.mstatus  := mstatus
   io.state.misa     := misaValue
