@@ -112,10 +112,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
     RegInit(((p.ResetValue >> 1) & BigInt(3)).U(3.W))
   val haltFetch = RegInit(false.B)
 
-  val outQueue = Reg(Vec(4, new FetchInst))
-  val outHead  = RegInit(0.U(2.W))
-  val outTail  = RegInit(0.U(2.W))
-  val outCount = RegInit(0.U(3.W))
+  private val outputQueue = Module(new FetchOutputQueue)
 
   val rvc0 = Module(new RvcExpander)
   val rvc1 = Module(new RvcExpander)
@@ -328,8 +325,8 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   out1.faultPage := Mux(faultSecond, pageFaultSecond, false.B)
 
   // Enqueue extracted instructions independently of Frontend backpressure.
-  val enqSpace0  = outCount =/= 4.U
-  val enqSpace1  = outCount <= 2.U
+  val enqSpace0  = outputQueue.io.space(0)
+  val enqSpace1  = outputQueue.io.space(1)
   val enq0       = !io.redirect.valid && haveFirst && enqSpace0
   val pred0Taken = enq0 && !faultFirst && io.bpuPrediction(0).taken
   val enq1       = enq0 && !faultFirst && haveSecond && !pred0Taken && enqSpace1
@@ -344,16 +341,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   out1.predTaken    := pred1Taken
   out1.predTarget   := pred1.target
   out1.predBhtIndex := pred1.bhtIndex
-
-  val out1Head = (outHead + 1.U)(1, 0)
-  io.out(0).bits  := outQueue(outHead)
-  io.out(1).bits  := outQueue(out1Head)
-  io.out(0).valid := !io.redirect.valid && outCount =/= 0.U
-  io.out(1).valid := !io.redirect.valid && outCount > 1.U
-  val outPop0     = io.out(0).valid && io.out(0).ready
-  val outPop1     = outPop0 && io.out(1).valid && io.out(1).ready
-  val outPopCount =
-    Mux(outPop1, 2.U(3.W), Mux(outPop0, 1.U(3.W), 0.U(3.W)))
 
   io.bpuRasUpdate(0).valid         := enq0 && !faultFirst
   io.bpuRasUpdate(0).bits.isCall   := q0Call
@@ -566,18 +553,10 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   streamPcPlus2 := nextStreamPcPlus2
   streamPcPlus4 := nextStreamPcPlus4
 
-  val enqCount = enq0.asUInt +& enq1.asUInt
-  when(io.redirect.valid) {
-    outHead  := 0.U
-    outTail  := 0.U
-    outCount := 0.U
-  }.otherwise {
-    when(enq0)(outQueue(outTail) := out0)
-    when(enq1) {
-      outQueue((outTail + 1.U)(1, 0)) := out1
-    }
-    outTail  := (outTail + enqCount)(1, 0)
-    outHead  := (outHead + outPopCount)(1, 0)
-    outCount := outCount + Cat(0.U(1.W), enqCount) - outPopCount
-  }
+  outputQueue.io.flush       := io.redirect.valid
+  outputQueue.io.enqValid(0) := enq0
+  outputQueue.io.enqValid(1) := enq1
+  outputQueue.io.enqBits(0)  := out0
+  outputQueue.io.enqBits(1)  := out1
+  io.out <> outputQueue.io.out
 }
