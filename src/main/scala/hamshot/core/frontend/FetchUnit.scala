@@ -96,11 +96,6 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val hwTail  = RegInit(0.U(4.W))
   val hwCount = RegInit(0.U(5.W))
 
-  val metaEntries = RegInit(VecInit(Seq.fill(4)(0.U.asTypeOf(new FetchMeta))))
-  val metaHead    = RegInit(0.U(2.W))
-  val metaTail    = RegInit(0.U(2.W))
-  val metaCount   = RegInit(0.U(3.W))
-
   val liveOutstanding = RegInit(0.U(3.W))
   val streamPc        = RegInit(p.ResetValue.U(32.W))
   val streamPcPlus2   =
@@ -113,6 +108,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val haltFetch = RegInit(false.B)
 
   private val outputQueue = Module(new FetchOutputQueue)
+  private val metaQueue   = Module(new FetchMetaQueue)
 
   val rvc0 = Module(new RvcExpander)
   val rvc1 = Module(new RvcExpander)
@@ -130,9 +126,9 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   // Response handshake and direct empty-buffer bypass. When the halfword
   // buffer is empty, extraction observes the incoming response in the same
   // cycle instead of waiting for the register write, cutting redirect latency.
-  io.imem.resp.ready := metaCount =/= 0.U
-  val respFire  = io.imem.resp.valid && metaCount =/= 0.U
-  val metaFront = metaEntries(metaHead)
+  io.imem.resp.ready := metaQueue.io.count =/= 0.U
+  val respFire  = io.imem.resp.valid && metaQueue.io.count =/= 0.U
+  val metaFront = metaQueue.io.front
   val metaSkip  = Wire(UInt(3.W))
   metaSkip := metaFront.skip
   val respCurrent   = respFire && !metaFront.stale
@@ -414,7 +410,7 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   val redirectAlignedNext =
     Mux(io.redirect.valid, externalAlignedNext, predRedirectAlignedNext)
   val redirectSkip = Cat(0.U(1.W), redirectPc(2, 1))
-  val metaSpace    = metaCount < 4.U || io.imem.resp.valid
+  val metaSpace    = metaQueue.io.count < 4.U || io.imem.resp.valid
   val reqAddr      = Mux(flush, redirectAligned, nextReqAddr)
   val reqSkip      = Mux(flush, redirectSkip, nextReqSkip)
   // On a redirect the normal occupancy check is replaced by the redirect
@@ -449,54 +445,11 @@ class FetchUnit(implicit p: HamshotParameter) extends Module {
   }
 
   // Metadata FIFO and halfword FIFO updates.
-  if (cacheOn) {
-    when(flushGranted) {
-      metaHead  := 0.U
-      metaTail  := Mux(reqFire, 1.U(2.W), 0.U)
-      metaCount := Mux(reqFire, 1.U(3.W), 0.U)
-      for (i <- 0 until 4) {
-        metaEntries(i).stale := true.B
-      }
-      when(reqFire) {
-        metaEntries(0).stale := false.B
-        metaEntries(0).skip  := reqSkip
-      }
-    }.otherwise {
-      when(reqFire) {
-        metaTail := (metaTail + 1.U)(1, 0)
-      }
-      when(respFire) {
-        metaHead := (metaHead + 1.U)(1, 0)
-      }
-      metaCount := metaCount - respFire.asUInt + reqFire.asUInt
-      for (i <- 0 until 4) {
-        when(flush) {
-          metaEntries(i).stale := true.B
-        }
-        when(reqFire && metaTail === i.U) {
-          metaEntries(i).stale := false.B
-          metaEntries(i).skip  := reqSkip
-        }
-      }
-    }
-  } else {
-    when(reqFire) {
-      metaTail := (metaTail + 1.U)(1, 0)
-    }
-    when(respFire) {
-      metaHead := (metaHead + 1.U)(1, 0)
-    }
-    metaCount := metaCount - respFire.asUInt + reqFire.asUInt
-    for (i <- 0 until 4) {
-      when(flush) {
-        metaEntries(i).stale := true.B
-      }
-      when(reqFire && metaTail === i.U) {
-        metaEntries(i).stale := false.B
-        metaEntries(i).skip  := reqSkip
-      }
-    }
-  }
+  metaQueue.io.flush        := io.redirect.valid
+  metaQueue.io.flushGranted := flushGranted
+  metaQueue.io.push         := reqFire
+  metaQueue.io.pushSkip     := reqSkip
+  metaQueue.io.pop          := respFire
 
   // In a redirect cycle reqPossible reduces to metaHasSpace, so reqFire is
   // the same as a flush-only fire decision.
