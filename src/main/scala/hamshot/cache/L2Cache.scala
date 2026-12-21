@@ -39,6 +39,9 @@ class L2CacheIO(implicit p: HamshotParameter) extends Bundle {
 class L2Cache(implicit p: HamshotParameter) extends Module {
   val io = IO(new L2CacheIO)
 
+  private val arbiter   = Module(new L2ClientArbiter)
+  private val snoopUnit = Module(new L2SnoopUnit)
+
   private val c         = p.L2Cache
   private val sets      = c.Sets
   private val ways      = c.Ways
@@ -70,9 +73,7 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
   private val geo = new CacheGeometry(offW, idxW, wordW, 1, lineWords)
 
   private val lineBuf       = Reg(Vec(lineWords, UInt(32.W)))
-  private val snoopMask     = RegInit(0.U(4.W))
   private val activeClient  = RegInit(0.U(3.W))
-  private val rrPtr         = RegInit(0.U(3.W))
   private val opWrite       = RegInit(false.B)
   private val opAtomic      = RegInit(false.B)
   private val opAtomicOp    = RegInit(0.U(4.W))
@@ -128,52 +129,40 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
 
   // Default idle client/BIU/snoop interfaces.
   for (i <- 0 until 6) {
-    io.clients(i).req.ready   := false.B
     io.clients(i).wdata.ready := false.B
     io.clients(i).resp.valid  := false.B
     io.clients(i).resp.bits   := 0.U.asTypeOf(new BiuResponse)
-  }
-  for (i <- 0 until 4) {
-    io.snoop(i).valid     := false.B
-    io.snoop(i).bits.addr := 0.U
   }
   BiuUtils.tieIdle(io.biu)
 
   private val lastBeat = beatIdx === (lineWords - 1).U
 
   // Round-robin request selection while idle over six clients.
-  private def wrap6(raw: UInt): UInt =
-    Mux(raw >= 6.U, raw - 6.U, raw)(2, 0)
-  private val reqValid = VecInit((0 until 6).map(i => io.clients(i).req.valid))
-  private val rrRot    =
-    VecInit((0 until 6).map(off => reqValid(wrap6(rrPtr +& off.U))))
-  private val selOff = PriorityEncoder(rrRot)
-  private val selIdx = wrap6(rrPtr +& selOff)
-  when(state === sIdle) {
-    when(reqValid.asUInt.orR) {
-      io.clients(selIdx).req.ready := true.B
-    }
-    when(io.clients(selIdx).req.valid && io.clients(selIdx).req.ready) {
-      activeClient := selIdx
-      rrPtr        := Mux(selIdx === 5.U, 0.U, selIdx + 1.U)
-      opWrite      := io.clients(selIdx).req.bits.write
-      opAtomic     := io.clients(selIdx).req.bits.atomic
-      opAtomicOp   := io.clients(selIdx).req.bits.atomicOp
-      opAtomicSrc  := io.clients(selIdx).req.bits.atomicSrc
-      opAddr       := io.clients(selIdx).req.bits.addr
-      opLen        := io.clients(selIdx).req.bits.len
-      opLine       := geo.lineAddrOf(io.clients(selIdx).req.bits.addr)
-      opSet        := geo.setOf(io.clients(selIdx).req.bits.addr)
-      opTag        := geo.tagOf(io.clients(selIdx).req.bits.addr)
-      opWord       := geo.wordOf(io.clients(selIdx).req.bits.addr)
-      fillFault    := false.B
-      respFault    := false.B
-      state        := Mux(
-        io.clients(selIdx).req.bits.atomic,
-        sLookup,
-        Mux(io.clients(selIdx).req.bits.write, sReqWdata, sLookup),
-      )
-    }
+  arbiter.io.enable   := state === sIdle
+  arbiter.io.reqValid := VecInit((0 until 6).map(i => io.clients(i).req.valid))
+  for (i <- 0 until 6) {
+    io.clients(i).req.ready := arbiter.io.reqReady(i)
+  }
+  val selIdx = arbiter.io.selIdx
+  when(arbiter.io.fire) {
+    activeClient := selIdx
+    opWrite      := io.clients(selIdx).req.bits.write
+    opAtomic     := io.clients(selIdx).req.bits.atomic
+    opAtomicOp   := io.clients(selIdx).req.bits.atomicOp
+    opAtomicSrc  := io.clients(selIdx).req.bits.atomicSrc
+    opAddr       := io.clients(selIdx).req.bits.addr
+    opLen        := io.clients(selIdx).req.bits.len
+    opLine       := geo.lineAddrOf(io.clients(selIdx).req.bits.addr)
+    opSet        := geo.setOf(io.clients(selIdx).req.bits.addr)
+    opTag        := geo.tagOf(io.clients(selIdx).req.bits.addr)
+    opWord       := geo.wordOf(io.clients(selIdx).req.bits.addr)
+    fillFault    := false.B
+    respFault    := false.B
+    state        := Mux(
+      io.clients(selIdx).req.bits.atomic,
+      sLookup,
+      Mux(io.clients(selIdx).req.bits.write, sReqWdata, sLookup),
+    )
   }
 
   when(state === sReqWdata) {
@@ -207,23 +196,36 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     Mux(activeClient === 1.U, "b0010".U(4.W), 0.U),
   )
 
+  val snoopLoad     = WireDefault(false.B)
+  val snoopLoadMask = WireDefault(0.U(4.W))
+  snoopUnit.io.load     := snoopLoad
+  snoopUnit.io.loadMask := snoopLoadMask
+  snoopUnit.io.active   := state === sRdMissEvict ||
+    state === sWrHitInvalidate || state === sAtomicInvalidate
+  snoopUnit.io.evict      := state === sRdMissEvict
+  snoopUnit.io.lineAddr   := opLine
+  snoopUnit.io.victimLine := opVictimLine
+  io.snoop <> snoopUnit.io.snoop
+
   when(state === sLookup) {
     when(opAtomic) {
       when(lkHit) {
         opWay         := lkHitWay
         opVictimLine  := opLine
         opVictimDirty := dirty(lkHitWay)(opSet)
-        snoopMask     := dir(lkHitWay)(opSet)
+        snoopLoad     := true.B
+        snoopLoadMask := dir(lkHitWay)(opSet)
         state         := sAtomicInvalidate
       }.otherwise {
         state := sAtomicReq
       }
     }.elsewhen(opWrite) {
       when(lkHit) {
-        opWay     := lkHitWay
-        opKeepDir := dir(lkHitWay)(opSet) & writerDMask
-        snoopMask := dir(lkHitWay)(opSet) & ~writerDMask
-        state     := sWrHitInvalidate
+        opWay         := lkHitWay
+        opKeepDir     := dir(lkHitWay)(opSet) & writerDMask
+        snoopLoad     := true.B
+        snoopLoadMask := dir(lkHitWay)(opSet) & ~writerDMask
+        state         := sWrHitInvalidate
       }.otherwise {
         state := sBypassWrReq
       }
@@ -246,8 +248,9 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
         opVictimValid := lkVictimValid
         opVictimDirty := lkVictimValid && lkVictimDirty
         when(lkVictimValid && lkVictimDir.orR) {
-          snoopMask := lkVictimDir
-          state     := sRdMissEvict
+          snoopLoad     := true.B
+          snoopLoadMask := lkVictimDir
+          state         := sRdMissEvict
         }.elsewhen(lkVictimValid && lkVictimDirty) {
           rdIssue := 0.U
           state   := sVictimLoad
@@ -265,21 +268,7 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  // Snoop helper: drive the lowest set directory bit.
-  private val snIdx         = PriorityEncoder(snoopMask)
-  private val snoopInflight =
-    state === sRdMissEvict || state === sWrHitInvalidate ||
-      state === sAtomicInvalidate
-  when(snoopInflight && snoopMask.orR) {
-    io.snoop(snIdx).valid     := true.B
-    io.snoop(snIdx).bits.addr :=
-      Mux(state === sRdMissEvict, opVictimLine, opLine)
-    when(io.snoop(snIdx).fire) {
-      snoopMask := snoopMask & ~(1.U(4.W) << snIdx)
-    }
-  }
-
-  when(state === sRdMissEvict && !snoopMask.orR) {
+  when(state === sRdMissEvict && !snoopUnit.io.pending) {
     // All previous L1 sharers have acknowledged invalidation.
     for (w <- 0 until ways) {
       when(opWay === w.U) {
@@ -300,7 +289,7 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  when(state === sAtomicInvalidate && !snoopMask.orR) {
+  when(state === sAtomicInvalidate && !snoopUnit.io.pending) {
     for (w <- 0 until ways) {
       when(opWay === w.U) {
         dir(w)(opSet) := 0.U
@@ -320,7 +309,7 @@ class L2Cache(implicit p: HamshotParameter) extends Module {
     }
   }
 
-  when(state === sWrHitInvalidate && !snoopMask.orR) {
+  when(state === sWrHitInvalidate && !snoopUnit.io.pending) {
     when(wdataStrb === "b1111".U) {
       state := sWrHitCommit
     }.otherwise {
