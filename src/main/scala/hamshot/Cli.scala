@@ -73,47 +73,33 @@ object Cli extends App {
 
   println()
 
+  def exportTop[P <: BiuParameters, T <: Biu[P]](
+      params: HamshotParameters[P],
+      biuGen: HamshotParameters[P] => T,
+      dual:   Boolean,
+  ): Unit =
+    Export(
+      if (dual) new HamshotDual(biuGen)(params)
+      else new Hamshot(biuGen)(params),
+      wrappedArgs,
+      firOpts,
+    )
+
   println(s"> Generating SystemVerilog (${cli.core()})...")
-  if (conf.BiuKind == "axi") {
-    val params = conf.toAxi
-    cli.core() match {
-      case "dual" =>
-        Export(
-          new HamshotDual((p: HamshotParameters[AxiBiuParameters]) =>
-            new AxiBiu(p),
-          )(params),
-          wrappedArgs,
-          firOpts,
-        )
-      case _ =>
-        Export(
-          new Hamshot((p: HamshotParameters[AxiBiuParameters]) =>
-            new AxiBiu(p),
-          )(params),
-          wrappedArgs,
-          firOpts,
-        )
-    }
-  } else {
-    val params = conf.toSimple
-    cli.core() match {
-      case "dual" =>
-        Export(
-          new HamshotDual((p: HamshotParameters[SimpleBiuParameters]) =>
-            new SimpleBiu(p),
-          )(params),
-          wrappedArgs,
-          firOpts,
-        )
-      case _ =>
-        Export(
-          new Hamshot((p: HamshotParameters[SimpleBiuParameters]) =>
-            new SimpleBiu(p),
-          )(params),
-          wrappedArgs,
-          firOpts,
-        )
-    }
+  val dual = cli.core() == "dual"
+  conf.BiuKind match {
+    case "axi" =>
+      exportTop(
+        conf.toAxi,
+        (p: HamshotParameters[AxiBiuParameters]) => new AxiBiu(p),
+        dual,
+      )
+    case _ =>
+      exportTop(
+        conf.toSimple,
+        (p: HamshotParameters[SimpleBiuParameters]) => new SimpleBiu(p),
+        dual,
+      )
   }
   println(s"> Generated SystemVerilog in ${Path(out, os.pwd).toString()}")
 }
