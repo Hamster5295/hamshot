@@ -176,6 +176,28 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   private val opAfterWb   = RegInit(false.B)
   private val wbDataReady = RegInit(false.B)
 
+  // L0 Data Buffer
+
+  // Small direct-mapped word buffer. Hits are looked up on the incoming
+  // request and registered so the response arrives one cycle earlier than the
+  // BRAM hit path without putting the L0 tag compare on the wakeup cone.
+  private val l0Entries     = 128
+  private val l0IdxW        = log2Ceil(l0Entries)
+  private val l0TagW        = 32 - 2 - l0IdxW
+  private val l0EpochW      = 32
+  private val l0Epoch       = RegInit(1.U(l0EpochW.W))
+  private val l0Tag         = Mem(l0Entries, UInt((l0EpochW + l0TagW).W))
+  private val l0Data        = Mem(l0Entries, UInt(32.W))
+  private val l0AcceptReadQ = RegInit(false.B)
+  private val l0HitQ        = RegInit(false.B)
+  private val l0DataQ       = Reg(UInt(32.W))
+  private def l0IdxOf(addr: UInt): UInt = addr(l0IdxW + 1, 2)
+  private def l0TagOf(addr: UInt): UInt = addr(31, l0IdxW + 2)
+  private val l0RespValidQ = l0AcceptReadQ && l0HitQ
+  private val l0RespFire =
+    l0RespValidQ && !opRespValid && respEnq.ready
+  private val l0SlotFree = !l0RespValidQ || l0RespFire
+
   // Write-Through Queue State
 
   // Small write-through store queue. Coherent write-through hits update the
@@ -227,6 +249,17 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   inputReq.atomic    := io.dmem.req.valid && io.dmem.req.bits.atomic
   inputReq.atomicOp  := io.dmem.req.bits.atomicOp
   inputReq.atomicSrc := io.dmem.req.bits.atomicSrc
+
+  // Incoming L0 lookup for demand reads. Use the raw request address so the
+  // PMA/cacheable valid mux is not on the L0 tag-address path.
+  private val l0InAddr  = io.dmem.req.bits.addr
+  private val l0InIdx   = l0IdxOf(l0InAddr)
+  private val l0InRaw   = l0Tag.read(l0InIdx)
+  private val l0InTag   = l0InRaw(l0EpochW + l0TagW - 1, l0EpochW)
+  private val l0InEpoch = l0InRaw(l0EpochW - 1, 0)
+  private val l0InData  = l0Data.read(l0InIdx)
+  private val l0InMatch = l0InEpoch === l0Epoch &&
+    l0InTag === l0TagOf(l0InAddr)
 
   // Combinational lookup for the registered input request.
   private val candSet  = geo.setOf(s0Req.addr)
@@ -302,10 +335,14 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   private val s1CanTake     = !s1Valid || stageHitDone || wtMissDone
   private val s0AtomicStart = atomicIn && !opActive && !s1Valid &&
     wtEmpty && !io.flushReq
+  // An accepted request still enters s0, then its duplicate pipeline entry is
+  // dropped when the registered L0 response is presented a cycle later.
+  private val s0Kill    = s0Valid && l0RespValidQ
   private val s0Advance = s0Valid && !s0Req.atomic && !opActive &&
-    !s1MissStart && s1CanTake
+    !s1MissStart && s1CanTake && !s0Kill
   private val canAccept =
-    initDone && (!s0Valid || s0Advance) && !opActive && !opRespValid &&
+    initDone && l0SlotFree &&
+      (!s0Valid || s0Advance || s0Kill) && !opActive && !opRespValid &&
       !io.flushReq
 
   io.dmem.req.ready := canAccept
@@ -314,6 +351,10 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   private val acceptDemand   = io.dmem.req.fire
   private val acceptPrefetch =
     !io.dmem.req.valid && io.prefetch.valid && canAccept
+  private val l0AcceptReadRaw =
+    acceptDemand && !io.dmem.req.bits.write && !io.dmem.req.bits.atomic &&
+      (!s0Valid || s0Kill) && !s1Valid &&
+      !io.invalidate.valid && !io.snoop.fire
   private val s0Load             = acceptDemand || acceptPrefetch
   private val acceptPrefetchFlag = !acceptDemand && acceptPrefetch
 
@@ -353,9 +394,14 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   private val fillLast       = opBeatIdx === (lineWords - 1).U
   private val fillFinalFault = opFillFault || io.biu.resp.bits.fault
 
-  respEnq.valid := hitRespValid || opRespValid || wtMissRespValid
+  respEnq.valid := hitRespValid || l0RespValidQ || opRespValid ||
+    wtMissRespValid
   when(opRespValid) {
     respEnq.bits := opRespBits
+  }.elsewhen(l0RespValidQ) {
+    respEnq.bits.rdata     := l0DataQ
+    respEnq.bits.fault     := false.B
+    respEnq.bits.pageFault := false.B
   }.elsewhen(hitRespValid) {
     respEnq.bits.rdata     := Mux(s1Req.write, 0.U, hitData)
     respEnq.bits.fault     := false.B
@@ -375,7 +421,8 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   io.dmem.resp.bits  := respDeq.bits
   respDeq.ready      := io.dmem.resp.ready
 
-  io.stats.hit  := s1Valid && s1Fresh && !s1Prefetch && s1Hit
+  io.stats.hit := (s1Valid && s1Fresh && !s1Prefetch && s1Hit) ||
+    l0RespValidQ
   io.stats.miss := s1Valid && s1Fresh && !s1Prefetch && !s1Hit
 
   // BIU Request
@@ -485,8 +532,13 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   }
   when(s0Load) {
     s0Valid := true.B
-  }.elsewhen(s0Advance || s0AtomicStart) {
+  }.elsewhen(s0Advance || s0AtomicStart || s0Kill) {
     s0Valid := false.B
+  }
+  when(l0SlotFree) {
+    l0AcceptReadQ := l0AcceptReadRaw
+    l0HitQ        := l0InMatch
+    l0DataQ       := l0InData
   }
 
   // Lookup-result stage handling.
@@ -930,9 +982,34 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
     tagStorage.io.dirtyWrData(w) := Mux(fillDirty, opIsStore, true.B)
   }
 
+  // L0 Data Buffer Update
+
+  private val l0Clear = startMissClear || atomCleanClear || wbClear ||
+    invValid || snoopFire || flushStart ||
+    (fillWriteEn && (opFillFault || io.biu.resp.bits.fault))
+  private val hitRespFire = hitRespValid && respEnq.ready
+  private val fillL0Addr  = Cat(opTag, opSet, opBeatIdx, 0.U(2.W))
+  private val l0HitWrite  = storeHitFire || (hitRespFire && !s1Req.write)
+  private val l0WrEn      = l0HitWrite ||
+    (fillWriteEn && !opFillFault && !io.biu.resp.bits.fault)
+  private val l0WrAddr = Mux(l0HitWrite, s1Req.addr, fillL0Addr)
+  private val l0WrData = Mux(
+    storeHitFire,
+    storeMerged,
+    Mux(hitRespFire && !s1Req.write, hitData, fillWriteData),
+  )
+  when(l0WrEn) {
+    val idx = l0IdxOf(l0WrAddr)
+    l0Tag.write(idx, Cat(l0TagOf(l0WrAddr), l0Epoch))
+    l0Data.write(idx, l0WrData)
+  }
+  when(l0Clear) {
+    l0Epoch := l0Epoch + 1.U
+  }
+
   // Status Outputs
 
   io.flushDone := flushDoneReg
   io.idle := initDone && !s0Valid && !s1Valid && !opActive && !opRespValid &&
-    !respDeq.valid && wtEmpty
+    !l0RespValidQ && !respDeq.valid && wtEmpty
 }

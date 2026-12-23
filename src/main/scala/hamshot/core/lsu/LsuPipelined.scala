@@ -121,11 +121,12 @@ class LsuPipelined(implicit p: HamshotParameters[_]) extends LsuBase {
   private val storeCommitStart = io.headStore.ready && !storeInFlight &&
     !draining && !io.trapValid && !io.branchFlush.valid && !metaFull
 
-  private val fastStart = io.fastReq.valid && io.fastReq.bits.entry.load &&
-    fastAligned && lqEmpty && !storeCommitStart && !draining &&
-    !io.trapValid && !io.branchFlush.valid && !metaFull &&
+  private val fastStartBase = io.fastReq.valid &&
+    io.fastReq.bits.entry.load && lqEmpty && !storeCommitStart &&
+    !draining && !io.trapValid && !io.branchFlush.valid && !metaFull &&
     !(io.req.valid && io.req.bits.entry.load && !aguIsFast) &&
     !(io.req.valid && io.req.bits.entry.store && !aligned)
+  private val fastStart = fastStartBase && fastAligned
 
   private val lqHeadIssueValid = !lqEmpty && !qHeadKilled &&
     !io.trapValid && !draining
@@ -140,6 +141,10 @@ class LsuPipelined(implicit p: HamshotParameters[_]) extends LsuBase {
   private val selQueued = !selStore && lqHeadIssueValid && !metaFull
   private val selFast   = !selStore && !selQueued && lqEmpty &&
     fastStart && !metaFull
+  // Keep the fast alignment check off the request-address mux select. An
+  // unaligned fast request has issueValid low, so its address is don't-care.
+  private val selFastAddr = !selStore && !selQueued && lqEmpty &&
+    fastStartBase && !metaFull
   private val selDirect = !selStore && !selQueued && !selFast &&
     lqEmpty && directLoadValid && !metaFull
 
@@ -154,7 +159,7 @@ class LsuPipelined(implicit p: HamshotParameters[_]) extends LsuBase {
     Mux(
       selQueued,
       Cat(qHead.eff(31, 2), 0.U(2.W)),
-      Mux(selFast, fastWord, wordAddr),
+      Mux(selFastAddr, fastWord, wordAddr),
     ),
   )
   io.dmem.req.bits.wdata     := Mux(selStore, io.headStore.result, 0.U)
@@ -255,11 +260,18 @@ class LsuPipelined(implicit p: HamshotParameters[_]) extends LsuBase {
   private val respFire = metaLive && io.dmem.resp.valid &&
     io.dmem.resp.ready
 
-  private val respMerged =
+  // An L0 fast-path response can return in the same cycle as the AGU replay
+  // that supplies its store-forwarding snapshot. Use the live snapshot when
+  // it matches the head entry instead of waiting for the registered update.
+  private val respFwdHit = aguIsFast && !headMeta.isStore &&
+    headMeta.idx === io.req.bits.idx
+  private val respFwdData = Mux(respFwdHit, fwdData, headMeta.fwdData)
+  private val respFwdMask = Mux(respFwdHit, fwdMask, headMeta.fwdMask)
+  private val respMerged  =
     LsuUtils.mergeResponse(
       io.dmem.resp.bits.rdata,
-      headMeta.fwdData,
-      headMeta.fwdMask,
+      respFwdData,
+      respFwdMask,
     )
   private val respLoaded =
     LsuUtils.extractLoad(respMerged, headMeta.eff, headMeta.funct3)
