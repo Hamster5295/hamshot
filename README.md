@@ -137,13 +137,13 @@ Characteristics were estimated using Xilinx Artix-7 `xc7a200t` with
 
 **Default**
 
-- Power = 281 mW
-- Clock Freq = 100 MHz (timing met, WNS = +0.002 ns, WHS = +0.068 ns)
+- Power = 298 mW
+- Clock Freq = 100 MHz (timing met, WNS = +0.010 ns, WHS = +0.093 ns)
 - Utilization
-  - LUT as Logic = 19,784
-  - LUT as Memory = 4,992
-  - FF  = 8,581
-  - BRAM = 8
+  - LUT as Logic = 20,367
+  - LUT as Memory = 5,140
+  - FF  = 8,640
+  - BRAM = 8.5
   - DSP = 4
 
 
