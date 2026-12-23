@@ -88,7 +88,9 @@ class LsuPipelined(implicit p: HamshotParameters[_]) extends LsuBase {
   // snapshot to the already-issued metadata entry.
   private val aguIsFast = fastReplayPending && io.req.valid &&
     io.req.bits.entry.load
-  private val reqValid = io.req.valid && !aguIsFast
+  private val reqFlushed = io.branchFlush.valid &&
+    LsuUtils.youngerThan(io.req.bits.idx, io.head, branchAge)
+  private val reqValid = io.req.valid && !aguIsFast && !reqFlushed
   if (p.Sim) when(io.branchFlush.valid && reqValid) {
     assert((io.req.bits.idx - io.head) < (io.branchFlush.bits.idx - io.head))
   }

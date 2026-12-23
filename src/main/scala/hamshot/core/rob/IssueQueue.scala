@@ -138,7 +138,7 @@ class IssueQueue(implicit p: HamshotParameters[_]) extends Module {
   val firstMem     = (first & mem).orR
   val sAny         = eligibleMask & ~special
   val sNoMem       = sAny & ~mem
-  val sNoCtrl      = sNoMem & ~ctrl
+  val sNoCtrl      = sAny & ~ctrl
   // The ctrl/mem restrictions are independent of the first slot's class, so
   // their oldest scans run in parallel with the first-slot scan instead of
   // waiting for a serial candidate-mask mux. For the remaining branch,
