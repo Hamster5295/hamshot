@@ -84,9 +84,13 @@ class DataAccessUnit(implicit p: HamshotParameters[_]) extends Module {
     Mux(atomicBus, atomic.io.dmem.req.bits, lsu.io.dmem.req.bits)
   io.dmem.resp.ready :=
     Mux(atomicBus, atomic.io.dmem.resp.ready, lsu.io.dmem.resp.ready)
-  lsu.io.dmem.req.ready     := !atomicBus && io.dmem.req.ready
-  atomic.io.dmem.req.ready  := atomicBus && io.dmem.req.ready
-  lsu.io.dmem.resp.valid    := !atomicBus && io.dmem.resp.valid
+  lsu.io.dmem.req.ready    := !atomicBus && io.dmem.req.ready
+  atomic.io.dmem.req.ready := atomicBus && io.dmem.req.ready
+  // The LSU is idle whenever the atomic engine owns the data bus, so an
+  // atomic response cannot match a live LSU metadata entry. Feed responses
+  // without gating on atomicBus to keep the atomic FSM off the LSU completion
+  // and wakeup path.
+  lsu.io.dmem.resp.valid    := io.dmem.resp.valid
   lsu.io.dmem.resp.bits     := io.dmem.resp.bits
   atomic.io.dmem.resp.valid := atomicBus && io.dmem.resp.valid
   atomic.io.dmem.resp.bits  := io.dmem.resp.bits
