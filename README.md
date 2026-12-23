@@ -117,17 +117,17 @@ main flow is:
 ### CoreMark
 
 Measured with `sim/app/coremark` using the default simulation configuration
-(`config/sim.toml`, TAGE depth 1024), GCC 15.2.0 with `-O2`, 5000 iterations,
+(`config/sim.toml`, TAGE depth 1024), GCC 15.2.0 with `-O2`, 6000 iterations,
 a 100 MHz clock definition, and `PERFORMANCE_RUN=1`. The timed region runs for
-11.07 s at 100 MHz and validates (`Correct operation validated`).
+11.86 s at 100 MHz and validates (`Correct operation validated`).
 
 **Default**
 
-- Perf       = 4.515 CoreMark/MHz
-- IPC        = 1.3012 (full program: 1,441,042,174 instructions / 1,107,431,360 cycles)
-- BranchMiss = 2.13% (6,522,557 / 305,648,371)
-- L1 cache hit rate = 99.99997% (1,308,240,352 / 1,308,240,765)
-- Total ticks = 1,107,403,910 (5000 iterations)
+- Perf       = 5.060 CoreMark/MHz
+- IPC        = 1.4584 (full program: 1,729,246,483 instructions / 1,185,716,280 cycles)
+- BranchMiss = 2.13% (7,808,958 / 366,399,450)
+- L1 cache hit rate = 99.99997% (1,505,356,107 / 1,505,356,524)
+- Total ticks = 1,185,689,926 (6000 iterations)
 
 
 ### FPGA
