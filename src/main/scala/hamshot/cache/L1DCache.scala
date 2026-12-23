@@ -198,7 +198,7 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   private val dAddr      = RegInit(0.U(32.W))
   private val dData      = RegInit(0.U(32.W))
   private val dStrb      = RegInit(0.U(4.W))
-  private val wtEmpty    = wtCount === 0.U && dState === sDrainIdle
+  private val wtEmpty    = wtCount === 0.U
 
   // Flush State
 
@@ -479,10 +479,12 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   // Input & Lookup Stages
 
   // Input register stage.
-  when(s0Load) {
-    s0Valid    := true.B
+  when(canAccept) {
     s0Prefetch := acceptPrefetchFlag
     s0Req      := inputReq
+  }
+  when(s0Load) {
+    s0Valid := true.B
   }.elsewhen(s0Advance || s0AtomicStart) {
     s0Valid := false.B
   }

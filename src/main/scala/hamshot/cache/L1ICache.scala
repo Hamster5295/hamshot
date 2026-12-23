@@ -75,7 +75,7 @@ class L1ICache(implicit p: HamshotParameters[_]) extends Module {
   // Small direct-mapped register L0 word buffer. It is filled from normal
   // cache responses and can answer hits one cycle after request acceptance,
   // while the main L1 remains a 2-cycle BRAM pipeline.
-  private val l0Entries = 32
+  private val l0Entries = 128
   private val l0IdxW    = log2Ceil(l0Entries)
   private val l0TagW    = 32 - 3 - l0IdxW
   private def l0WordTag(w:   UInt): UInt = w(l0TagW - 1, 0)
@@ -378,22 +378,22 @@ class L1ICache(implicit p: HamshotParameters[_]) extends Module {
 
   // Input Stage
 
-  // Input register stage.
+  // Input register stage. Capture address registers whenever the input stage
+  // can accept a request, independent of the request-valid path; s0Valid
+  // still qualifies the captured payload.
+  private val s0Capture = acceptEnabled && !missActive &&
+    (io.flush || !s0Valid || s0Advance || l0FastFire)
+  when(s0Capture) {
+    s0Prefetch  := acceptPrefetchFlag
+    s0Addr      := acceptAddr
+    s0L0TagIdx  := l0Index(acceptAddr)
+    s0L0DataIdx := l0Index(acceptAddr)
+  }
   when(io.flush) {
     s0Valid := s0Load
-    when(s0Load) {
-      s0Prefetch  := acceptPrefetchFlag
-      s0Addr      := acceptAddr
-      s0L0TagIdx  := l0Index(acceptAddr)
-      s0L0DataIdx := l0Index(acceptAddr)
-    }
   }.otherwise {
     when(s0Load) {
-      s0Valid     := true.B
-      s0Prefetch  := acceptPrefetchFlag
-      s0Addr      := acceptAddr
-      s0L0TagIdx  := l0Index(acceptAddr)
-      s0L0DataIdx := l0Index(acceptAddr)
+      s0Valid := true.B
     }.elsewhen(s0Advance || l0FastFire) {
       s0Valid := false.B
     }
