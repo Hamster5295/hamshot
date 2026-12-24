@@ -159,7 +159,6 @@ case class AxiBiuParameters() extends BiuParameters {
 case class HamshotParameters[P <: BiuParameters](
     val Sim:         Boolean = false,
     val Fpga:        Boolean = false,
-    val UseSram:     Boolean = false,
     val HartId:      Int = 0,
     val IssueDepth:  Int = 9,
     val XLEN:        Int = 32,
@@ -191,6 +190,10 @@ case class HamshotParameters[P <: BiuParameters](
   require(IssueDepth >= 4 && IssueDepth <= 16)
   require(HartId >= 0 && HartId < 1024, "HartId out of range")
 
+  // SRAM replacement is the default for ASIC targets. Simulation and FPGA
+  // builds keep the inferred memory implementation.
+  val UseSram: Boolean = !Sim && !Fpga
+
   // Unified rename namespace. p0 is immutable, including for the initial
   // mappings of all architectural registers. f0 may acquire a nonzero mapping.
   val ArchWidth = if (ExtF) 6 else 5
@@ -220,7 +223,6 @@ case class HamshotParameters[P <: BiuParameters](
 case class HamshotConfig(
     val Sim:         Boolean = false,
     val Fpga:        Boolean = false,
-    val UseSram:     Boolean = false,
     val HartId:      Int = 0,
     val IssueDepth:  Int = 9,
     val XLEN:        Int = 32,
@@ -257,7 +259,6 @@ case class HamshotConfig(
     HamshotParameters(
       Sim = Sim,
       Fpga = Fpga,
-      UseSram = UseSram,
       HartId = HartId,
       IssueDepth = IssueDepth,
       XLEN = XLEN,
