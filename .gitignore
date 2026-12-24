@@ -364,3 +364,6 @@ backend/depth/report
 # Spike build artifacts
 sim/lib/spike/build
 sim/lib/spike/*.o
+
+# Vendored ICS55 SRAM macro Liberty models
+!backend/asic/pdk/ics55_ecos_sram/*/lib/*.lib
