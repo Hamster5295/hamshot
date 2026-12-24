@@ -25,7 +25,7 @@ set RESULT_DIR              [file dirname $NETLIST_SYN_V]
 
 source "[file dirname [info script]]/common.tcl"
 
-set CLK_FREQ_MHZ            300
+set CLK_FREQ_MHZ            250
 if {[info exists env(CLK_FREQ_MHZ)]} {
   set CLK_FREQ_MHZ          $::env(CLK_FREQ_MHZ)
 } else {

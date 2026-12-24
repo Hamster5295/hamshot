@@ -5,7 +5,7 @@ if {[info exists env(CLK_PORT_NAME)]} {
   puts "Warning: Environment CLK_PORT_NAME is not defined. Use $CLK_PORT_NAME by default."
 }
 
-set CLK_FREQ_MHZ 300
+set CLK_FREQ_MHZ 250
 if {[info exists env(CLK_FREQ_MHZ)]} {
   set CLK_FREQ_MHZ $::env(CLK_FREQ_MHZ)
 } else {
