@@ -149,5 +149,19 @@ Characteristics were estimated using Xilinx Artix-7 `xc7a200t` with
 
 ### ASIC
 
-An ASIC synthesis/STA flow is available under `backend/asic`, but results for
-the current revision are not included here.
+Synthesized with the ICsprout55 v2 (9T) standard-cell PDK using the
+`backend/asic` flow and two ICS55 ECOS SRAM macros for the L1I/L1D data arrays,
+with a 100 MHz clock constraint and 20% I/O timing budget.
+
+**Default (single core)**
+
+- Clock Freq = 100 MHz (worst slack = +1.9465 ns, TNS = 0.0000 ns)
+- Standard-cell area = 1,207,548.72 µm²
+- SRAM macro area = 2 × 85,005.40 µm² = 170,010.80 µm²
+- Total standard-cell + SRAM area = 1,377,559.52 µm²
+- Synthesis cells = 312,252 (including 2 SRAM macro instances)
+- Power = 0.237 W (OpenSTA per-instance power report stops at a NaN cell; totals are partial)
+- SRAM macros
+  - L1I: `ics55_ecos_sram_2048x64_m8_ww`
+  - L1D: `ics55_ecos_sram_4096x32_m16_ww`
+- SRAM mode is enabled when `!Sim && !Fpga`; `config/asic.toml` uses it by default.
