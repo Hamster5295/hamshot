@@ -1,1 +1,1 @@
-&get -n; &st; &dch; &nf; &put; &get -n; &st; &syn2; &if -g -K 6; &synch2; &nf; &put; &get -n; &st; &syn2; &if -g -K 6; &synch2; &nf; &put; &get -n; &st; &syn2; &if -g -K 6; &synch2; &nf; &put; &get -n; &st; &syn2; &if -g -K 6; &synch2; &nf; &put; &get -n; &st; &syn2; &if -g -K 6; &synch2; &nf; &put; buffer -c -N ${max_FO}; topo; stime -c; upsize -c; dnsize -c; stime -p; print_stats -m
+strash; &get -n; &fraig -x; &put; scorr; dc2; dretime; strash; &get -n; &dch -f; &nf {D}; &put; buffer; upsize {D}; dnsize {D}; stime -p

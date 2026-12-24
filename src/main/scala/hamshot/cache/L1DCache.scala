@@ -330,16 +330,22 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   private val simpleHit    = s1Valid && s1Hit && wtStoreReady && !opRespValid
   private val stageHitDone = simpleHit && (s1Prefetch || respEnq.ready)
   private val stageHold    = s1Valid && s1Hit && !stageHitDone
-  private val s1MissStart  = s1Valid && !s1Hit && !opActive &&
+  // A single-port SRAM cannot perform a store-hit write and a new s0 lookup
+  // read in the same cycle. Give the write priority and retry the advance.
+  private val storeHitFire = simpleHit && s1Req.write &&
+    !s1Prefetch && respEnq.ready
+  private val s1MissStart = s1Valid && !s1Hit && !opActive &&
     wtEmpty && !wtMissStore
   private val s1CanTake     = !s1Valid || stageHitDone || wtMissDone
   private val s0AtomicStart = atomicIn && !opActive && !s1Valid &&
     wtEmpty && !io.flushReq
   // An accepted request still enters s0, then its duplicate pipeline entry is
   // dropped when the registered L0 response is presented a cycle later.
-  private val s0Kill    = s0Valid && l0RespValidQ
+  private val s0Kill            = s0Valid && l0RespValidQ
+  private val sramStoreConflict =
+    if (p.UseSram) storeHitFire else false.B
   private val s0Advance = s0Valid && !s0Req.atomic && !opActive &&
-    !s1MissStart && s1CanTake && !s0Kill
+    !s1MissStart && s1CanTake && !s0Kill && !sramStoreConflict
   private val canAccept =
     initDone && l0SlotFree &&
       (!s0Valid || s0Advance || s0Kill) && !opActive && !opRespValid &&
@@ -568,8 +574,6 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   // Hit Side Effects & Replacement
 
   // Hit side effects and replacement state.
-  private val storeHitFire = simpleHit && s1Req.write &&
-    !s1Prefetch && respEnq.ready
   private val wtPush      = (storeHitFire && writeThroughB) || wtMissDone
   private val storeMerged = mergeBytes(hitData, s1Req.wdata, s1Req.wstrb)
 
@@ -603,6 +607,12 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   dataStorage.io.wrEn   := dataWrEn
   dataStorage.io.wrAddr := dataWrAddr
   dataStorage.io.wrData := dataWrData
+  if (p.Sim && p.UseSram) {
+    assert(
+      !(dataRdEn && dataWrEn),
+      "L1D data array single-port read/write conflict",
+    )
+  }
 
   when(s1Valid && s1Hit && !s1Prefetch) {
     rr(s1Set) := (s1Way + 1.U)(wayW - 1, 0)

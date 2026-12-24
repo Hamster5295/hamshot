@@ -1,5 +1,6 @@
 Sim = false
-FirOpts = ["--lowering-options=disallowLocalVariables,disallowPackedArrays"]
+UseSram = true
+FirOpts = ["--lowering-options=disallowLocalVariables,disallowPackedArrays", "--repl-seq-mem", "--repl-seq-mem-file=seq_mems.conf"]
 
 [Branch]
 TageDepth = 64

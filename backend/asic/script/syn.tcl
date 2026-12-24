@@ -64,10 +64,35 @@ close $outfile
 #===========================================================
 yosys -import
 
-# read verilog files
+# Firtool embeds emitted metadata files as non-Verilog sections at the end of
+# the single output file when --repl-seq-mem is active. Strip them into a
+# build intermediate before reading the RTL.
+set clean_verilog_files [list]
+set clean_idx 0
 foreach file $VERILOG_FILES {
+  set clean_file "$RESULT_DIR/rtl_${clean_idx}.sv"
+  incr clean_idx
+  set in_fh [open $file r]
+  set out_fh [open $clean_file w]
+  while {[gets $in_fh line] >= 0} {
+    if {[string match "// ----- 8< ----- FILE*" $line]} {
+      break
+    }
+    puts $out_fh $line
+  }
+  close $in_fh
+  close $out_fh
+  lappend clean_verilog_files $clean_file
+}
+
+# read verilog files
+foreach file $clean_verilog_files {
   read_verilog -sv $file
 }
+foreach file $SRAM_VERILOG_STUBS {
+  read_verilog -sv -lib $file
+}
+read_verilog -sv $SRAM_ADAPTERS
 
 # load liberty file before checking
 foreach l $LIB_FILES { read_liberty -lib $l }

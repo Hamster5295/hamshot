@@ -45,9 +45,8 @@ verilog-synth:
 
 verilog-asic:
 	@echo "Exporting SystemVerilog for ASIC Analysis ($(CORE))..."
-	@rm -f $(ASIC_DIR)/rtl/Hamshot.sv
-	@rm -rf $(ASIC_DIR)/rtl/$(CORE)
-	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(ASIC_DIR)/rtl/$(CORE) --config config/asic.toml --core $(CORE)
+	@rm -rf $(ASIC_DIR)/build/rtl/$(CORE)
+	@$(MILL) $(PRJ).runMain $(TARGET) --target-dir $(ASIC_DIR)/build/rtl/$(CORE) --config config/asic.toml --core $(CORE)
 
 verilog-fpga:
 	@echo "Exporting SystemVerilog for FPGA Analysis ($(CORE))..."
@@ -120,7 +119,7 @@ synth: verilog-synth
 # ASIC synthesis and STA
 
 asic: verilog-asic
-	@$(MAKE) -C $(ASIC_DIR) all TOP=$(TOP) RTL_DIR=$(abspath $(ASIC_DIR)/rtl/$(CORE))
+	@$(MAKE) -C $(ASIC_DIR) all TOP=$(TOP) RTL_DIR=$(abspath $(ASIC_DIR)/build/rtl/$(CORE))
 
 # FPGA synthesis, place and route
 

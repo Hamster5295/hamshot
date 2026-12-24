@@ -5,14 +5,14 @@ PDK_DIR = /opt/pdk/icsprout55
 
 BUILD_DIR = build
 SYN_DIR = $(BUILD_DIR)/syn
-REPORT_DIR = report
+REPORT_DIR = $(BUILD_DIR)/report
 
 STA ?= sta
 CLK_FREQ_MHZ ?= 300
 CLK_PORT_NAME ?= clock
 CLK_IO_PCT ?= 0.2
 
-RTL_DIR ?= rtl
+RTL_DIR ?= $(BUILD_DIR)/rtl
 VSRCS = $(shell find $(RTL_DIR) -name "*.sv")
 NETLIST = $(SYN_DIR)/$(TOP).netlist.v
 

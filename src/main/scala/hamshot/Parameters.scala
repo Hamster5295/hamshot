@@ -159,6 +159,7 @@ case class AxiBiuParameters() extends BiuParameters {
 case class HamshotParameters[P <: BiuParameters](
     val Sim:         Boolean = false,
     val Fpga:        Boolean = false,
+    val UseSram:     Boolean = false,
     val HartId:      Int = 0,
     val IssueDepth:  Int = 9,
     val XLEN:        Int = 32,
@@ -219,6 +220,7 @@ case class HamshotParameters[P <: BiuParameters](
 case class HamshotConfig(
     val Sim:         Boolean = false,
     val Fpga:        Boolean = false,
+    val UseSram:     Boolean = false,
     val HartId:      Int = 0,
     val IssueDepth:  Int = 9,
     val XLEN:        Int = 32,
@@ -255,6 +257,7 @@ case class HamshotConfig(
     HamshotParameters(
       Sim = Sim,
       Fpga = Fpga,
+      UseSram = UseSram,
       HartId = HartId,
       IssueDepth = IssueDepth,
       XLEN = XLEN,

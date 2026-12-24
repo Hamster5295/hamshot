@@ -51,6 +51,7 @@ source $PROJ_HOME/script/pdk/$PDK.tcl
 #   read design
 #===========================================================
 foreach lib $LIB_FILES { read_liberty $lib }
+foreach lib $SRAM_LIB_FILES { read_liberty $lib }
 read_verilog $NETLIST
 link_design $DESIGN
 
