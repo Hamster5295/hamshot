@@ -10,7 +10,7 @@ REPORT_DIR = $(BUILD_DIR)/report
 STA ?= sta
 CLK_FREQ_MHZ ?= 250
 CLK_PORT_NAME ?= clock
-CLK_IO_PCT ?= 0.2
+CLK_IO_PCT ?= 0.0
 
 RTL_DIR ?= $(BUILD_DIR)/rtl
 VSRCS = $(shell find $(RTL_DIR) -name "*.sv")

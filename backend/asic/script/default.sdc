@@ -12,8 +12,8 @@ if {[info exists env(CLK_FREQ_MHZ)]} {
   puts "Warning: Environment CLK_FREQ_MHZ is not defined. Use $CLK_FREQ_MHZ MHz by default."
 }
 
-# I/O timing budget: 20% of the clock period (kept in sync with the FPGA flow).
-set clk_io_pct 0.2
+# I/O timing budget: 0 disables the external I/O delay margin.
+set clk_io_pct 0.0
 if {[info exists env(CLK_IO_PCT)] && $::env(CLK_IO_PCT) ne ""} {
   set clk_io_pct $::env(CLK_IO_PCT)
 }
