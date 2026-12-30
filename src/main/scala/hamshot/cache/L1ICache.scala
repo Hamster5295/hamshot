@@ -123,6 +123,8 @@ class L1ICache(implicit p: HamshotParameters[_]) extends Module {
       respEntries(respHead),
       respEnq.bits,
     )
+  } else {
+    respDeq.bits := 0.U.asTypeOf(new FetchResp)
   }
   respEnq.ready := respStored < 4.U || (respDeq.valid && respDeq.ready)
   private val respEnqFire = respEnq.valid && respEnq.ready
@@ -355,17 +357,22 @@ class L1ICache(implicit p: HamshotParameters[_]) extends Module {
   )
   respEnq.bits.pageFault := false.B
 
+  val hitRespOut = WireDefault(0.U.asTypeOf(new FetchResp))
   if (p.UseSram) {
-    // Put the data-SRAM hit path on the outer mux level to shorten the
-    // response-to-fetch timing cone.
-    val hitResp = WireDefault(0.U.asTypeOf(new FetchResp))
-    hitResp.inst := hitData
-    val hitBypass = hitWantsResp && respStored === 0.U
-    respDeq.bits := Mux(
-      hitBypass,
-      hitResp,
-      Mux(respStored === 0.U, respEnq.bits, respEntries(respHead)),
+    // Keep the hit path as a single output mux in ASIC SRAM mode.
+    val hitDirect = hitWantsResp && respStored === 0.U
+    val otherEnq  = WireDefault(0.U.asTypeOf(new FetchResp))
+    otherEnq.inst := Mux(
+      l0FastSelect,
+      l0Data(s0L0DataIdx),
+      missFinalData,
     )
+    otherEnq.fault := Mux(l0FastSelect, false.B, missFinalFault)
+    val nonHitOut = Mux(respStored === 0.U, otherEnq, respEntries(respHead))
+    hitRespOut.inst   := hitData
+    io.imem.resp.bits := Mux(hitDirect, hitRespOut, nonHitOut)
+  } else {
+    io.imem.resp.bits := respDeq.bits
   }
 
   // Fill the L0 word buffer from cache responses and prefetch hits.
@@ -384,7 +391,6 @@ class L1ICache(implicit p: HamshotParameters[_]) extends Module {
   }
 
   io.imem.resp.valid := respDeq.valid
-  io.imem.resp.bits  := respDeq.bits
   respDeq.ready      := io.imem.resp.ready
 
   io.stats.hit := (s1Valid && s1Fresh && !s1Prefetch && s1Hit) ||

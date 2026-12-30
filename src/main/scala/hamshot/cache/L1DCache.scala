@@ -196,13 +196,19 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   // Small direct-mapped word buffer. Hits are looked up on the incoming
   // request and registered so the response arrives one cycle earlier than the
   // BRAM hit path without putting the L0 tag compare on the wakeup cone.
-  private val l0Entries     = 128
-  private val l0IdxW        = log2Ceil(l0Entries)
-  private val l0TagW        = 32 - 2 - l0IdxW
-  private val l0EpochW      = 32
-  private val l0Epoch       = RegInit(1.U(l0EpochW.W))
-  private val l0Tag         = Mem(l0Entries, UInt((l0EpochW + l0TagW).W))
-  private val l0Data        = Mem(l0Entries, UInt(32.W))
+  private val l0Entries   = 128
+  private val l0IdxW      = log2Ceil(l0Entries)
+  private val l0TagW      = 32 - 2 - l0IdxW
+  private val l0EpochW    = 32
+  private val l0Epoch     = RegInit(1.U(l0EpochW.W))
+  private val l0Tag       = Mem(l0Entries, UInt((l0EpochW + l0TagW).W))
+  private val l0Data      = Mem(l0Entries, UInt(32.W))
+  private val l0WrPending =
+    if (p.UseSram) Some(RegInit(false.B)) else None
+  private val l0WrIdxQ =
+    if (p.UseSram) Some(RegInit(0.U(l0IdxW.W))) else None
+  private val l0WrDataQ =
+    if (p.UseSram) Some(RegInit(0.U(32.W))) else None
   private val l0AcceptReadQ = RegInit(false.B)
   private val l0HitQ        = RegInit(false.B)
   private val l0DataQ       = Reg(UInt(32.W))
@@ -267,12 +273,22 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
 
   // Incoming L0 lookup for demand reads. Use the raw request address so the
   // PMA/cacheable valid mux is not on the L0 tag-address path.
-  private val l0InAddr  = io.dmem.req.bits.addr
-  private val l0InIdx   = l0IdxOf(l0InAddr)
-  private val l0InRaw   = l0Tag.read(l0InIdx)
-  private val l0InTag   = l0InRaw(l0EpochW + l0TagW - 1, l0EpochW)
-  private val l0InEpoch = l0InRaw(l0EpochW - 1, 0)
-  private val l0InData  = l0Data.read(l0InIdx)
+  private val l0InAddr    = io.dmem.req.bits.addr
+  private val l0InIdx     = l0IdxOf(l0InAddr)
+  private val l0InRaw     = l0Tag.read(l0InIdx)
+  private val l0InTag     = l0InRaw(l0EpochW + l0TagW - 1, l0EpochW)
+  private val l0InEpoch   = l0InRaw(l0EpochW - 1, 0)
+  private val l0InDataRaw = l0Data.read(l0InIdx)
+  private val l0InData    =
+    if (p.UseSram) {
+      Mux(
+        l0WrPending.get && l0WrIdxQ.get === l0InIdx,
+        l0WrDataQ.get,
+        l0InDataRaw,
+      )
+    } else {
+      l0InDataRaw
+    }
   private val l0InMatch = l0InEpoch === l0Epoch &&
     l0InTag === l0TagOf(l0InAddr)
 
@@ -1286,7 +1302,23 @@ class L1DCache(implicit p: HamshotParameters[_]) extends Module {
   when(l0WrEn) {
     val idx = l0IdxOf(l0WrAddr)
     l0Tag.write(idx, Cat(l0TagOf(l0WrAddr), l0Epoch))
-    l0Data.write(idx, l0WrData)
+    if (!p.UseSram) {
+      l0Data.write(idx, l0WrData)
+    }
+  }
+  if (p.UseSram) {
+    // The L0 register file write-data net fans out to 128 entry registers.
+    // Registering the write port keeps that high-fanout net off the L1 data
+    // SRAM macro response path, while the read bypass preserves coherence
+    // with the just-written entry.
+    l0WrPending.get := l0WrEn
+    when(l0WrEn) {
+      l0WrIdxQ.get  := l0IdxOf(l0WrAddr)
+      l0WrDataQ.get := l0WrData
+    }
+    when(l0WrPending.get) {
+      l0Data.write(l0WrIdxQ.get, l0WrDataQ.get)
+    }
   }
   when(l0Clear) {
     l0Epoch := l0Epoch + 1.U

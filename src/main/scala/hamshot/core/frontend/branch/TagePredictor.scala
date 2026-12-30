@@ -44,18 +44,173 @@ class TagePredictor(implicit p: HamshotParameters[_]) extends Module {
   )
 
   // Base counters are stored XORed with the reset value so zero-initialized
-  // LUTRAM decodes to weak-not-taken from cycle 0.
-  private val baseBht = Mem(gshareParam.Depth, UInt(gshareParam.RecordWidth.W))
-  private val ghr     = RegInit(0.U(gshareParam.GhrWidth.W))
+  // LUTRAM decodes to weak-not-taken from cycle 0. ASIC builds bank the
+  // async-read arrays and pipeline the write port to cut fanout; FPGA/sim
+  // builds keep the single inferred memory.
+  private val ghr           = RegInit(0.U(gshareParam.GhrWidth.W))
+  private val baseDepth     = gshareParam.Depth
+  private val baseBankDepth =
+    if (p.UseSram) math.min(64, baseDepth) else baseDepth
+  private val baseBankCount = baseDepth / baseBankDepth
+  private val baseLowBits   = log2Ceil(baseBankDepth)
+  private val baseBankBits  =
+    if (baseBankCount > 1) log2Ceil(baseBankCount) else 0
+  private val baseBhtLegacy =
+    if (!p.UseSram) Some(Mem(baseDepth, UInt(gshareParam.RecordWidth.W)))
+    else None
+  private val baseBanks =
+    Seq.fill(if (p.UseSram) baseBankCount else 0)(
+      Mem(baseBankDepth, UInt(gshareParam.RecordWidth.W)),
+    )
+  private val baseWrValid =
+    if (p.UseSram) Some(RegInit(false.B)) else None
+  private val baseWrBank =
+    if (p.UseSram) Some(RegInit(0.U(math.max(1, baseBankBits).W))) else None
+  private val baseWrLow =
+    if (p.UseSram) Some(RegInit(0.U(baseLowBits.W))) else None
+  private val baseWrData =
+    if (p.UseSram) {
+      Some(Seq.fill(baseBankCount)(RegInit(0.U(gshareParam.RecordWidth.W))))
+    } else {
+      None
+    }
 
-  private val entries  = p.Branch.TageDepth
-  private val tagW     = 8
-  private val idxW     = log2Ceil(entries)
-  private val ctrW     = 3
-  private val histLens = Seq(24, 32)
-  private val tables   = Seq.fill(2)(
-    Mem(entries, new TageEntry(tagW, ctrW)),
-  )
+  private val entries        = p.Branch.TageDepth
+  private val tagW           = 8
+  private val idxW           = log2Ceil(entries)
+  private val ctrW           = 3
+  private val histLens       = Seq(24, 32)
+  private val tableBankDepth =
+    if (p.UseSram) math.min(64, entries) else entries
+  private val tableBankCount = entries / tableBankDepth
+  private val tableLowBits   = log2Ceil(tableBankDepth)
+  private val tableBankBits  =
+    if (tableBankCount > 1) log2Ceil(tableBankCount) else 0
+  private val tablesLegacy =
+    Seq.fill(if (!p.UseSram) 2 else 0)(
+      Mem(entries, new TageEntry(tagW, ctrW)),
+    )
+  private val tables =
+    Seq.fill(if (p.UseSram) 2 else 0)(
+      Seq.fill(tableBankCount)(Mem(tableBankDepth, new TageEntry(tagW, ctrW))),
+    )
+  private val tableWrValid =
+    Seq.fill(if (p.UseSram) 2 else 0)(RegInit(false.B))
+  private val tableWrBank =
+    Seq.fill(if (p.UseSram) 2 else 0)(
+      RegInit(0.U(math.max(1, tableBankBits).W)),
+    )
+  private val tableWrLow =
+    Seq.fill(if (p.UseSram) 2 else 0)(RegInit(0.U(tableLowBits.W)))
+  private val tableWrData =
+    Seq.fill(if (p.UseSram) 2 else 0)(
+      Seq.fill(tableBankCount)(
+        RegInit(0.U.asTypeOf(new TageEntry(tagW, ctrW))),
+      ),
+    )
+
+  private def splitBaseIdx(idx: UInt): (UInt, UInt) =
+    if (baseBankCount == 1) (0.U(1.W), idx)
+    else (idx(baseBits - 1, baseLowBits), idx(baseLowBits - 1, 0))
+
+  private def readBase(idx: UInt): UInt =
+    if (!p.UseSram) {
+      baseBhtLegacy.get.read(idx)
+    } else {
+      val (bank, low) = splitBaseIdx(idx)
+      val raw         =
+        if (baseBankCount == 1) baseBanks(0).read(low)
+        else VecInit(baseBanks.map(_.read(low)))(bank)
+      val pendingData =
+        if (baseBankCount == 1) baseWrData.get(0)
+        else VecInit(baseWrData.get)(bank)
+      val pending = baseWrValid.get && baseWrLow.get === low &&
+        (if (baseBankCount == 1) true.B else baseWrBank.get === bank)
+      Mux(pending, pendingData, raw)
+    }
+
+  private def writeBase(wrEn: Bool, idx: UInt, data: UInt): Unit =
+    if (!p.UseSram) {
+      when(wrEn) {
+        baseBhtLegacy.get.write(idx, data)
+      }
+    } else {
+      val (bank, low) = splitBaseIdx(idx)
+      baseWrValid.get := wrEn
+      when(wrEn) {
+        baseWrBank.get := bank
+        baseWrLow.get  := low
+      }
+      for (b <- 0 until baseBankCount) {
+        val selUpd =
+          if (baseBankCount == 1) true.B else bank === b.U
+        val selWr =
+          if (baseBankCount == 1) true.B else baseWrBank.get === b.U
+        when(wrEn && selUpd) {
+          baseWrData.get(b) := data
+        }
+        when(baseWrValid.get && selWr) {
+          baseBanks(b).write(baseWrLow.get, baseWrData.get(b))
+        }
+      }
+    }
+
+  private def splitTableIdx(idx: UInt): (UInt, UInt) =
+    if (tableBankCount == 1) (0.U(1.W), idx)
+    else (idx(idxW - 1, tableLowBits), idx(tableLowBits - 1, 0))
+
+  private def readTable(t: Int, idx: UInt): TageEntry =
+    if (!p.UseSram) {
+      tablesLegacy(t).read(idx)
+    } else {
+      val (bank, low) = splitTableIdx(idx)
+      val raw         =
+        if (tableBankCount == 1) tables(t)(0).read(low)
+        else VecInit(tables(t).map(_.read(low)))(bank)
+      val pendingData =
+        if (tableBankCount == 1) tableWrData(t)(0)
+        else VecInit(tableWrData(t))(bank)
+      val pending = tableWrValid(t) && tableWrLow(t) === low &&
+        (if (tableBankCount == 1) true.B else tableWrBank(t) === bank)
+      val res = Wire(new TageEntry(tagW, ctrW))
+      when(pending) {
+        res := pendingData
+      }.otherwise {
+        res := raw
+      }
+      res
+    }
+
+  private def writeTable(
+      t:    Int,
+      wrEn: Bool,
+      idx:  UInt,
+      data: TageEntry,
+  ): Unit =
+    if (!p.UseSram) {
+      when(wrEn) {
+        tablesLegacy(t).write(idx, data)
+      }
+    } else {
+      val (bank, low) = splitTableIdx(idx)
+      tableWrValid(t) := wrEn
+      when(wrEn) {
+        tableWrBank(t) := bank
+        tableWrLow(t)  := low
+      }
+      for (b <- 0 until tableBankCount) {
+        val selUpd =
+          if (tableBankCount == 1) true.B else bank === b.U
+        val selWr =
+          if (tableBankCount == 1) true.B else tableWrBank(t) === b.U
+        when(wrEn && selUpd) {
+          tableWrData(t)(b) := data
+        }
+        when(tableWrValid(t) && selWr) {
+          tables(t)(b).write(tableWrLow(t), tableWrData(t)(b))
+        }
+      }
+    }
 
   private def foldSeg(h: UInt, len: Int, outBits: Int): UInt = {
     val chunks = (len + outBits - 1) / outBits
@@ -105,15 +260,15 @@ class TagePredictor(implicit p: HamshotParameters[_]) extends Module {
     val pc      = io.query(i).pc
     val baseIdx =
       pc(baseBits + 1, 2) ^ Cat(pc(1), 0.U((baseBits - 1).W))
-    val baseVal  = baseBht.read(baseIdx) ^ initCnt
+    val baseVal  = readBase(baseIdx) ^ initCnt
     val basePred = baseVal(gshareParam.RecordWidth - 1)
 
     val idx0    = indexOf(pc, ghr, histLens(0))
     val idx1    = indexOf(pc, ghr, histLens(1))
     val tg0     = tagOf(pc, ghr, histLens(0))
     val tg1     = tagOf(pc, ghr, histLens(1))
-    val qEntry0 = tables(0).read(idx0)
-    val qEntry1 = tables(1).read(idx1)
+    val qEntry0 = readTable(0, idx0)
+    val qEntry1 = readTable(1, idx1)
     val m0      = qEntry0.valid && qEntry0.tag === tg0
     val m1      = qEntry1.valid && qEntry1.tag === tg1
     val dirPred = Mux(
@@ -189,20 +344,16 @@ class TagePredictor(implicit p: HamshotParameters[_]) extends Module {
 
   val updBaseIdx = updPc(baseBits + 1, 2) ^
     Cat(updPc(1), 0.U((baseBits - 1).W))
-  val updBaseOld = baseBht.read(updBaseIdx) ^ initCnt
-  when(updValid) {
-    baseBht.write(
-      updBaseIdx,
-      satCounter(updBaseOld, updTaken, maxCnt) ^ initCnt,
-    )
-  }
+  val updBaseOld = readBase(updBaseIdx) ^ initCnt
+  val newBaseVal = satCounter(updBaseOld, updTaken, maxCnt) ^ initCnt
+  writeBase(updValid, updBaseIdx, newBaseVal)
 
   val uIdx0   = indexOf(updPc, updGhr, histLens(0))
   val uIdx1   = indexOf(updPc, updGhr, histLens(1))
   val uTg0    = tagOf(updPc, updGhr, histLens(0))
   val uTg1    = tagOf(updPc, updGhr, histLens(1))
-  val uEntry0 = tables(0).read(uIdx0)
-  val uEntry1 = tables(1).read(uIdx1)
+  val uEntry0 = readTable(0, uIdx0)
+  val uEntry1 = readTable(1, uIdx1)
   val uTag0   = uEntry0.tag
   val uTag1   = uEntry1.tag
   val uCtr0   = uEntry0.ctr
@@ -245,9 +396,7 @@ class TagePredictor(implicit p: HamshotParameters[_]) extends Module {
     satCounter(uCtr0, updTaken, maxCtr),
   )
   wEntry0.use := Mux(alloc0, 0.U(2.W), satUseful(uUse0, wrong))
-  when(updValid && wr0) {
-    tables(0).write(uIdx0, wEntry0)
-  }
+  writeTable(0, updValid && wr0, uIdx0, wEntry0)
 
   val wEntry1 = Wire(new TageEntry(tagW, ctrW))
   wEntry1.valid := true.B
@@ -258,9 +407,7 @@ class TagePredictor(implicit p: HamshotParameters[_]) extends Module {
     satCounter(uCtr1, updTaken, maxCtr),
   )
   wEntry1.use := Mux(alloc1, 0.U(2.W), satUseful(uUse1, wrong))
-  when(updValid && wr1) {
-    tables(1).write(uIdx1, wEntry1)
-  }
+  writeTable(1, updValid && wr1, uIdx1, wEntry1)
 
   val fetch0Valid =
     io.fetchUpdate(0).valid && io.fetchUpdate(0).bits.isBranch

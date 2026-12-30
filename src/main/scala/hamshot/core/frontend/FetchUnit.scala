@@ -101,12 +101,24 @@ class FetchUnit(implicit p: HamshotParameters[_]) extends Module {
 
   val liveOutstanding = RegInit(0.U(3.W))
   val streamPc        = RegInit(p.ResetValue.U(32.W))
-  val streamPcPlus2   =
-    RegInit(((p.ResetValue + 2) & ((BigInt(1) << 32) - 1)).U(32.W))
-  val streamPcPlus4 =
-    RegInit(((p.ResetValue + 4) & ((BigInt(1) << 32) - 1)).U(32.W))
-  val nextReqAddr = RegInit((p.ResetValue & ~BigInt(7)).U(32.W))
-  val nextReqSkip =
+  // In ASIC SRAM mode, derive the +2/+4 query PCs combinationally from
+  // streamPc so the next-PC logic does not drive three 32-bit registers.
+  private val streamPcPlus2Reg =
+    if (!p.UseSram) {
+      Some(RegInit(((p.ResetValue + 2) & ((BigInt(1) << 32) - 1)).U(32.W)))
+    } else {
+      None
+    }
+  private val streamPcPlus4Reg =
+    if (!p.UseSram) {
+      Some(RegInit(((p.ResetValue + 4) & ((BigInt(1) << 32) - 1)).U(32.W)))
+    } else {
+      None
+    }
+  val streamPcPlus2 = streamPcPlus2Reg.getOrElse((streamPc + 2.U)(31, 0))
+  val streamPcPlus4 = streamPcPlus4Reg.getOrElse((streamPc + 4.U)(31, 0))
+  val nextReqAddr   = RegInit((p.ResetValue & ~BigInt(7)).U(32.W))
+  val nextReqSkip   =
     RegInit(((p.ResetValue >> 1) & BigInt(3)).U(3.W))
   val haltFetch = RegInit(false.B)
 
@@ -320,6 +332,7 @@ class FetchUnit(implicit p: HamshotParameters[_]) extends Module {
   out0.legal := Mux(faultFirst, false.B, Mux(first32, true.B, rvc0.io.legal))
   out0.fault := faultFirst
   out0.faultPage := Mux(faultFirst, pageFaultFirst, false.B)
+
   val out1 = WireDefault(0.U.asTypeOf(new FetchInst))
   out1.pc   := Mux(first32, streamPcPlus4, streamPcPlus2)
   out1.raw  := Mux(faultSecond, 0.U, secondData)
@@ -395,7 +408,11 @@ class FetchUnit(implicit p: HamshotParameters[_]) extends Module {
   val predRedirectPlus4 =
     Mux(pred0Wins, pred0.targetPlus4, pred1.targetPlus4)
   val predRedirectAlignedNext =
-    Mux(pred0Wins, pred0.targetAlignedNext, pred1.targetAlignedNext)
+    if (!p.UseSram) {
+      Mux(pred0Wins, pred0.targetAlignedNext, pred1.targetAlignedNext)
+    } else {
+      0.U(32.W)
+    }
 
   // Sequential PC
 
@@ -431,14 +448,35 @@ class FetchUnit(implicit p: HamshotParameters[_]) extends Module {
   val redirectPc   =
     Mux(io.redirect.valid, io.redirect.bits.pc, predRedirectTarget)
   val redirectAligned     = Cat(redirectPc(31, 3), 0.U(3.W))
-  val externalAlignedNext =
-    Cat((io.redirect.bits.pc(31, 3) + 1.U)(28, 0), 0.U(3.W))
   val redirectAlignedNext =
-    Mux(io.redirect.valid, externalAlignedNext, predRedirectAlignedNext)
+    if (!p.UseSram) {
+      val externalAlignedNext =
+        Cat((io.redirect.bits.pc(31, 3) + 1.U)(28, 0), 0.U(3.W))
+      Mux(io.redirect.valid, externalAlignedNext, predRedirectAlignedNext)
+    } else {
+      redirectAligned
+    }
   val redirectSkip = Cat(0.U(1.W), redirectPc(2, 1))
   val metaSpace    = metaQueue.io.count < 4.U || io.imem.resp.valid
-  val reqAddr      = Mux(flush, redirectAligned, nextReqAddr)
-  val reqSkip      = Mux(flush, redirectSkip, nextReqSkip)
+  // In ASIC SRAM mode, defer the redirect +8 increment to the next cycle's
+  // registered address path so the response-to-redirect cone does not include
+  // the 29-bit incrementer. `reqAddrOffset` marks that the next request is at
+  // nextReqAddr+8 because the redirect request already fired.
+  val reqAddrOffset =
+    if (p.UseSram) Some(RegInit(false.B)) else None
+  val nextReqAddrPlus8 =
+    if (p.UseSram) Some((nextReqAddr + 8.U)(31, 0)) else None
+  val reqAddr =
+    if (p.UseSram) {
+      Mux(
+        flush,
+        redirectAligned,
+        Mux(reqAddrOffset.get, nextReqAddrPlus8.get, nextReqAddr),
+      )
+    } else {
+      Mux(flush, redirectAligned, nextReqAddr)
+    }
+  val reqSkip = Mux(flush, redirectSkip, nextReqSkip)
   // On a redirect the normal occupancy check is replaced by the redirect
   // availability check; select between the two precomputed conditions instead
   // of serializing flush through grant/space logic into reqFire.
@@ -486,7 +524,8 @@ class FetchUnit(implicit p: HamshotParameters[_]) extends Module {
   // In a redirect cycle reqPossible reduces to metaHasSpace, so reqFire is
   // the same as a flush-only fire decision.
   val redirectNextAddr =
-    Mux(reqFire, redirectAlignedNext, redirectAligned)
+    if (p.UseSram) redirectAligned
+    else Mux(reqFire, redirectAlignedNext, redirectAligned)
   val redirectNextSkip    = Mux(reqFire, 0.U(3.W), redirectSkip)
   val redirectOutstanding = Mux(reqFire, 1.U(3.W), 0.U(3.W))
 
@@ -506,18 +545,24 @@ class FetchUnit(implicit p: HamshotParameters[_]) extends Module {
     Mux(predRedirect, predRedirectPlus4, seqPcPlus4),
   )
   when(io.redirect.valid) {
-    hwHead          := 0.U
-    hwTail          := 0.U
-    hwCount         := 0.U
-    nextReqAddr     := redirectNextAddr
+    hwHead      := 0.U
+    hwTail      := 0.U
+    hwCount     := 0.U
+    nextReqAddr := redirectNextAddr
+    if (p.UseSram) {
+      reqAddrOffset.get := reqFire
+    }
     nextReqSkip     := redirectNextSkip
     liveOutstanding := redirectOutstanding
     haltFetch       := false.B
   }.elsewhen(predRedirect) {
-    hwHead          := 0.U
-    hwTail          := 0.U
-    hwCount         := 0.U
-    nextReqAddr     := redirectNextAddr
+    hwHead      := 0.U
+    hwTail      := 0.U
+    hwCount     := 0.U
+    nextReqAddr := redirectNextAddr
+    if (p.UseSram) {
+      reqAddrOffset.get := reqFire
+    }
     nextReqSkip     := redirectNextSkip
     liveOutstanding := redirectOutstanding
     haltFetch       := false.B
@@ -527,16 +572,20 @@ class FetchUnit(implicit p: HamshotParameters[_]) extends Module {
     hwCount         := nextHwCount
     liveOutstanding := liveOutstanding + reqFire.asUInt - respCurrent.asUInt
     when(reqFire) {
-      nextReqAddr := (nextReqAddr + 8.U)(31, 0)
+      if (p.UseSram) {
+        nextReqAddr := nextReqAddrPlus8.get
+      } else {
+        nextReqAddr := (nextReqAddr + 8.U)(31, 0)
+      }
       nextReqSkip := 0.U
     }
     when(respAppend && io.imem.resp.bits.fault) {
       haltFetch := true.B
     }
   }
-  streamPc      := nextStreamPc
-  streamPcPlus2 := nextStreamPcPlus2
-  streamPcPlus4 := nextStreamPcPlus4
+  streamPc := nextStreamPc
+  streamPcPlus2Reg.foreach(_ := nextStreamPcPlus2)
+  streamPcPlus4Reg.foreach(_ := nextStreamPcPlus4)
 
   // Output Queue Wiring
 
