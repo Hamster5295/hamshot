@@ -3,3 +3,6 @@ FirOpts = ["--lowering-options=disallowLocalVariables,disallowPackedArrays", "--
 
 [Branch]
 TageDepth = 64
+
+[Branch.TargetBuf]
+Depth = 128

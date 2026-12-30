@@ -36,12 +36,10 @@ class RetAddrStack(implicit p: HamshotParameters[_]) extends Module {
     if (param.IndexWidth == 1) 0.U
     else idx(param.IndexWidth - 1, 1)
 
-  val top = Mux(
-    topIdx(0),
-    memOdd.read(bankIdx(topIdx)),
-    memEven.read(bankIdx(topIdx)),
-  )
-  io.top   := top
+  val evenRead = memEven.read(bankIdx(topIdx))
+  val oddRead  = memOdd.read(bankIdx(topIdx))
+  val topRaw   = Mux(topIdx(0), oddRead, evenRead)
+  io.top   := topRaw
   io.empty := empty
 
   val push0 = io.update(0).valid && io.update(0).bits.isCall &&
@@ -81,11 +79,50 @@ class RetAddrStack(implicit p: HamshotParameters[_]) extends Module {
     io.update(0).bits.retAddr,
     io.update(1).bits.retAddr,
   )
-  when(push0Even || push1Even) {
-    memEven.write(evenIdx, evenData)
-  }
-  when(push0Odd || push1Odd) {
-    memOdd.write(oddIdx, oddData)
+  if (!p.UseSram) {
+    when(push0Even || push1Even) {
+      memEven.write(evenIdx, evenData)
+    }
+    when(push0Odd || push1Odd) {
+      memOdd.write(oddIdx, oddData)
+    }
+  } else {
+    // Register the bank write port in ASIC SRAM mode and forward the pending
+    // entry on top reads so the response-to-RAS-write path is pipelined.
+    val bankW       = math.max(1, param.IndexWidth - 1)
+    val evenWrValid = RegInit(false.B)
+    val evenWrIdx   = RegInit(0.U(bankW.W))
+    val evenWrData  = RegInit(0.U(32.W))
+    val oddWrValid  = RegInit(false.B)
+    val oddWrIdx    = RegInit(0.U(bankW.W))
+    val oddWrData   = RegInit(0.U(32.W))
+    val pushEven    = push0Even || push1Even
+    val pushOdd     = push0Odd || push1Odd
+    evenWrValid := pushEven
+    when(pushEven) {
+      evenWrIdx  := evenIdx
+      evenWrData := evenData
+    }
+    oddWrValid := pushOdd
+    when(pushOdd) {
+      oddWrIdx  := oddIdx
+      oddWrData := oddData
+    }
+    when(evenWrValid) {
+      memEven.write(evenWrIdx, evenWrData)
+    }
+    when(oddWrValid) {
+      memOdd.write(oddWrIdx, oddWrData)
+    }
+    val evenTopIdx  = bankIdx(topIdx)
+    val oddTopIdx   = bankIdx(topIdx)
+    val evenForward = evenWrValid && evenWrIdx === evenTopIdx
+    val oddForward  = oddWrValid && oddWrIdx === oddTopIdx
+    io.top := Mux(
+      topIdx(0),
+      Mux(oddForward, oddWrData, oddRead),
+      Mux(evenForward, evenWrData, evenRead),
+    )
   }
   io.checkpoint(0) := ptr1
   io.checkpoint(1) := ptr2
