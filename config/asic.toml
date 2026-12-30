@@ -2,7 +2,4 @@ Sim = false
 FirOpts = ["--lowering-options=disallowLocalVariables,disallowPackedArrays", "--repl-seq-mem", "--repl-seq-mem-file=seq_mems.conf"]
 
 [Branch]
-TageDepth = 64
-
-[Branch.TargetBuf]
-Depth = 128
+TageDepth = 512
