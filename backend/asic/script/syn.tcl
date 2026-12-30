@@ -33,6 +33,10 @@ if {[info exists env(CLK_FREQ_MHZ)]} {
 }
 set CLK_PERIOD_NS           [expr 1000.0 / $CLK_FREQ_MHZ]
 set CLK_PERIOD_PS           [expr 1000.0 * $CLK_PERIOD_NS]
+# ABC maps purely combinational cones without physical wire parasitics or
+# sequential cell clock-to-Q/setup delays, so over-constrain its delay target
+# to leave margin for the final OpenSTA check.
+set ABC_PERIOD_PS           [expr {$CLK_PERIOD_PS * 0.875}]
 
 set LIBS [concat {*}[lmap lib $LIB_FILES {concat "-liberty" $lib}]]
 set EXCLUDE_CELLS [concat {*}[lmap cell $DONT_USE_CELLS {concat "-dont_use" $cell}]]
@@ -45,8 +49,8 @@ set driver $BUF_CELL
 # unit: pF
 set cap_load 1.6
 
-# input pin cap of BUF; expanded into script/abc.script's ${max_FO} placeholder
-set max_FO 24
+# maximum fanout target; expanded into script/abc.script's ${max_FO} placeholder
+set max_FO 64
 
 #===========================================================
 #   scripts for ABC
@@ -97,6 +101,12 @@ read_verilog -sv $SRAM_ADAPTERS
 # load liberty file before checking
 foreach l $LIB_FILES { read_liberty -lib $l }
 
+# Keep the fetch and predictor boundaries so the late response-derived
+# selection logic is not merged into the predictor table cones.
+foreach m {FetchUnit BranchPredictor} {
+  setattr -mod -set keep_hierarchy 1 $m
+}
+
 # generic synthesis (coarse)
 synth -top $DESIGN -flatten -run :fine
 
@@ -138,7 +148,7 @@ opt -undriven -purge
 set abc_tmpl [open "$PROJ_HOME/script/abc.script" r]
 set abc_text [read $abc_tmpl]
 close $abc_tmpl
-set abc_text [string map [list "\${max_FO}" $max_FO "{D}" "-D $CLK_PERIOD_PS"] $abc_text]
+set abc_text [string map [list "\${max_FO}" $max_FO "{D}" "-D $ABC_PERIOD_PS"] $abc_text]
 set abc_script_file $RESULT_DIR/abc.script
 set abc_fh [open $abc_script_file w]
 puts $abc_fh $abc_text
