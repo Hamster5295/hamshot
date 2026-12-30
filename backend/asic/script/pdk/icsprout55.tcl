@@ -51,8 +51,10 @@ if {$PDK_VERSION eq "ics55-v2"} {
 set SRAM_PDK_DIR  "$PROJ_HOME/pdk/ics55_ecos_sram"
 set SRAM_ADAPTERS "$SRAM_PDK_DIR/ics55_ecos_sram_adapters.sv"
 set SRAM_VERILOG_STUBS [list \
+  "$SRAM_PDK_DIR/ics55_ecos_sram_256x42_m8/verilog/ics55_ecos_sram_256x42_m8_stub.v" \
   "$SRAM_PDK_DIR/ics55_ecos_sram_2048x64_m8_ww/verilog/ics55_ecos_sram_2048x64_m8_ww_stub.v" \
   "$SRAM_PDK_DIR/ics55_ecos_sram_4096x32_m16_ww/verilog/ics55_ecos_sram_4096x32_m16_ww_stub.v"]
 set SRAM_LIB_FILES [list \
+  "$SRAM_PDK_DIR/ics55_ecos_sram_256x42_m8/lib/ics55_ecos_sram_256x42_m8_tt1p2v25cctyp.lib" \
   "$SRAM_PDK_DIR/ics55_ecos_sram_2048x64_m8_ww/lib/ics55_ecos_sram_2048x64_m8_ww_tt1p2v25cctyp.lib" \
   "$SRAM_PDK_DIR/ics55_ecos_sram_4096x32_m16_ww/lib/ics55_ecos_sram_4096x32_m16_ww_tt1p2v25cctyp.lib"]
