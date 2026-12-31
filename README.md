@@ -89,9 +89,12 @@ main flow is:
 - A static PMA map determines cacheability, execute and access permissions.
   Uncached and PMA-faulting accesses use dedicated uncached paths.
 - The default L1 instruction and data caches are 16 KB, 2-way, 32-byte-line
-  caches. The L1D is write-back/write-allocate by default. Cache tag, valid and
-  dirty states are stored in distributed RAM; the data arrays use synchronous
-  memory.
+  caches. The L1D is write-back/write-allocate by default. In FPGA and
+  simulation builds, cache tags and metadata use distributed RAM and the data
+  arrays use inferred synchronous memory. In ASIC builds, L1 tag/valid/dirty
+  words are packed into 256×42 bit-write SRAM macros, the L1I data array is
+  banked into 256-word blocks backed by 256×42 macros, and the L1D data array
+  uses a 4096×32 SRAM macro.
 - The dual-core configuration (`HamshotDual`) connects private coherent L1
   caches to a shared 32 KB, 4-way, 32-byte-line L2 cache. In this configuration
   the L1D switches to write-through/no-write-allocate and the L2 maintains the
@@ -150,18 +153,24 @@ Characteristics were estimated using Xilinx Artix-7 `xc7a200t` with
 ### ASIC
 
 Synthesized with the ICsprout55 v2 (9T) standard-cell PDK using the
-`backend/asic` flow and two ICS55 ECOS SRAM macros for the L1I/L1D data arrays,
-with a 100 MHz clock constraint and 20% I/O timing budget.
+`backend/asic` flow and ICS55 ECOS SRAM macros for L1 tag and data storage,
+with a 250 MHz clock constraint and no external I/O timing margin.
 
 **Default (single core)**
 
-- Clock Freq = 100 MHz (worst slack = +1.9465 ns, TNS = 0.0000 ns)
-- Standard-cell area = 1,207,548.72 µm²
-- SRAM macro area = 2 × 85,005.40 µm² = 170,010.80 µm²
-- Total standard-cell + SRAM area = 1,377,559.52 µm²
-- Synthesis cells = 312,252 (including 2 SRAM macro instances)
-- Power = 0.237 W (OpenSTA per-instance power report stops at a NaN cell; totals are partial)
+- Clock Freq = 250 MHz (worst setup slack = +0.0575 ns, TNS = 0.0000 ns)
+- Standard-cell area = 1,201,115.16 µm²
+- SRAM macro area = 18 × 13,611.52 µm² + 85,005.40 µm² = 330,012.77 µm²
+- Total standard-cell + SRAM area = 1,531,127.93 µm²
+- Synthesis cells = 306,593 (including 19 SRAM macro instances)
+- Power = 0.304 W (OpenSTA per-instance power report stops at a NaN cell; totals are partial)
 - SRAM macros
-  - L1I: `ics55_ecos_sram_2048x64_m8_ww`
-  - L1D: `ics55_ecos_sram_4096x32_m16_ww`
+  - L1I/L1D tags: 2 × `ics55_ecos_sram_256x42_m8`
+  - L1I data: 16 × `ics55_ecos_sram_256x42_m8` (8 banks, 2 macros per bank)
+  - L1D data: `ics55_ecos_sram_4096x32_m16_ww`
+- Setup timing is met at 250 MHz; the synthesis flow does not perform
+  physical hold fixing, and the OpenSTA hold report still shows SRAM write-data
+  hold violations for ideal-clock synthesis analysis.
+- ASIC SRAM mode uses TAGE depth 512 and a 256-entry BTB, with CoreMark10 IPC
+  measured at 1.3928 in `UseSram=true` simulation.
 - SRAM mode is enabled when `!Sim && !Fpga`; `config/asic.toml` uses it by default.
